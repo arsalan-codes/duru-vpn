@@ -56,6 +56,33 @@ export function SettingsPage({
   const [probeDone, setProbeDone] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
+  const [profileReady, setProfileReady] = useState(false);
+  const [profileSetup, setProfileSetup] = useState(false);
+  const [providerConfig, setProviderConfig] = useState("");
+  const [serverList, setServerList] = useState("");
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  useEffect(() => {
+    void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
+  }, []);
+
+  const importProfile = async () => {
+    setImporting(true);
+    setProfileError(null);
+    try {
+      await backend.importPsiphonProfile(providerConfig, serverList);
+      setProviderConfig("");
+      setServerList("");
+      setProfileReady(true);
+      setProfileSetup(false);
+      onPatch({ backend: "psiphon" });
+    } catch (error) {
+      setProfileError(String(error instanceof Error ? error.message : error));
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const nowSec = Date.now() / 1000;
   const ageMinutes = (at?: number | null): string | number =>
     at && at > 0 ? Math.max(0, Math.round((nowSec - at) / 60)) : "—";
@@ -71,8 +98,10 @@ export function SettingsPage({
 
   const savedBridgeSignature = `${data.settings.bridges_enabled}:${data.settings.bridges_include_builtin}:${data.settings.bridges_mode}:${data.settings.bridges_auto_update}:${data.settings.bridges_monitor}:${data.settings.bridges_fetch_country}:${data.settings.bridge_lines.join("\n")}`;
   useEffect(() => {
-    if (draft.bridges_enabled) void refreshBridges();
-  }, [draft.bridges_enabled, savedBridgeSignature, refreshBridges]);
+    void refreshBridges();
+    const timer = window.setInterval(() => void refreshBridges(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [savedBridgeSignature, refreshBridges]);
 
   const runProbe = async () => {
     setProbing(true);
@@ -156,22 +185,57 @@ export function SettingsPage({
             <span className="field-label">{t("engine.backend")}</span>
             <Segmented
               value={draft.backend}
-              onChange={(backend) => onPatch({ backend })}
+              onChange={(engine) => {
+                if (engine === "psiphon" && !profileReady) {
+                  setProfileSetup(true);
+                  return;
+                }
+                setProfileSetup(false);
+                onPatch({ backend: engine });
+              }}
               options={[
                 { value: "auto", label: "Auto" },
                 { value: "tor", label: t("engine.backend.tor") },
                 { value: "aether", label: t("engine.backend.aether") },
+                { value: "psiphon", label: "Psiphon" },
               ]}
             />
             <p className="hint">
               {draft.backend === "auto"
                 ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
-                : t(draft.backend === "aether"
+                : draft.backend === "psiphon"
+                  ? "Uses your trusted Psiphon provider profile."
+                  : t(draft.backend === "aether"
                   ? "engine.backend.aetherDesc"
                   : "engine.backend.torDesc")}
 
             </p>
           </div>
+
+          {(profileSetup || draft.backend === "psiphon") && (
+            <div className="form-field">
+              {profileReady && !profileSetup ? (
+                <button type="button" className="btn btn-quiet" onClick={() => setProfileSetup(true)}>
+                  Replace Psiphon profile
+                </button>
+              ) : (
+                <>
+                  <label className="field-label" htmlFor="psiphon-profile">Provider profile (JSON)</label>
+                  <textarea id="psiphon-profile" className="input mono" rows={4} spellCheck={false}
+                    autoComplete="off" value={providerConfig} onChange={(event) => setProviderConfig(event.target.value)} />
+                  <label className="field-label" htmlFor="psiphon-servers">Embedded server list (optional)</label>
+                  <textarea id="psiphon-servers" className="input mono" rows={3} spellCheck={false}
+                    autoComplete="off" value={serverList} onChange={(event) => setServerList(event.target.value)} />
+                  <p className="hint">Use configuration and server entries from a provider you trust. They are stored on this device.</p>
+                  <button type="button" className="btn btn-primary" disabled={importing || !providerConfig.trim()}
+                    onClick={() => void importProfile()}>
+                    {importing ? "Importing…" : "Import and use Psiphon"}
+                  </button>
+                  {profileError && <p className="field-error" role="alert">{profileError}</p>}
+                </>
+              )}
+            </div>
+          )}
 
           {draft.backend === "aether" && (
             <>
@@ -517,10 +581,10 @@ export function SettingsPage({
               </p>
             )}
             {listen.ok && !listen.loopback && (
-              <p className={draft.backend === "aether" ? "field-error" : "field-warn"}>
+              <p className={draft.backend === "aether" || draft.backend === "psiphon" ? "field-error" : "field-warn"}>
                 <Icon name="alert" size={13} />
                 {t(
-                  draft.backend === "aether"
+                  draft.backend === "aether" || draft.backend === "psiphon"
                     ? "engine.loopbackRequired"
                     : "settings.nonLoopback",
                 )}
@@ -643,7 +707,6 @@ export function SettingsPage({
         </section>
         )}
 
-        {(draft.backend === "tor" || (draft.backend === "aether" && draft.aether_mode === "tor-aether")) && (
         <section className="card form-card bridges-card">
           <div className="card-head">
             <div>
@@ -676,7 +739,6 @@ export function SettingsPage({
               <Switch
                 checked={draft.bridges_include_builtin}
                 label={t("bridges.includeBuiltin")}
-                disabled={!draft.bridges_enabled}
                 onChange={(bridges_include_builtin) =>
                   onPatch({ bridges_include_builtin })
                 }
@@ -685,7 +747,6 @@ export function SettingsPage({
           </div>
 
           {draft.bridges_enabled && (
-            <>
               <div className="form-field">
                 <span className="field-label">{t("bridges.mode")}</span>
                 <Segmented
@@ -711,6 +772,7 @@ export function SettingsPage({
                     </p>
                   )}
               </div>
+          )}
 
               <div className="feed-settings">
                 <span className="field-label">{t("bridges.fresh")}</span>
@@ -1053,10 +1115,7 @@ export function SettingsPage({
                 />
                 <p className="hint">{t("bridges.customLines.desc")}</p>
               </div>
-            </>
-          )}
         </section>
-        )}
       </div>
     </div>
   );

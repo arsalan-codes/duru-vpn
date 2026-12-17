@@ -4,7 +4,9 @@ pub mod bridge_feed;
 pub mod bridge_monitor;
 pub mod bridges;
 pub mod lanes;
+pub mod psiphon;
 pub mod runtime;
+mod sidecar;
 pub mod socks;
 pub mod status;
 pub mod tun;
@@ -40,8 +42,10 @@ where
         );
     }
     let mut shutdown = Box::pin(shutdown);
-    if cfg.engine.backend == crate::config::BackendKind::Aether {
-        return aether::run_until(cfg, shutdown).await;
+    match cfg.engine.backend {
+        BackendKind::Aether => return aether::run_until(cfg, shutdown).await,
+        BackendKind::Psiphon => return psiphon::run_until(cfg, shutdown).await,
+        BackendKind::Tor | BackendKind::Auto => {}
     }
     let socks_password = cfg
         .socks
@@ -67,6 +71,17 @@ where
     // responsive during them so disconnect never has to wait for a probe.
     let automatic = cfg.engine.backend == BackendKind::Auto;
     let (client, bridge_status, bridge_lines) = if automatic {
+        if probe_state.fresh.is_empty() && cfg.bridges.auto_update {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => return Ok(()),
+                _ = tokio::time::timeout(Duration::from_secs(3), async {
+                    if let Ok(Some(_lease)) = bridges::ProbeState::try_lease(&cfg) {
+                        let _ = bridge_feed::update(&cfg, &mut probe_state, false).await;
+                    }
+                }) => {}
+            }
+        }
         tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
@@ -171,7 +186,7 @@ where
         // Background bridge monitoring starts once the tunnel is up: it
         // refreshes fresh bridges, re-probes the selected ones and scores new
         // candidates for the next connection in auto mode.
-        let monitor = if cfg.bridges.enabled && (cfg.bridges.monitor || cfg.bridges.auto_update) {
+        let monitor = if (automatic || cfg.bridges.enabled) && (cfg.bridges.monitor || cfg.bridges.auto_update) {
             Some(bridge_monitor::spawn((*cfg).clone(), bridge_status.clone()))
         } else {
             None
@@ -253,10 +268,14 @@ async fn prepare_bridges(
     out.enabled = true;
     out.mode = cfg.bridges.mode.as_str().to_owned();
 
+    let lease = bridges::ProbeState::try_lease(cfg)?;
+    if lease.is_some() {
+        *state = bridges::ProbeState::load(cfg);
+    }
     // Fetch up-to-date bridges from Tor Project Moat / BridgeDB (+ Onionoo)
     // when auto_update is enabled and the cached feed is missing or stale.
     // Network failures are non-fatal: built-in and user bridges still work.
-    if cfg.bridges.auto_update {
+    if cfg.bridges.auto_update && lease.is_some() {
         if let Err(err) = bridge_feed::update(cfg, state, false).await {
             warn!(error = %err, "could not refresh the fresh bridge feed; continuing with cached/built-in bridges");
         }
@@ -264,11 +283,10 @@ async fn prepare_bridges(
 
     let cands = bridges::candidates(cfg, state);
     if cands.is_empty() {
-        warn!("bridges are enabled but no bridge lines are configured");
-        return Ok((Arc::new(Mutex::new(out)), Vec::new()));
+        anyhow::bail!("bridges are enabled but no bridge lines are available; add a bridge or turn off bridge-only Tor");
     }
 
-    if cfg.bridges.mode == crate::config::BridgeMode::Auto {
+    if cfg.bridges.mode == crate::config::BridgeMode::Auto && lease.is_some() {
         let now = unix_now();
         let working_cached = cands
             .iter()
@@ -373,9 +391,6 @@ async fn prepare_bridges(
     out.transports = transports;
     out.summary = bridges::selection_summary(cfg, state);
     bridges::sync_status_from_state(cfg, state, &mut out);
-    if let Err(err) = state.save(cfg) {
-        warn!(error = %err, "failed to save bridge monitor state");
-    }
     Ok((Arc::new(Mutex::new(out)), lines))
 }
 
@@ -443,12 +458,6 @@ fn build_tor_config(cfg: &Config, lines: &[String]) -> Result<TorClientConfig> {
 fn warn_unsupported(cfg: &Config) {
     if cfg.tor.exit_country.is_some() {
         warn!("tor.exit_country is configured but not applied yet; using Tor's default exit selection");
-    }
-    if cfg.bridges.enabled {
-        let state = bridges::ProbeState::load(cfg);
-        if !cfg.bridges.auto_update && bridges::candidates(cfg, &state).is_empty() {
-            warn!("bridges are enabled but no bridge lines are configured; connecting directly");
-        }
     }
 }
 

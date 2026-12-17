@@ -39,6 +39,13 @@ TORBOR_KEY_PASSWORD=${TORBOR_KEY_PASSWORD:-torbor-release}
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "apksigner not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
 
+[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so" ]] || {
+  echo "missing libtorbor_psiphon.so; run packaging/psiphon/build-engine.sh android first" >&2
+  exit 1
+}
+install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/torbor/LICENSE.psiphon"
+install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/torbor/PSIPHON-SOURCE"
+
 # Keep the generated Android project in sync with the sources under packaging/.
 cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
 cp "$ROOT"/packaging/android/res/drawable/ic_torbor_vpn.xml "$MAIN/res/drawable/"

@@ -344,6 +344,10 @@ pub struct ProbeState {
     pub fresh: Vec<FreshBridge>,
     /// Unix time of the last successful feed fetch (0 = never).
     pub feed_at: u64,
+    /// Time of the last failed network refresh, for retry backoff.
+    pub feed_failed_at: u64,
+    /// Time of the last completed daily probe batch.
+    pub daily_at: u64,
     /// Country used for the last Moat request, when known.
     pub feed_country: Option<String>,
     /// Source(s) that produced the current fresh list.
@@ -361,6 +365,22 @@ impl ProbeState {
         cfg.paths.data_dir.join("bridge-probes.json")
     }
 
+    /// Avoid overlapping refreshes and stale writes by other processes.
+    pub(crate) fn try_lease(cfg: &Config) -> Result<Option<std::fs::File>> {
+        use std::fs::TryLockError;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let path = Self::path(cfg).with_extension("lock");
+        std::fs::create_dir_all(&cfg.paths.data_dir)?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true)
+            .mode(0o600).open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
     pub fn load(cfg: &Config) -> Self {
         match std::fs::read_to_string(Self::path(cfg)) {
             Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
@@ -376,7 +396,10 @@ impl ProbeState {
         }
         let raw = serde_json::to_string_pretty(self).context("failed to serialize probes")?;
         let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&temporary, raw)
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+            .open(&temporary)?.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write {}", temporary.display()))?;
         std::fs::rename(&temporary, &path)
             .with_context(|| format!("failed to replace {}", path.display()))?;
@@ -435,6 +458,7 @@ pub struct Ranked {
 /// Rank candidates: available PT first; probed-ok by score; unprobed by
 /// transport priority; failures last.
 pub fn rank(cfg: &Config, state: &ProbeState, cands: &[Candidate]) -> Vec<Ranked> {
+    let now = unix_now();
     let mut ranked: Vec<Ranked> = cands
         .iter()
         .map(|candidate| {
@@ -447,17 +471,17 @@ pub fn rank(cfg: &Config, state: &ProbeState, cands: &[Candidate]) -> Vec<Ranked
             }
         })
         .collect();
-    fn tier(r: &Ranked) -> u32 {
-        if !r.pt_available {
-            3
-        } else {
-            match (r.score, r.last.as_ref().map(|l| l.ok)) {
-                (Some(s), Some(true)) if s > 20 => 0,
-                (None, _) => 1,
-                _ => 2,
-            }
+    let tier = |entry: &Ranked| {
+        if !entry.pt_available {
+            return 4;
         }
-    }
+        match entry.last.as_ref() {
+            Some(last) if last.ok && now.saturating_sub(last.at) <= PROBE_TTL_S => 0,
+            Some(last) if last.ok => 1,
+            None => 2,
+            Some(_) => 3,
+        }
+    };
     ranked.sort_by(|a, b| {
         tier(a)
             .cmp(&tier(b))
@@ -612,10 +636,12 @@ pub struct BridgeEntry {
 pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
     let cands = candidates(cfg, state);
     let ranked = rank(cfg, state, &cands);
-    let chosen: Vec<String> = if cfg.bridges.enabled {
-        selection(cfg, state).unwrap_or_default()
+    let chosen = if cfg.engine.backend == crate::config::BackendKind::Auto
+        && !super::auto::pinned_bridge(cfg)
+    {
+        super::auto::bridge_routes(&ranked)
     } else {
-        Vec::new()
+        selection(cfg, state).unwrap_or_default()
     };
     ranked
         .into_iter()
@@ -634,7 +660,7 @@ pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
             latency_ms: r.last.as_ref().and_then(|l| l.latency_ms),
             error: r.last.as_ref().and_then(|l| l.error.clone()),
             probed_at: r.last.as_ref().map(|l| l.at),
-            chosen: cfg.bridges.enabled && chosen.contains(&r.candidate.line),
+            chosen: chosen.contains(&r.candidate.line),
             line: r.candidate.line,
         })
         .collect()
@@ -698,18 +724,27 @@ pub async fn report(cfg: &Config, probe: bool) -> Result<BridgeReport> {
 
 /// Like [`report`], optionally refreshing the fresh bridge feed first.
 pub async fn report_with(cfg: &Config, probe: bool, update: bool) -> Result<BridgeReport> {
+    let _lease = if probe || update {
+        Some(ProbeState::try_lease(cfg)?.context("a bridge refresh is already running")?)
+    } else {
+        None
+    };
     let mut state = ProbeState::load(cfg);
     if update {
-        if let Err(err) = super::bridge_feed::update(cfg, &mut state, true).await {
-            warn!(error = %err, "failed to refresh the fresh bridge feed");
-        }
+        super::bridge_feed::update(cfg, &mut state, true).await?;
     }
     if probe {
+        if linux_tun_running(cfg) {
+            bail!("stop the Linux TUN connection before measuring bridge routes");
+        }
         let cands = candidates(cfg, &state);
         if !cands.is_empty() {
             let mut progress =
                 |_: usize, _: usize, _: &str, _: &ProbeRecord| {};
             probe_many(cfg, &cands, &mut state, &mut progress).await;
+            if linux_tun_running(cfg) {
+                bail!("discarded the bridge measurements because Linux TUN started during the test");
+            }
             state.monitor_at = unix_now();
             state.save(cfg)?;
         }
@@ -719,51 +754,7 @@ pub async fn report_with(cfg: &Config, probe: bool, update: bool) -> Result<Brid
 
 /// `torbor bridges`: optionally probe all candidates, then print ranking.
 pub async fn run_cli(cfg: &Config, probe: bool, update: bool, json: bool) -> Result<()> {
-    use tracing::info;
-    let mut state = ProbeState::load(cfg);
-    if update {
-        if let Err(err) = super::bridge_feed::update(cfg, &mut state, true).await {
-            eprintln!("bridge feed update failed: {err:#}");
-        }
-    }
-    if probe {
-        let cands = candidates(cfg, &state);
-        if cands.is_empty() {
-            eprintln!("no bridge candidates configured");
-        } else {
-            eprintln!(
-                "probing {} bridge candidate(s), timeout {}s each...",
-                cands.len(),
-                cfg.bridges.probe_timeout_s
-            );
-            let mut progress = |done: usize, total: usize, line: &str, record: &ProbeRecord| {
-                let transport = if transport_of(line).is_empty() {
-                    "direct".to_owned()
-                } else {
-                    transport_of(line)
-                };
-                if record.ok {
-                    eprintln!(
-                        "[{done}/{total}] ok   {transport:<10} {:<22} score {:<3} bootstrap {}ms latency {}ms",
-                        address_of(line),
-                        score(std::slice::from_ref(record)).unwrap_or(0),
-                        record.bootstrap_ms.unwrap_or(0),
-                        record.latency_ms.unwrap_or(0)
-                    );
-                } else {
-                    eprintln!(
-                        "[{done}/{total}] fail {transport:<10} {:<22} {}",
-                        address_of(line),
-                        record.error.as_deref().unwrap_or("failed")
-                    );
-                }
-                let _ = info!(done, total, "bridge probed");
-            };
-            probe_many(cfg, &cands, &mut state, &mut progress).await;
-            state.save(cfg)?;
-        }
-    }
-    let report = report_from(cfg, &state);
+    let report = report_with(cfg, probe, update).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -878,8 +869,25 @@ fn failed(error: String) -> ProbeRecord {
     }
 }
 
+/// Managed transports need access to the candidate bridge's actual network
+/// path. Linux TUN can route a test through the current tunnel or block the
+/// helper entirely, neither of which measures the candidate's real route.
+pub(crate) fn linux_tun_running(cfg: &Config) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    std::fs::read(&cfg.status.path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<super::status::Snapshot>(&bytes).ok())
+        .is_some_and(|snapshot| {
+            snapshot.tun.active
+                && snapshot.pid > 0
+                && std::path::Path::new(&format!("/proc/{}", snapshot.pid)).is_dir()
+        })
+}
+
 /// Probe one candidate with an isolated Tor client: measure bootstrap
-/// time, then median stream-connect latency to example.com:80.
+/// time, then median stream-connect latency to example.com:443.
 pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
     super::install_crypto_provider();
     if !candidate.transport.is_empty() && pt_for(cfg, &candidate.transport).is_none() {
@@ -950,8 +958,8 @@ pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
     let mut samples = Vec::new();
     for _ in 0..3 {
         let connect_started = Instant::now();
-        let attempt = client.connect(("example.com", 80));
-        match tokio::time::timeout(Duration::from_secs(20), attempt).await {
+        let attempt = client.connect(("example.com", 443));
+        match tokio::time::timeout(Duration::from_secs(8), attempt).await {
             Ok(Ok(_stream)) => samples.push(connect_started.elapsed().as_millis() as u64),
             Ok(Err(err)) => warn!(error = %err, "bridge probe connect failed"),
             Err(_) => warn!("bridge probe connect timed out"),
@@ -959,11 +967,11 @@ pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
     }
     samples.sort_unstable();
     ProbeRecord {
-        ok: !samples.is_empty(),
+        ok: samples.len() >= 2,
         bootstrap_ms: Some(bootstrap_ms),
         latency_ms: samples.get(samples.len() / 2).copied(),
-        error: if samples.is_empty() {
-            Some("bootstrap ok but no stream connected".to_owned())
+        error: if samples.len() < 2 {
+            Some("fewer than two of three exit streams connected".to_owned())
         } else {
             None
         },
@@ -972,7 +980,7 @@ pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
 }
 
 /// Probe results younger than this are trusted without re-probing at startup.
-pub const PROBE_TTL_S: u64 = 12 * 3600;
+pub const PROBE_TTL_S: u64 = 24 * 3600;
 const PROBE_CONCURRENCY: usize = 3;
 
 /// Failed candidates are retried after this long, or sooner when no fresh

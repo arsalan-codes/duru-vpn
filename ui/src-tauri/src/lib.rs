@@ -49,7 +49,7 @@ prewarm = true
 prewarm_target = "example.com:443"
 
 [engine]
-# "auto" selects a working Tor route, "tor" and "aether" select a manual engine.
+# "auto" selects a working Tor route. "tor", "aether" and "psiphon" select a specific engine.
 backend = "auto"
 # Aether route: "aether" (WARP), "aether-tor" (WARP -> Tor), "tor-aether" (Tor -> WARP)
 aether_mode = "aether"
@@ -95,7 +95,7 @@ include_builtin = true
 auto_update = true
 monitor = true
 fetch_relays = true
-update_interval_s = 21600
+update_interval_s = 86400
 monitor_interval_s = 1200
 max_fresh = 24
 top_n = 3
@@ -283,7 +283,7 @@ fn default_aether_noize() -> String {
     "default".to_owned()
 }
 fn default_bridge_update_interval() -> u64 {
-    6 * 60 * 60
+    24 * 60 * 60
 }
 fn default_bridge_monitor_interval() -> u64 {
     20 * 60
@@ -561,7 +561,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["auto", "tor", "aether"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon"], "tor");
         settings.aether_mode = pick(
             "aether_mode",
             &["aether", "aether-tor", "tor-aether"],
@@ -1196,6 +1196,7 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         engine["backend"] = value(match settings.backend.as_str() {
             "auto" => "auto",
             "aether" => "aether",
+            "psiphon" => "psiphon",
             _ => "tor",
         });
         engine["aether_mode"] = value(match settings.aether_mode.as_str() {
@@ -1429,16 +1430,8 @@ async fn run_exit_check() -> Result<ExitCheck, String> {
         .and_then(toml::Value::as_str)
         .unwrap_or("torbor");
 
-    let backend_aether = config
-        .value
-        .as_ref()
-        .and_then(|value| value.get("engine"))
-        .and_then(|engine| engine.get("backend"))
-        .and_then(toml::Value::as_str)
-        .is_some_and(|backend| backend.eq_ignore_ascii_case("aether"));
-
-    let proxy_url = if backend_aether {
-        // Aether's local SOCKS5 listener has no authentication.
+    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon") {
+        // Both sidecars expose unauthenticated loopback SOCKS.
         format!("socks5h://{listen}")
     } else {
         match socks_password(config.value.as_ref())? {
@@ -1651,7 +1644,7 @@ async fn bridges_json(probe: bool, update: bool) -> Result<serde_json::Value, St
     }
     #[cfg(not(target_os = "android"))]
     {
-        tauri::async_runtime::spawn_blocking(move || run_bridges_command(probe, update))
+        tauri::async_runtime::spawn_blocking(move || run_bridges_command(probe, update, false))
             .await
             .map_err(|err| format!("bridges task failed: {err}"))?
     }
@@ -1700,7 +1693,7 @@ async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> 
 }
 
 /// Run `torbor bridges [--probe] --json --config <path>` and return its JSON.
-fn run_bridges_command(probe: bool, update: bool) -> Result<serde_json::Value, String> {
+fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_json::Value, String> {
     let binary = find_binary().ok_or_else(|| "the torbor binary was not found".to_owned())?;
     let path = resolve_config()?;
     let mut command = Command::new(&binary);
@@ -1714,6 +1707,9 @@ fn run_bridges_command(probe: bool, update: bool) -> Result<serde_json::Value, S
     }
     if update {
         command.arg("--update");
+    }
+    if daily {
+        command.arg("--daily");
     }
     command
         .stdin(Stdio::null())
@@ -1732,6 +1728,47 @@ fn run_bridges_command(probe: bool, update: bool) -> Result<serde_json::Value, S
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|err| format!("unexpected output from torbor bridges: {err}"))
+}
+
+fn load_engine_config() -> Result<torbor::config::Config, String> {
+    let path = resolve_config()?;
+    torbor::config::Config::load(&path).map_err(|error| format!("invalid configuration: {error:#}"))
+}
+
+#[tauri::command(async)]
+fn psiphon_profile_ready() -> Result<bool, String> {
+    let config = load_engine_config()?;
+    Ok(torbor::engine::psiphon::profile_exists(&config))
+}
+
+#[tauri::command(async)]
+fn import_psiphon_profile(profile: String, server_list: String) -> Result<(), String> {
+    let config = load_engine_config()?;
+    torbor::engine::psiphon::install_profile(&config, &profile, server_list)
+        .map_err(|err| err.to_string())
+}
+
+async fn maintain_bridge_cache() {
+    // Catch up at launch (also while disconnected) and let the core's
+    // persistent deadlines and lease deduplicate work across the app/CLI.
+    loop {
+        #[cfg(not(target_os = "android"))]
+        let result = tauri::async_runtime::spawn_blocking(|| run_bridges_command(false, false, true))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result.map(|_| ()));
+        #[cfg(target_os = "android")]
+        let result = match load_engine_config() {
+            Ok(config) => torbor::engine::bridge_monitor::run_daily(&config)
+                .await
+                .map_err(|error| error.to_string()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            eprintln!("bridge maintenance: {error}");
+        }
+        torbor::engine::bridge_monitor::wait_for_scheduler().await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1770,6 +1807,7 @@ pub fn run() {
             mobile::setup(app, setup_inner.clone())?;
             #[cfg(not(target_os = "android"))]
             let _ = (app, &setup_inner);
+            tauri::async_runtime::spawn(maintain_bridge_cache());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1783,6 +1821,8 @@ pub fn run() {
             bridges_report,
             bridges_probe,
             bridges_update,
+            psiphon_profile_ready,
+            import_psiphon_profile,
             vpn_start,
             vpn_stop,
             vpn_status

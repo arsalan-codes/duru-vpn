@@ -115,7 +115,7 @@ export interface Settings {
   bridges_top_n: number;
   bridges_startup_probe_limit: number;
   bridges_fetch_country: string | null;
-  backend: "auto" | "tor" | "aether";
+  backend: "auto" | "tor" | "aether" | "psiphon";
   aether_mode: "aether" | "aether-tor" | "tor-aether";
   aether_protocol: "masque" | "wg" | "gool" | "mim";
   aether_scan: "turbo" | "balanced" | "thorough" | "verified" | "ironclad";

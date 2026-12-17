@@ -21,16 +21,18 @@ PKGNAME=torbor
 CORE="$ROOT/target/release/torbor"
 GUI="$ROOT/ui/src-tauri/target/release/torbor-ui"
 AETHER="$ROOT/target/aether/release/aether"
+PSIPHON="$ROOT/target/psiphon/torbor-psiphon"
 ICONS="$ROOT/ui/src-tauri/icons"
 OUT=${OUT:-$ROOT/release}
 PKGFILE="$OUT/$PKGNAME-$VERSION-$PKGREL-$ARCH.pkg.tar.zst"
 
-for bin in "$CORE" "$GUI" "$AETHER" "$ROOT/packaging/pt/lyrebird"; do
+for bin in "$CORE" "$GUI" "$AETHER" "$PSIPHON" "$ROOT/packaging/pt/lyrebird"; do
   if [[ ! -x "$bin" ]]; then
     echo "missing $bin; build the release binaries first:" >&2
     echo "  cargo build --release" >&2
     echo "  (cd ui && npm run build) && (cd ui/src-tauri && cargo build --release --features custom-protocol)" >&2
     echo "  packaging/aether/build-engine.sh host" >&2
+    echo "  packaging/psiphon/build-engine.sh host" >&2
     exit 1
   fi
 done
@@ -44,6 +46,9 @@ trap 'rm -rf "$STAGE"' EXIT
 install -Dm755 "$CORE" "$STAGE/usr/bin/torbor"
 install -Dm755 "$GUI" "$STAGE/usr/bin/torbor-ui"
 install -Dm755 "$AETHER" "$STAGE/usr/lib/torbor/aether"
+install -Dm755 "$PSIPHON" "$STAGE/usr/lib/torbor/torbor-psiphon"
+install -Dm644 "$ROOT/target/psiphon/LICENSE" "$STAGE/usr/share/licenses/torbor/LICENSE.psiphon"
+install -Dm644 "$ROOT/target/psiphon/SOURCE" "$STAGE/usr/share/doc/torbor/PSIPHON-SOURCE"
 install -Dm755 "$ROOT/packaging/pt/lyrebird" "$STAGE/usr/lib/torbor/pt/lyrebird"
 install -Dm644 "$ROOT/packaging/pt/README.md" "$STAGE/usr/share/doc/torbor/pt/README.md"
 install -Dm644 "$ROOT/third_party/aether/LICENSE" "$STAGE/usr/share/licenses/torbor/LICENSE.aether"
@@ -65,7 +70,7 @@ cat > "$STAGE/.PKGINFO" <<EOF
 pkgname = $PKGNAME
 pkgbase = $PKGNAME
 pkgver = $VERSION-$PKGREL
-pkgdesc = A Tor-based VPN client for Linux with TUN mode, bridges, Aether WARP engine and a bilingual desktop app
+pkgdesc = A Tor-based VPN client for Linux with TUN mode, bridges, Aether WARP and Psiphon engines
 builddate = $(date +%s)
 packager = Torbor release script
 size = $INSTALLED_SIZE

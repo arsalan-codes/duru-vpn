@@ -22,10 +22,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::process::Command;
 use tracing::{info, warn};
 
 use super::bridges;
+use super::sidecar::{ChildProcess, wait_for_socks};
 use super::status::{self, BridgesStatus, Snapshot, TunStatus};
 use super::{tun, unix_now, wait_tun_exit};
 use crate::config::{AetherIp, AetherMode, AetherNoize, AetherProtocol, AetherScan, Config};
@@ -57,7 +58,9 @@ where
     let mut bridge_lines: Vec<String> = Vec::new();
     if mode == AetherMode::TorAether && cfg.bridges.enabled {
         let prep = async {
-            if cfg.bridges.auto_update {
+            if cfg.bridges.auto_update
+                && let Ok(Some(_lease)) = bridges::ProbeState::try_lease(&cfg)
+            {
                 let mut state = bridges::ProbeState::load(&cfg);
                 if let Err(err) = super::bridge_feed::update(&cfg, &mut state, false).await {
                     warn!(
@@ -363,7 +366,7 @@ where
     let child = command
         .spawn()
         .map_err(|err| anyhow!("failed to start the Aether engine {}: {err}", binary.display()))?;
-    let mut child = AetherChild::new(child);
+    let mut child = ChildProcess::new(child);
 
     let ready = Arc::new(AtomicBool::new(false));
     let listening = Arc::new(AtomicBool::new(false));
@@ -521,28 +524,6 @@ fn free_port(ip: IpAddr) -> Result<u16> {
     Ok(port)
 }
 
-async fn wait_for_socks(target: SocketAddr, listening: &AtomicBool) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    loop {
-        if listening.load(Ordering::Acquire) {
-            let check = async {
-                let mut stream = tokio::net::TcpStream::connect(target).await?;
-                stream.write_all(&[5, 1, 0]).await?;
-                let mut response = [0; 2];
-                stream.read_exact(&mut response).await?;
-                Ok::<_, std::io::Error>(response == [5, 0])
-            };
-            if matches!(
-                tokio::time::timeout(Duration::from_millis(500), check).await,
-                Ok(Ok(true))
-            ) {
-                return;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 fn spawn_reader<R>(
     reader: R,
     listening: Arc<AtomicBool>,
@@ -655,89 +636,6 @@ async fn status_writer(
     }
 }
 
-/// Owns the Aether child process and its process group. Dropping this guard
-/// (for example when the engine task is aborted on Android) kills the whole
-/// group, including pluggable-transport helpers.
-struct AetherChild {
-    child: Child,
-    pid: Option<i32>,
-}
-
-impl AetherChild {
-    fn new(child: Child) -> Self {
-        let pid = child.id().map(|pid| pid as i32);
-        Self { child, pid }
-    }
-
-    fn take_stdout(&mut self) -> Option<ChildStdout> {
-        self.child.stdout.take()
-    }
-
-    fn take_stderr(&mut self) -> Option<ChildStderr> {
-        self.child.stderr.take()
-    }
-
-    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        let status = self.child.wait().await;
-        if status.is_ok() {
-            self.pid = None;
-        }
-        status
-    }
-
-    async fn stop(&mut self) {
-        let Some(pid) = self.pid else {
-            // Already reaped; make sure the Child handle is finished waiting.
-            let _ = tokio::time::timeout(Duration::from_millis(500), self.child.wait()).await;
-            return;
-        };
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
-            libc::kill(pid, libc::SIGTERM);
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = self.child.start_kill();
-        }
-        match tokio::time::timeout(Duration::from_millis(1500), self.wait()).await {
-            Ok(Ok(_)) => return,
-            Ok(Err(err)) => {
-                warn!(target: "torbor::engine::aether", error = %err, "failed to wait for the Aether engine");
-            }
-            Err(_) => {}
-        }
-        let _ = self.child.start_kill();
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-        if tokio::time::timeout(Duration::from_millis(1000), self.wait())
-            .await
-            .is_err()
-        {
-            warn!(target: "torbor::engine::aether", pid, "the Aether engine did not exit after SIGKILL");
-        }
-    }
-}
-
-impl Drop for AetherChild {
-    fn drop(&mut self) {
-        let Some(pid) = self.pid.take() else {
-            return;
-        };
-        #[cfg(unix)]
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-            libc::kill(pid, libc::SIGKILL);
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = self.child.start_kill();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -773,7 +671,7 @@ mod tests {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

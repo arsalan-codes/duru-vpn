@@ -20,12 +20,29 @@ type Route = (
     Vec<String>,
 );
 
-fn bridge_routes(cfg: &Config, state: &bridges::ProbeState) -> Vec<String> {
-    let candidates = bridges::candidates(cfg, state);
-    let ranked = bridges::rank(cfg, state, &candidates);
+pub(super) fn bridge_routes(ranked: &[bridges::Ranked]) -> Vec<String> {
     let mut transports = BTreeSet::new();
     let mut routes = Vec::new();
+    let now = super::unix_now();
+    // Give the strongest measured routes priority, then use the remaining
+    // slot to diversify the race when another transport is available.
+    for entry in ranked
+        .iter()
+        .filter(|entry| {
+            entry.pt_available
+                && entry.last.as_ref().is_some_and(|last| {
+                    last.ok && now.saturating_sub(last.at) <= bridges::PROBE_TTL_S
+                })
+        })
+        .take(MAX_BRIDGES - 1)
+    {
+        transports.insert(&entry.candidate.transport);
+        routes.push(entry.candidate.line.clone());
+    }
     for entry in ranked.iter().filter(|entry| entry.pt_available) {
+        if routes.len() == MAX_BRIDGES {
+            break;
+        }
         if transports.insert(&entry.candidate.transport) {
             routes.push(entry.candidate.line.clone());
         }
@@ -43,20 +60,24 @@ fn bridge_routes(cfg: &Config, state: &bridges::ProbeState) -> Vec<String> {
     routes
 }
 
-pub(super) async fn select(cfg: &Config, state: &bridges::ProbeState) -> Result<Route> {
-    let mut routes = vec![Vec::new()];
-    if cfg.bridges.enabled
+pub(super) fn pinned_bridge(cfg: &Config) -> bool {
+    cfg.bridges.enabled
         && cfg.bridges.mode == BridgeMode::Manual
         && cfg
             .bridges
             .selected
             .as_deref()
             .is_some_and(|line| !line.trim().is_empty())
-    {
+}
+
+pub(super) async fn select(cfg: &Config, state: &bridges::ProbeState) -> Result<Route> {
+    let mut routes = vec![Vec::new()];
+    if pinned_bridge(cfg) {
         // An explicitly pinned bridge is a routing constraint.
         routes = vec![bridges::selection(cfg, state)?];
     } else {
-        routes.extend(bridge_routes(cfg, state).into_iter().map(|line| vec![line]));
+        let ranked = bridges::rank(cfg, state, &bridges::candidates(cfg, state));
+        routes.extend(bridge_routes(&ranked).into_iter().map(|line| vec![line]));
     }
 
     info!(candidates = routes.len(), "checking available Tor routes");
@@ -140,7 +161,12 @@ mod tests {
                 "Bridge 192.0.2.{i}:443 1111111111111111111111111111111111111111"
             ));
         }
-        let routes = bridge_routes(&cfg, &bridges::ProbeState::default());
+        let state = bridges::ProbeState::default();
+        let routes = bridge_routes(&bridges::rank(
+            &cfg,
+            &state,
+            &bridges::candidates(&cfg, &state),
+        ));
         assert_eq!(routes.len(), MAX_BRIDGES);
         assert!(routes.iter().all(|route| cfg.tor.bridges.contains(route)));
     }

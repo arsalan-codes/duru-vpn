@@ -9,3 +9,7 @@
 *.jks
 key.properties
 keystore.properties
+
+/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so
+
+/ui/src-tauri/gen/android/app/src/main/assets/torbor/

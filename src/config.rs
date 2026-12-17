@@ -38,6 +38,7 @@ pub enum BackendKind {
     Tor,
     Auto,
     Aether,
+    Psiphon,
 }
 
 impl BackendKind {
@@ -46,6 +47,7 @@ impl BackendKind {
             Self::Tor => "tor",
             Self::Auto => "auto",
             Self::Aether => "aether",
+            Self::Psiphon => "psiphon",
         }
     }
 }
@@ -189,6 +191,10 @@ pub struct EngineConfig {
     pub aether_exit_loc: Option<String>,
     /// Override the Aether engine binary path (sidecar on desktop, `libaether.so` on Android).
     pub aether_binary: Option<PathBuf>,
+    /// Trusted provider profile. By default Torbor uses data_dir/psiphon-profile.json.
+    pub psiphon_profile: Option<PathBuf>,
+    /// Optional override for the Torbor Psiphon sidecar.
+    pub psiphon_binary: Option<PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -206,6 +212,8 @@ impl Default for EngineConfig {
             aether_peer: None,
             aether_exit_loc: None,
             aether_binary: None,
+            psiphon_profile: None,
+            psiphon_binary: None,
         }
     }
 }
@@ -526,8 +534,7 @@ pub struct BridgesConfig {
     pub top_n: usize,
     /// Maximum unprobed candidates probed synchronously at startup.
     pub startup_probe_limit: usize,
-    /// Two-letter country code for Moat requests. Empty/None = auto-detect,
-    /// falling back to the `ir` distribution when Moat returns nothing.
+    /// Two-letter country override for Moat requests. Moat infers it when omitted.
     pub fetch_country: Option<String>,
 }
 
@@ -543,7 +550,7 @@ impl Default for BridgesConfig {
             auto_update: true,
             monitor: true,
             fetch_relays: true,
-            update_interval_s: 6 * 60 * 60,
+            update_interval_s: 24 * 60 * 60,
             monitor_interval_s: 20 * 60,
             max_fresh: 24,
             top_n: 3,
@@ -659,6 +666,17 @@ impl Config {
                 bail!(
                     "the Aether engine's SOCKS proxy has no authentication; keep socks.listen on loopback and socks.allow_non_loopback = false"
                 );
+            }
+        }
+        if self.engine.backend == BackendKind::Psiphon {
+            if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
+                || self.socks.listen.port() == 0
+                || self.socks.allow_non_loopback
+            {
+                bail!("Psiphon requires socks.listen on 127.0.0.1 with a fixed, nonzero port");
+            }
+            if self.socks.password.is_some() || self.socks.password_file.is_some() {
+                bail!("the Psiphon SOCKS listener does not support local password authentication");
             }
         }
         self.engine.aether_peer = clean_opt(self.engine.aether_peer.take());

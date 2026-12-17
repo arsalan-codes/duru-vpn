@@ -15,7 +15,6 @@ use super::unix_now;
 use crate::config::Config;
 
 const MOAT: &str = "https://bridges.torproject.org/moat/circumvention";
-const TRACE_URL: &str = "https://www.cloudflare.com/cdn-cgi/trace";
 const ONIONOO: &str = "https://onionoo.torproject.org/details";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(25);
@@ -30,10 +29,11 @@ struct MoatReply {
 
 #[derive(Debug, Deserialize)]
 struct MoatSetting {
+    #[serde(default)]
     bridges: MoatBridges,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct MoatBridges {
     #[serde(default, rename = "type")]
     _kind: String,
@@ -82,26 +82,23 @@ fn http_client() -> Result<reqwest::Client> {
         .map_err(|err| anyhow!("http client: {err}"))
 }
 
-async fn detect_country(client: &reqwest::Client) -> Option<String> {
-    let response = client.get(TRACE_URL).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
+async fn bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<T> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(anyhow!("bridge feed response exceeded its size limit"));
+        }
+        bytes.extend(chunk);
     }
-    let text = response.text().await.ok()?;
-    let code = text
-        .lines()
-        .find_map(|line| line.strip_prefix("loc="))?
-        .trim()
-        .to_ascii_uppercase();
-    if code.len() == 2 && code.chars().all(|ch| ch.is_ascii_alphabetic()) {
-        Some(code)
-    } else {
-        None
-    }
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 async fn moat_settings(
     client: &reqwest::Client,
+    base: &str,
     country: Option<&str>,
 ) -> std::result::Result<(Vec<String>, Option<String>), String> {
     let body = match country {
@@ -109,7 +106,7 @@ async fn moat_settings(
         None => serde_json::json!({}),
     };
     let response = client
-        .post(format!("{MOAT}/settings"))
+        .post(format!("{base}/settings"))
         .header("Content-Type", "application/vnd.api+json")
         .json(&body)
         .send()
@@ -121,8 +118,7 @@ async fn moat_settings(
             response.status().as_u16()
         ));
     }
-    let reply: MoatReply = response
-        .json()
+    let reply: MoatReply = bounded_json(response, 1024 * 1024)
         .await
         .map_err(|err| format!("Moat settings response was invalid: {err}"))?;
     let mut lines = Vec::new();
@@ -139,9 +135,9 @@ async fn moat_settings(
     Ok((lines, answered_country))
 }
 
-async fn moat_builtin(client: &reqwest::Client) -> std::result::Result<Vec<String>, String> {
+async fn moat_builtin(client: &reqwest::Client, base: &str) -> std::result::Result<Vec<String>, String> {
     let response = client
-        .get(format!("{MOAT}/builtin"))
+        .get(format!("{base}/builtin"))
         .send()
         .await
         .map_err(|err| format!("Moat builtin request failed: {err}"))?;
@@ -151,8 +147,7 @@ async fn moat_builtin(client: &reqwest::Client) -> std::result::Result<Vec<Strin
             response.status().as_u16()
         ));
     }
-    let grouped: BTreeMap<String, Vec<String>> = response
-        .json()
+    let grouped: BTreeMap<String, Vec<String>> = bounded_json(response, 1024 * 1024)
         .await
         .map_err(|err| format!("Moat builtin response was invalid: {err}"))?;
     let mut lines = Vec::new();
@@ -194,8 +189,7 @@ async fn onionoo_relays(
             response.status().as_u16()
         ));
     }
-    let reply: OnionooReply = response
-        .json()
+    let reply: OnionooReply = bounded_json(response, 8 * 1024 * 1024)
         .await
         .map_err(|err| format!("Onionoo response was invalid: {err}"))?;
     let mut lines: Vec<String> = Vec::new();
@@ -219,9 +213,9 @@ async fn onionoo_relays(
     }
     lines.sort();
     lines.dedup();
-    // Stable per-hour shuffle so the fresh list rotates without random state.
-    let epoch_hour = unix_now() / 3600;
-    lines.sort_by_key(|line| fnv1a(&format!("{epoch_hour}:{line}")));
+    // Stable per-day shuffle so the fresh list rotates without random state.
+    let epoch_day = unix_now() / 86_400;
+    lines.sort_by_key(|line| fnv1a(&format!("{epoch_day}:{line}")));
     lines.truncate(limit);
     Ok(lines)
 }
@@ -236,51 +230,40 @@ async fn fetch(cfg: &Config) -> Fetched {
         }
     };
 
-    let explicit_country = cfg.bridges.fetch_country.clone();
-    let mut country = explicit_country.clone();
-    if country.is_none() {
-        country = detect_country(&client).await;
-    }
+    fetch_from(cfg, &client, MOAT).await
+}
 
-    // 1. Moat / BridgeDB country-specific bridges.
-    let mut raw_lines: Vec<(String, &'static str)> = Vec::new();
-    match moat_settings(&client, country.as_deref()).await {
-        Ok((lines, answered)) => {
-            if let Some(code) = answered {
-                country = Some(code);
-            }
-            if lines.is_empty() && explicit_country.is_none() {
-                // Moat currently returns settings for only some regions (for
-                // example `ir`); ask for that distribution as a fallback so
-                // the list still receives fresh bridges.
-                if let Ok((fallback, answered)) = moat_settings(&client, Some("ir")).await {
-                    if !fallback.is_empty() {
-                        if let Some(code) = answered {
-                            country = Some(code);
-                        }
-                        raw_lines.extend(fallback.into_iter().map(|l| (l, "bridgedb")));
-                    }
-                }
+async fn fetch_from(cfg: &Config, client: &reqwest::Client, moat: &str) -> Fetched {
+    let mut fetched = Fetched::default();
+    let mut country = cfg.bridges.fetch_country.clone();
+    // Moat can infer the distribution when no country override is set.
+    // Fetch independently so a slow source doesn't discard another source's data.
+    let (settings, builtin, relays) = tokio::join!(
+        moat_settings(client, moat, country.as_deref()),
+        moat_builtin(client, moat),
+        async {
+            if cfg.bridges.fetch_relays {
+                onionoo_relays(client, (cfg.bridges.max_fresh / 3).clamp(2, 8)).await
             } else {
-                raw_lines.extend(lines.into_iter().map(|l| (l, "bridgedb")));
+                Ok(Vec::new())
             }
+        },
+    );
+    let mut raw_lines = Vec::new();
+    match settings {
+        Ok((lines, answered_country)) => {
+            country = answered_country.or(country);
+            raw_lines.extend(lines.into_iter().map(|line| (line, "bridgedb")));
         }
         Err(err) => fetched.errors.push(err),
     }
-
-    // 2. Moat built-in lines (snowflake/obfs4 etc).
-    match moat_builtin(&client).await {
-        Ok(lines) => raw_lines.extend(lines.into_iter().map(|l| (l, "bridgedb"))),
+    match builtin {
+        Ok(lines) => raw_lines.extend(lines.into_iter().map(|line| (line, "bridgedb"))),
         Err(err) => fetched.errors.push(err),
     }
-
-    // 3. Optional fresh plain Tor relays as vanilla bridges.
-    if cfg.bridges.fetch_relays {
-        let limit = (cfg.bridges.max_fresh / 3).clamp(2, 8);
-        match onionoo_relays(&client, limit).await {
-            Ok(lines) => raw_lines.extend(lines.into_iter().map(|l| (l, "onionoo"))),
-            Err(err) => fetched.errors.push(err),
-        }
+    match relays {
+        Ok(lines) => raw_lines.extend(lines.into_iter().map(|line| (line, "onionoo"))),
+        Err(err) => fetched.errors.push(err),
     }
 
     let now = unix_now();
@@ -316,6 +299,27 @@ fn recently_working(record: Option<&ProbeRecord>, now: u64) -> bool {
     })
 }
 
+fn merge_candidates(
+    state: &ProbeState, incoming: Vec<FreshBridge>, max: usize, now: u64,
+) -> Vec<FreshBridge> {
+    // Reserve room for recent, proven candidates even when the new feed is
+    // full. Drop duplicates and prefer today's results for identical lines.
+    let mut seen = BTreeSet::new();
+    let working = state.fresh.iter().filter(|entry| {
+        recently_working(state.records.get(&entry.line).and_then(|history| history.last()), now)
+    }).take(max / 3).cloned();
+    let mut merged = Vec::with_capacity(max);
+    for entry in working.chain(incoming) {
+        if seen.insert(entry.line.clone()) {
+            merged.push(entry);
+        }
+        if merged.len() == max {
+            break;
+        }
+    }
+    merged
+}
+
 /// Refresh the fresh bridge feed when `force` is set or `auto_update` is on
 /// and the update interval has elapsed. Updates and saves `state`.
 pub async fn update(
@@ -325,8 +329,9 @@ pub async fn update(
 ) -> Result<FeedSummary> {
     super::install_crypto_provider();
     let now = unix_now();
-    let due = state.feed_at == 0
-        || now.saturating_sub(state.feed_at) >= cfg.bridges.update_interval_s.max(1);
+    let due = (state.feed_at == 0
+        || now.saturating_sub(state.feed_at) >= cfg.bridges.update_interval_s)
+        && (state.feed_failed_at == 0 || now.saturating_sub(state.feed_failed_at) >= 900);
     if !force && (!cfg.bridges.auto_update || !due) {
         return Ok(FeedSummary {
             changed: false,
@@ -349,6 +354,7 @@ pub async fn update(
                 "bridge feed timed out after {}s",
                 FETCH_TIMEOUT.as_secs()
             );
+            state.feed_failed_at = now;
             state.feed_error = Some(message.clone());
             let _ = state.save(cfg);
             return Err(anyhow!(message));
@@ -361,6 +367,7 @@ pub async fn update(
         } else {
             fetched.errors.join("; ")
         };
+        state.feed_failed_at = now;
         state.feed_error = Some(message.clone());
         let _ = state.save(cfg);
         warn!(target: "torbor::engine::bridges", error = %message, "fresh bridge feed update produced nothing");
@@ -369,25 +376,9 @@ pub async fn update(
 
     let max = cfg.bridges.max_fresh.clamp(1, 64);
     let fetched_count = fetched.lines.len();
-    let mut merged: Vec<FreshBridge> = fetched.lines;
-    let mut seen: BTreeSet<String> = merged.iter().map(|item| item.line.clone()).collect();
-    // Keep previously fetched bridges that are still working if there is room.
-    for old in state.fresh.drain(..) {
-        if merged.len() >= max {
-            break;
-        }
-        if seen.contains(&old.line) {
-            continue;
-        }
-        let last = state.records.get(&old.line).and_then(|history| history.last());
-        if recently_working(last, now) {
-            seen.insert(old.line.clone());
-            merged.push(old);
-        }
-    }
-    merged.truncate(max);
-    state.fresh = merged;
+    state.fresh = merge_candidates(state, fetched.lines, max, now);
     state.feed_at = now;
+    state.feed_failed_at = 0;
     state.feed_country = fetched.country;
     state.feed_source = fetched.sources.into_iter().collect::<Vec<_>>().join("+");
     state.feed_error = None;
@@ -408,4 +399,58 @@ pub async fn update(
         source: state.feed_source.clone(),
         updated_at: now,
     })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deduplicates_moat_feeds_and_accepts_settings_without_bridges() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let bridge = "192.0.2.1:443 1111111111111111111111111111111111111111";
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let count = stream.read(&mut request).await.unwrap();
+                let first_line = String::from_utf8_lossy(&request[..count]);
+                let body = if first_line.starts_with("POST /settings ") {
+                    serde_json::json!({"country":"US","settings":[{},{"bridges":{"bridge_strings":[bridge]}}]})
+                } else {
+                    assert!(first_line.starts_with("GET /builtin "));
+                    serde_json::json!({"vanilla":[bridge]})
+                }.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(), body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let mut cfg = Config::default();
+        cfg.bridges.fetch_relays = false;
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        let fetched = fetch_from(&cfg, &client, &base).await;
+        server.await.unwrap();
+        assert_eq!(fetched.country.as_deref(), Some("US"));
+        assert_eq!(fetched.lines.len(), 1);
+        assert!(fetched.errors.is_empty(), "{:?}", fetched.errors);
+    }
+
+    #[test]
+    fn new_candidates_do_not_evict_recently_working_cache() {
+        let now = 90_000;
+        let item = |name: &str| FreshBridge { line: name.to_owned(), source: "bridgedb".to_owned(), added_at: now };
+        let mut state = ProbeState::default();
+        state.fresh = vec![item("working"), item("untested")];
+        state.record("working", ProbeRecord {
+            ok: true, bootstrap_ms: Some(5_000), latency_ms: Some(85), error: None, at: now - 60,
+        });
+        let result = merge_candidates(&state, vec![item("fresh-a"), item("fresh-a"), item("fresh-b"), item("fresh-c")], 3, now);
+        assert_eq!(result.into_iter().map(|entry| entry.line).collect::<Vec<_>>(), ["working", "fresh-a", "fresh-b"]);
+    }
 }

@@ -91,6 +91,10 @@ pub struct BridgesArgs {
     #[arg(long)]
     pub update: bool,
 
+    /// Refresh and test a daily batch of Tor bridge candidates when due
+    #[arg(long, conflicts_with_all = ["probe", "update"])]
+    pub daily: bool,
+
     /// Print machine-readable JSON
     #[arg(long)]
     pub json: bool,

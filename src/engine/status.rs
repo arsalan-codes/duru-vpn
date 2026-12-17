@@ -44,7 +44,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub blocked_reason: Option<String>,
     pub mode: ConnectMode,
-    /// Tunnel engine: `tor` (built-in Arti) or `aether`.
+    /// Tunnel engine: `tor` (built-in Arti), `aether`, or `psiphon`.
     #[serde(default)]
     pub backend: String,
     /// Aether route (`aether`, `aether-tor`, `tor-aether`) when `backend` is `aether`.
@@ -276,7 +276,8 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
             snapshot.aether_mode.as_deref().unwrap_or("aether")
         );
     } else {
-        println!("engine:     tor");
+        let backend = if snapshot.backend.is_empty() { "tor" } else { &snapshot.backend };
+        println!("engine:     {backend}");
     }
     println!("mode:       {}", snapshot.mode.as_str());
     println!("lanes:      {}", snapshot.lanes);

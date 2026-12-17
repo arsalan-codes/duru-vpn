@@ -63,7 +63,7 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 ```
 
 - **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
-- **Settings:** tunnel engine (Auto, Tor/Arti, or Aether with WARP and optional Tor chaining), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Settings:** tunnel engine (Auto, Tor/Arti, Aether with WARP and optional Tor chaining, or Psiphon), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
@@ -103,7 +103,7 @@ startup_probe_limit = 0     # 0 = rank in background; no blocking probes at star
 # bridges = ["Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"]
 ```
 
-**Candidates.** Torbor gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. When Moat returns no bridges for the detected country, Torbor asks for the `ir` distribution so the list still receives fresh lines; `bridges.fetch_country` overrides this.
+**Candidates.** Torbor gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. Moat chooses the distribution unless `bridges.fetch_country` is set. If the feed is unavailable, the working local cache remains available.
 
 **Pluggable transports.** Arti's PT manager launches external binaries: Torbor's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$TORBOR_PT_DIR`, `/usr/lib/torbor/pt`, `/usr/libexec/torbor/pt`, `/usr/local/lib/torbor/pt`, a `pt/` directory next to the `torbor` binary, then `PATH`. The Arch package ships Lyrebird at `/usr/lib/torbor/pt/lyrebird`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
 
@@ -115,7 +115,7 @@ startup_probe_limit = 0     # 0 = rank in background; no blocking probes at star
 
 The score is 0–100: a working bridge starts at 100 and loses up to 50 points for slow bootstrap and up to 30 for high latency, scaled by its recent success ratio, with up to +5 for a stable streak. Failed probes score 0–20 from their history. Limits are `bridges.probe_timeout_s` (default 90 s, clamped 15–300) per bootstrap; probes run 3 at a time. Results are saved to `data_dir/bridge-probes.json` and are considered fresh for 12 hours; failed bridges are retried after an hour, or sooner if no fresh working bridge exists, so a normal restart does not re-probe everything.
 
-**Smart feed and background monitor.** With `auto_update = true` the feed is refreshed every `update_interval_s` (default 6 h); failures are retried sooner and never block startup. While the engine runs, `monitor = true` starts a background task that refreshes the feed, health-checks the bridges currently selected by `auto`, probes newly fetched/unprobed bridges in small bursts (six at a time until the fresh list is scored), then falls back to two checks every `monitor_interval_s` (default 20 min). Failed candidates are retried with backoff. It logs each result to the live log and writes `monitor_at`, `monitor_rounds`, fresh count and feed metadata into the status file and the UI, so the *next* connection (and a restart while running) automatically uses the fastest, most reliable set. The Aether `tor-aether` route receives the same ranked lines, so its Tor side benefits too.
+**Bridge maintenance.** The app refreshes the feed daily by default and tests a bounded daily batch. Cached results inform the next connection. The Aether `tor-aether` route also uses the ranked list. Linux TUN defers probe tests until disconnection so its routing rules do not distort the results.
 
 **Automatic mode.** Ranks available candidates, picks the best `top_n` working ones (default 3, so Arti can fail over between them) and hands them to Arti's bridge manager. At startup `startup_probe_limit` top unprobed/stale candidates may be probed synchronously; the default is `0`, so startup uses cached/built-in scores immediately and the background monitor probes and re-ranks candidates without delaying the first connection.
 
@@ -210,7 +210,7 @@ How it fits Torbor:
 - **TUN mode (Linux).** Aether is spawned with `--mark 0x7a01` so its sockets bypass the nftables kill switch; Torbor's tun2proxy and routing are otherwise unchanged. Aether's `--tor-pt` helpers (lyrebird) connect outside the mark, so selected bridge endpoints are added to the bypass list.
 - **Android.** The engine ships in the APK as `libaether.so` (plus `libc++_shared.so`) next to `libLyrebird.so`. The Android app's `VpnService` excludes the Torbor app from the tunnel, so Aether's sockets go straight out while all other apps are captured by tun2proxy. No second VPN app is needed.
 - **Status and logs.** Torbor mirrors Aether's stdout/stderr into the live log and writes the same status file (`state = ready` once Aether announces its SOCKS5 listener), so the desktop dashboard, `torbor status` and the Android VPN orchestration work unchanged.
-- **Psiphon / Xray / Lantern / custom V2Ray configs from Aether are not included yet** — this integration covers the Aether WARP engine with its built-in Tor chaining.
+- Aether covers WARP and its built-in Tor chaining. Psiphon runs as a separate engine.
 
 Build the engine sidecar/toolchain binaries:
 
@@ -223,14 +223,26 @@ The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/ae
 
 **License.** Aether is licensed under AGPL-3.0-only. Because Torbor links and distributes it, the combined work is distributed under AGPL-3.0-only; see `LICENSE`, `third_party/aether/LICENSE` and `third_party/aether/THIRD_PARTY_NOTICES.md`.
 
+## Psiphon
+
+Choose **Psiphon** in Settings and import a JSON client configuration from a trusted provider. Supply the embedded server list if the provider distributes it separately. The public tunnel-core repositories provide the engine and sample configuration. A live connection requires a provider-issued target or a signed server list. Torbor keeps the profile on the device and connects through a loopback SOCKS5 listener. Auto remains a Tor mode.
+
+For CLI use set `backend = "psiphon"` and `psiphon_profile = "/path/to/provider-profile.json"` in `[engine]`. A profile can be raw provider JSON or an object with `config` and an optional `server_list` string. The normal listener is `127.0.0.1:19050`. Rebuild the [sidecar](packaging/psiphon/README.md) for a development checkout.
+
+### Daily bridge maintenance
+
+The open app checks whether a bridge refresh or probe batch is due, including while disconnected. Tor also maintains the cache during connections when Auto or bridges are enabled. The default feed interval is 24 hours and each daily test run checks up to eight candidates. It gives new entries a chance alongside previously measured bridges. A candidate must pass two of three exit stream checks to count as working. Recent scores weigh bootstrap time, latency and prior failures. A failed refresh preserves the local ranking.
+
+To schedule maintenance on a headless machine, run `torbor bridges --daily --config /path/to/config.toml` from your scheduler. The open-app scheduler runs while the app process is available and catches up on the next launch. Fresh bridge availability depends on what the official feed returns. Optional Onionoo candidates are public Tor relays and are labeled separately.
+
 ## Android
 
-The Android release is `torbor-0.2.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android release is `torbor-0.3.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.2.0-arm64-v8a.apk
+adb install -r release/torbor-0.3.0-arm64-v8a.apk
 ```
 
 Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Disconnect** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -254,7 +266,8 @@ export TORBOR_KEYSTORE=/path/to/torbor-release.keystore
 export TORBOR_KEYSTORE_PASSWORD=...   # default: torbor-release
 export TORBOR_KEY_ALIAS=torbor
 export TORBOR_KEY_PASSWORD=...
-packaging/aether/build-engine.sh android   # once; needs cargo-ndk
+packaging/aether/build-engine.sh android   # needs cargo-ndk
+packaging/psiphon/build-engine.sh android  # needs Go 1.26.10 and the NDK
 packaging/android/build-release.sh
 ```
 
@@ -267,13 +280,14 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 `packaging/arch/build-release.sh` assembles an installable pacman package from the release binaries into `release/`:
 
 ```sh
+packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
-The package includes the Aether engine at `/usr/lib/torbor/aether` and its license texts. Increment `PKGREL` when shipping another package for the same application version.
+The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether engine, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds `libaether.so`, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.2.0-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.3.0-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -324,7 +338,7 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 | `bridges.auto_update` | Fetch fresh Moat/BridgeDB + Onionoo bridges in the background (default on) |
 | `bridges.monitor` | Background health checks and automatic re-ranking (default on) |
 | `bridges.fetch_relays` | Add fresh Onionoo relays as fallback vanilla bridges |
-| `bridges.update_interval_s` | Fresh feed refresh interval (default 21600 s) |
+| `bridges.update_interval_s` | Fresh feed refresh interval (default 86400 s) |
 | `bridges.monitor_interval_s` | Background re-check interval (default 1200 s) |
 | `bridges.max_fresh` | Maximum fresh lines kept in the list (default 24) |
 | `bridges.top_n` | Best bridges used by `auto` mode (default 3) |

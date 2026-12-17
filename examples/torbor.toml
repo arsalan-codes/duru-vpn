@@ -17,6 +17,9 @@ prewarm_target = "example.com:443"
 [engine]
 # Tunnel engine: "tor" (built-in Arti) or "aether" (Aether WARP engine).
 backend = "tor"
+# For Psiphon set backend = "psiphon" and import a provider profile in Settings.
+# psiphon_profile = "/path/to/provider-profile.json"
+# psiphon_binary = "/path/to/torbor-psiphon"
 # When backend = "aether": "aether" (WARP), "aether-tor" (WARP -> Tor) or
 # "tor-aether" (Tor -> WARP).
 aether_mode = "aether"
@@ -80,7 +83,7 @@ include_builtin = true
 auto_update = true
 monitor = true
 fetch_relays = true
-update_interval_s = 21600    # 6 hours
+update_interval_s = 86400    # 24 hours
 monitor_interval_s = 1200    # 20 minutes
 max_fresh = 24
 top_n = 3

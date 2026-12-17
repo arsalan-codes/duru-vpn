@@ -201,16 +201,15 @@ export default function App() {
       const backendKind = data?.snapshot?.backend || data?.settings.backend;
       const aetherMode =
         data?.snapshot?.aether_mode || data?.settings.aether_mode;
-      const endsInTor = !(
-        backendKind === "aether" && aetherMode !== "aether-tor"
-      );
+      const endsInTor = backendKind !== "psiphon" &&
+        (backendKind !== "aether" || aetherMode === "aether-tor");
       if (endsInTor) {
         showToast(
           result.is_tor ? "ok" : "error",
           result.is_tor ? t("toast.exitOk") : t("toast.exitBad"),
         );
       } else {
-        showToast("ok", t("toast.exitWarpOk"));
+        showToast("ok", backendKind === "psiphon" ? "Psiphon exit check passed." : t("toast.exitWarpOk"));
       }
     } catch (error) {
       if (actionSeq.current !== seq) return;
@@ -248,7 +247,9 @@ export default function App() {
       ? "Enter a valid listening address and port."
       : (draft?.backend === "aether" && !listen.loopback)
         ? "Aether requires a loopback listening address."
-        : null
+        : (draft?.backend === "psiphon" && !["127.0.0.1", "localhost"].includes(listen.host))
+          ? "Psiphon requires the SOCKS listener on 127.0.0.1."
+          : null
   );
 
   useEffect(() => {

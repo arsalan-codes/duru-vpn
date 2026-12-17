@@ -32,6 +32,9 @@ async fn main() -> anyhow::Result<()> {
         cli::Command::Bridges(args) => {
             let path = args.path()?;
             let cfg = config::Config::load(&path)?;
+            if args.daily {
+                engine::bridge_monitor::run_daily(&cfg).await?;
+            }
             engine::bridges::run_cli(&cfg, args.probe, args.update, args.json).await
         }
     }

@@ -18,6 +18,8 @@ export interface Backend {
   stopEngine(): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
   exitCheck(): Promise<ExitCheck>;
+  psiphonProfileReady(): Promise<boolean>;
+  importPsiphonProfile(profile: string, serverList: string): Promise<void>;
   clearLogs(): Promise<void>;
   openConfig(): Promise<void>;
   bridgesReport(): Promise<BridgeReport>;
@@ -98,7 +100,7 @@ const tauriBackend: Backend = {
         .catch(() => undefined);
     }
     if (state.snapshot) {
-      const active = Boolean(vpn?.running) && state.snapshot.state === "ready";
+      const active = Boolean(vpn?.running);
       state.snapshot = {
         ...state.snapshot,
         tun: {
@@ -156,6 +158,8 @@ const tauriBackend: Backend = {
   },
   saveSettings: (settings) => call<void>("save_settings", { settings }),
   exitCheck: () => call<ExitCheck>("exit_check"),
+  psiphonProfileReady: () => call<boolean>("psiphon_profile_ready"),
+  importPsiphonProfile: (profile, serverList) => call<void>("import_psiphon_profile", { profile, serverList }),
   clearLogs: () => call<void>("clear_logs"),
   openConfig: () => call<void>("open_config"),
   bridgesReport: () => call<BridgeReport>("bridges_report"),
@@ -277,7 +281,7 @@ const defaultSettings: Settings = {
   bridges_auto_update: true,
   bridges_monitor: true,
   bridges_fetch_relays: true,
-  bridges_update_interval_s: 21600,
+  bridges_update_interval_s: 86400,
   bridges_monitor_interval_s: 1200,
   bridges_max_fresh: 24,
   bridges_top_n: 3,
@@ -304,6 +308,7 @@ const BUILTIN_BRIDGE_LINES = [
 ];
 
 let mockProbed = false;
+let mockPsiphonProfile = false;
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const iso = (epoch: number) => new Date(epoch * 1000).toISOString();
@@ -399,7 +404,7 @@ function mockSnapshot(): Snapshot | null {
   if (!mockRunning) return null;
   const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
   return {
-    version: "0.2.0",
+    version: "0.3.0",
     pid: mockPid,
     running: true,
     state: mockBooting ? "bootstrapping" : "ready",
@@ -469,7 +474,7 @@ function mockState(): UiState {
     config_path: "examples/torbor.toml",
     settings: { ...mockSettings },
     error: null,
-    version: "0.2.0",
+    version: "0.3.0",
     binary_path: "target/debug/torbor",
     demo: true,
     mobile: false,
@@ -522,7 +527,19 @@ const mockBackend: Backend = {
   async exitCheck() {
     await wait(1100);
     if (!mockRunning || mockBooting) throw new Error("the engine is not ready yet");
-    return { ip: "185.220.101.34", is_tor: true, latency_ms: 428 };
+    return {
+      ip: mockSettings.backend === "psiphon" ? "192.0.2.4" : "185.220.101.34",
+      is_tor: mockSettings.backend !== "psiphon",
+      latency_ms: 428,
+    };
+  },
+  async psiphonProfileReady() {
+    return mockPsiphonProfile;
+  },
+  async importPsiphonProfile(profile) {
+    const config = JSON.parse(profile);
+    if (!config?.PropagationChannelId || !config?.SponsorId) throw new Error("Invalid Psiphon profile");
+    mockPsiphonProfile = true;
   },
   async clearLogs() {
     mockLogs = [];

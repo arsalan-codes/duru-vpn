@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Build the standalone Psiphon client with its vendored Go dependencies.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+variant=${TORBOR_PSIPHON_VARIANT:-official}
+case "$variant" in
+  official)
+    repository=Psiphon-Labs/psiphon-tunnel-core
+    ref=v2.0.44
+    revision=97c7eb11de4e7f5ebb3cfe7ee4c823764ca6aa21
+    ;;
+  cluvex)
+    repository=CluvexStudio/psiphon-tunnel-core
+    ref=shirokhorshid
+    revision=2956a96b56fe09b99e72a8eb4bed3e79d29e3543
+    ;;
+  *) echo "TORBOR_PSIPHON_VARIANT must be official or cluvex" >&2; exit 1 ;;
+esac
+
+build_root="$ROOT/target/psiphon"
+source_dir="$build_root/$revision"
+mkdir -p "$source_dir"
+if [[ ! -d "$source_dir/.git" ]]; then
+  git -C "$source_dir" init --quiet
+fi
+if ! git -C "$source_dir" cat-file -e "$revision^{commit}" 2>/dev/null; then
+  # Fetch the pinned commit. The advertised release/branch is a fallback
+  # for mirrors which disallow a SHA in the fetch request.
+  git -C "$source_dir" fetch --quiet --depth 1 "https://github.com/$repository.git" "$revision" ||
+    git -C "$source_dir" fetch --quiet --depth 1 "https://github.com/$repository.git" "$ref"
+fi
+git -C "$source_dir" checkout --quiet --detach "$revision"
+test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
+if [[ -n "$(git -C "$source_dir" status --porcelain -- . ':(exclude)TorborClient/')" ]]; then
+  echo "Psiphon build checkout contains local changes: $source_dir" >&2
+  exit 1
+fi
+# Materialize the adapter inside the upstream module to use its vendor tree.
+mkdir -p "$source_dir/TorborClient"
+cp "$ROOT/packaging/psiphon/main.go" "$source_dir/TorborClient/main.go"
+
+case "${1:-host}" in
+  host)
+    output="$build_root/torbor-psiphon"
+    (cd "$source_dir" && CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./TorborClient)
+    ;;
+  android)
+    : "${NDK_HOME:?Set NDK_HOME to the Android NDK directory}"
+    toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    output="$ROOT/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so"
+    # Upstream Android/make.bash uses checklinkname=0 for anet's Android
+    # interface enumeration, which references Go's IPv6 zone caches.
+    (cd "$source_dir" && GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
+      CC="$toolchain/aarch64-linux-android26-clang" \
+      go build -mod=vendor -trimpath -buildmode=pie \
+        -ldflags '-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -o "$output" ./TorborClient)
+    ;;
+  *) echo "usage: $0 [host|android]" >&2; exit 1 ;;
+esac
+
+cp "$source_dir/LICENSE" "$build_root/LICENSE"
+printf '%s %s\n' "$repository" "$revision" > "$build_root/SOURCE"
+printf 'Built %s\n' "$output"

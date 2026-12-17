@@ -339,20 +339,20 @@ const en = {
   "bridges.autoUpdate": "Auto-update the list",
   "bridges.autoUpdate.desc":
     "Refresh online bridges in the background every few hours.",
-  "bridges.monitor": "Background monitoring",
+  "bridges.monitor": "Daily bridge tests",
   "bridges.monitor.desc":
     "Periodically re-check selected bridges and probe new ones in auto mode.",
   "bridges.fetchRelays": "Include fresh relays",
   "bridges.fetchRelays.desc":
     "Add working Tor relays from Onionoo as fallback vanilla bridges.",
   "bridges.updateInterval": "Feed refresh interval",
-  "bridges.monitorInterval": "Monitoring interval",
+  "bridges.monitorInterval": "Check for due work",
   "bridges.maxFresh": "Fresh bridges kept",
   "bridges.topN": "Bridges used in auto",
   "bridges.startupProbeLimit": "Startup probes",
   "bridges.fetchCountry": "Moat country",
   "bridges.fetchCountry.desc":
-    "Two-letter country for bridge distribution (empty = auto-detect, then IR fallback).",
+    "Two-letter country override for bridge distribution. Leave blank to let Moat choose.",
   "bridges.updateNow": "Update list now",
   "bridges.updating": "Updating…",
   "bridges.updateDone": "Fresh bridge list updated and saved.",

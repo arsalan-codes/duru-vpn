@@ -35,8 +35,9 @@ export function Dashboard({
   const state = connected ? "connected" : connecting ? "connecting" : "offline";
   const bridge = data.snapshot?.bridges;
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
-  const isAether = (data.snapshot?.backend ?? data.settings.backend) === "aether";
-  const route = isAether
+  const engine = data.snapshot?.backend ?? data.settings.backend;
+  const isAether = engine === "aether";
+  const route = engine === "psiphon" ? "Psiphon" : isAether
     ? t(aetherMode === "aether-tor" ? "engine.mode.aether-tor"
       : aetherMode === "tor-aether" ? "engine.mode.tor-aether" : "engine.mode.aether")
     : bridge?.active ? `Tor via ${bridge.transports.join(", ") || "bridge"}` : "Direct Tor";
@@ -87,7 +88,7 @@ export function Dashboard({
           <span className="connection-row-icon"><Icon name="route" size={19} /></span>
           <div className="connection-row-main">
             <h2>Connection mode</h2>
-            <p>{automatic ? "Automatic Tor route selection" : isAether ? "Aether" : "Manual Tor"}</p>
+            <p>{automatic ? "Automatic Tor route selection" : isAether ? "Aether" : engine === "psiphon" ? "Psiphon" : "Manual Tor"}</p>
           </div>
           <button type="button" className="btn btn-quiet connection-route-button" onClick={onOpenSettings}>
             Settings <Icon name="chevronRight" size={14} />

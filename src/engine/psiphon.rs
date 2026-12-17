@@ -1,0 +1,391 @@
+//! Supervise the standalone Psiphon client without exposing provider credentials.
+use std::future::Future;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tracing::info;
+
+use crate::config::Config;
+
+use super::sidecar::{ChildProcess, wait_for_socks};
+use super::status::{self, Snapshot, TunStatus};
+use super::{AbortOnDrop, runtime, tun, unix_now, wait_tun_exit};
+
+const MAX_PROFILE_BYTES: usize = 2 << 20;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Serialize)]
+struct Profile {
+    config: Value,
+    server_list: String,
+}
+
+impl Profile {
+    fn new(raw_config: &str, server_list: String) -> Result<Self> {
+        let config: Value = serde_json::from_str(raw_config)
+            .map_err(|_| anyhow::anyhow!("the provider configuration must be valid JSON"))?;
+        let field = |key| {
+            config
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty())
+        };
+        if !field("PropagationChannelId") || !field("SponsorId") {
+            bail!("the Psiphon profile is missing PropagationChannelId or SponsorId");
+        }
+        let remote_list = field("RemoteServerListUrl")
+            || config
+                .get("RemoteServerListURLs")
+                .and_then(Value::as_array)
+                .is_some_and(|list| !list.is_empty());
+        if remote_list && !field("RemoteServerListSignaturePublicKey") {
+            bail!("the Psiphon profile needs a signature key for its remote server list");
+        }
+        if !remote_list && server_list.trim().is_empty() && !field("TargetServerEntry") {
+            bail!(
+                "import a Psiphon provider profile with a target or signed server list, or supply an embedded server list"
+            );
+        }
+        Ok(Self {
+            config,
+            server_list,
+        })
+    }
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() > MAX_PROFILE_BYTES {
+            bail!("the configuration and server list together must fit within 2 MiB");
+        }
+        Ok(bytes)
+    }
+}
+
+fn profile_path(cfg: &Config) -> PathBuf {
+    cfg.engine
+        .psiphon_profile
+        .clone()
+        .unwrap_or_else(|| cfg.paths.data_dir.join("psiphon-profile.json"))
+}
+
+/// Used by the app's local profile importer. Credentials stay out of shared TOML.
+pub fn install_profile(cfg: &Config, raw_config: &str, server_list: String) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if raw_config.len().saturating_add(server_list.len()) > MAX_PROFILE_BYTES {
+        bail!("the configuration and server list together must fit within 2 MiB");
+    }
+    let bytes = Profile::new(raw_config, server_list)?.encode()?;
+    let path = profile_path(cfg);
+    let temp = path.with_extension(format!(
+        "tmp.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Relaxed)
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .context("could not create the private Psiphon profile")?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, &path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.context("could not save the private Psiphon profile")
+}
+
+pub fn profile_exists(cfg: &Config) -> bool {
+    profile_path(cfg).is_file()
+}
+
+fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
+    let path = profile_path(cfg);
+    let file = std::fs::File::open(&path).with_context(|| {
+        format!(
+            "could not open {}. Import a Psiphon provider profile in Settings",
+            path.display()
+        )
+    })?;
+    let mut raw = Vec::new();
+    file.take((MAX_PROFILE_BYTES + 1) as u64)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_PROFILE_BYTES {
+        bail!("the Psiphon profile exceeds 2 MiB");
+    }
+    let mut value: Value = serde_json::from_slice(&raw)
+        .map_err(|_| anyhow::anyhow!("invalid Psiphon profile JSON"))?;
+    let server_list = value
+        .get("server_list")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let config = match value.get_mut("config") {
+        Some(config) => config.take(),
+        None => value,
+    };
+    Profile::new(&config.to_string(), server_list)?.encode()
+}
+
+fn find_binary(cfg: &Config) -> Result<PathBuf> {
+    let explicit = cfg
+        .engine
+        .psiphon_binary
+        .clone()
+        .or_else(|| std::env::var_os("TORBOR_PSIPHON_BIN").map(PathBuf::from));
+    if let Some(path) = explicit {
+        if super::aether::is_executable(&path) {
+            return Ok(path);
+        }
+        bail!(
+            "Psiphon sidecar is missing or not executable at {}",
+            path.display()
+        );
+    }
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "android")]
+    if let Some(dir) = super::bridges::android_native_lib_dir() {
+        candidates.push(dir.join("libtorbor_psiphon.so"));
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(dir) = executable.parent() {
+            candidates.push(dir.join("../lib/torbor/torbor-psiphon"));
+        }
+        candidates.extend(
+            executable
+                .ancestors()
+                .map(|dir| dir.join("target/psiphon/torbor-psiphon")),
+        );
+    }
+    for path in [
+        "/usr/lib/torbor/torbor-psiphon",
+        "/usr/local/lib/torbor/torbor-psiphon",
+    ] {
+        candidates.push(PathBuf::from(path));
+    }
+    candidates.into_iter().find(|path| super::aether::is_executable(path))
+        .context("Psiphon sidecar not found. Run packaging/psiphon/build-engine.sh host or use the bundled app")
+}
+
+async fn read_tunnels(stdout: impl tokio::io::AsyncRead + Unpin, online: Arc<AtomicBool>) {
+    let mut notices = BufReader::new(stdout).lines();
+    while let Ok(Some(line)) = notices.next_line().await {
+        if let Some(count) = line
+            .strip_prefix("tunnels ")
+            .and_then(|line| line.parse::<u32>().ok())
+        {
+            online.store(count > 0, Ordering::Release);
+        }
+    }
+    online.store(false, Ordering::Release);
+}
+
+pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    let profile = read_profile(&cfg)?;
+    let executable = find_binary(&cfg)?;
+    let listen = cfg.socks.listen;
+    std::net::TcpListener::bind(listen).context("the Psiphon SOCKS port is already in use")?;
+    let mut command = Command::new(executable);
+    command
+        .arg("-port")
+        .arg(listen.port().to_string())
+        .arg("-data")
+        .arg(cfg.paths.data_dir.join("psiphon"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(target_os = "linux")]
+    if cfg.tun.enabled {
+        command.arg("-mark").arg(runtime::ENGINE_MARK.to_string());
+        tun::inherit_net_admin(&mut command);
+    }
+
+    let mut child = ChildProcess::new(command.spawn().context("could not launch Psiphon")?);
+    let mut stdin = child
+        .take_stdin()
+        .context("Psiphon profile pipe is unavailable")?;
+    let stdout = child
+        .take_stdout()
+        .context("Psiphon status pipe is unavailable")?;
+    let stderr = child
+        .take_stderr()
+        .context("Psiphon error pipe is unavailable")?;
+    let online = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(AtomicBool::new(false));
+    let tun_active = Arc::new(AtomicBool::new(false));
+    let _reader = AbortOnDrop(tokio::spawn(read_tunnels(stdout, online.clone())));
+    let _errors = AbortOnDrop(tokio::spawn(async move {
+        // The adapter writes only fixed, credential-free messages.
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if line.len() <= 160 && line.chars().all(|c| !c.is_control()) {
+                tracing::warn!(target: "torbor::engine::psiphon", "{line}");
+            }
+        }
+    }));
+    let _status = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
+        publish(
+            publisher,
+            cfg.clone(),
+            online.clone(),
+            ready.clone(),
+            tun_active.clone(),
+        )
+    });
+
+    tokio::pin!(shutdown);
+    let mut tunnel = None;
+    let outcome = async {
+        // Keep profile transfer and the readiness wait covered by shutdown,
+        // including a sidecar that exits before reading stdin.
+        let startup = async {
+            stdin
+                .write_all(&profile)
+                .await
+                .context("could not send the provider profile to Psiphon")?;
+            drop(stdin);
+            wait_for_socks(listen, &online).await;
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            status = child.wait() => bail!("Psiphon stopped during startup ({})", status?),
+            result = tokio::time::timeout(STARTUP_TIMEOUT, startup) => {
+                result.context("Psiphon did not establish a tunnel before the startup deadline")??;
+            }
+        }
+        if cfg.tun.enabled {
+            let handle = tokio::select! {
+                biased;
+                _ = &mut shutdown => return Ok(()),
+                status = child.wait() => bail!("Psiphon stopped during TUN setup ({})", status?),
+                handle = tun::start(&cfg, listen, None) => handle?,
+            };
+            tunnel = Some(handle);
+            tun_active.store(true, Ordering::Release);
+        }
+        ready.store(true, Ordering::Release);
+        info!("Psiphon SOCKS proxy ready on {listen}");
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => Ok(()),
+            status = child.wait() => bail!("Psiphon stopped unexpectedly ({})", status?),
+            exit = wait_tun_exit(&mut tunnel) => bail!("Psiphon TUN forwarding stopped: {exit:?}"),
+        }
+    }
+    .await;
+
+    ready.store(false, Ordering::Release);
+    tokio::join!(child.stop(), async {
+        if let Some(tunnel) = tunnel.take() {
+            tun::stop(tunnel).await;
+        }
+    });
+    outcome
+}
+
+async fn publish(
+    publisher: status::Publisher,
+    cfg: Config,
+    online: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    tun_active: Arc<AtomicBool>,
+) {
+    let started_at = unix_now();
+    let mut ticker = tokio::time::interval(Duration::from_secs(cfg.status.interval_s.clamp(1, 60)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let connected = online.load(Ordering::Acquire);
+        let ready = connected && ready.load(Ordering::Acquire);
+        let active = tun_active.load(Ordering::Acquire);
+        let snapshot = Snapshot {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            pid: std::process::id(),
+            running: true,
+            state: if ready { "ready" } else { "bootstrapping" }.to_owned(),
+            started_at,
+            updated_at: unix_now(),
+            bootstrap_fraction: if connected { 1.0 } else { 0.0 },
+            bootstrap_ready: ready,
+            blocked: false,
+            blocked_reason: None,
+            mode: cfg.tor.connect_mode,
+            backend: "psiphon".to_owned(),
+            aether_mode: None,
+            lanes: 1,
+            socks: cfg.socks.listen.to_string(),
+            bridges: status::BridgesStatus::default(),
+            tun: TunStatus {
+                enabled: cfg.tun.enabled,
+                active,
+                name: if active {
+                    cfg.tun.name.clone()
+                } else {
+                    String::new()
+                },
+                kill_switch: active && cfg.tun.kill_switch,
+                dns: if active {
+                    cfg.tun.dns.as_str().to_owned()
+                } else {
+                    String::new()
+                },
+            },
+        };
+        if let Err(err) = publisher.write(&snapshot) {
+            tracing::warn!(error = %err, "could not publish Psiphon status");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsigned_or_missing_discovery_configuration() {
+        let basic = r#"{"PropagationChannelId":"channel","SponsorId":"sponsor"}"#;
+        assert!(Profile::new(basic, String::new()).is_err());
+        assert!(Profile::new(basic, "entry".to_owned()).is_ok());
+        let unsigned = r#"{"PropagationChannelId":"channel","SponsorId":"sponsor","RemoteServerListUrl":"https://example.com"}"#;
+        assert!(Profile::new(unsigned, String::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn ignores_unrecognized_notices_and_clears_state_on_eof() {
+        let (reader, mut writer) = tokio::io::duplex(64);
+        let online = Arc::new(AtomicBool::new(false));
+        let consumer = tokio::spawn(read_tunnels(reader, online.clone()));
+        writer.write_all(b"tunnels 1\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !online.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        writer.write_all(b"unknown notice\n").await.unwrap();
+        drop(writer);
+        consumer.await.unwrap();
+        assert!(!online.load(Ordering::Acquire));
+    }
+}
