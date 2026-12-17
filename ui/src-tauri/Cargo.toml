@@ -1,0 +1,47 @@
+[package]
+name = "torbor-ui"
+version = "0.1.0"
+description = "Torbor application"
+edition = "2021"
+license = "AGPL-3.0-only"
+rust-version = "1.92"
+
+[lib]
+# Tauri's mobile template expects a library target; the same library is the
+# desktop binary's entry point.
+name = "torbor_ui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# Embeds ui/dist into the binary and disables the dev server URL.
+# `tauri build` enables this automatically; plain cargo needs it explicitly:
+#   cargo build --release --features custom-protocol
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
+libc = "0.2"
+torbor = { path = "../.." }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "native-tls"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "rustls-tls"] }
+clap = "4"
+jni = "0.21"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tun2proxy = { version = "0.8", default-features = false }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

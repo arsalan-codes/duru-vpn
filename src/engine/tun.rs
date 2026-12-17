@@ -1,0 +1,1196 @@
+//! TUN mode: system-wide TCP routing through Tor.
+//!
+//! `tun2proxy` creates a TUN device and forwards its TCP streams to our local
+//! SOCKS5 listener, where Arti sends them through Tor. This module owns the
+//! network plumbing around it:
+//!
+//! * a policy-routing table (202) that sends all traffic to the TUN device,
+//! * a bypass mark for the engine's own Tor connections (`SO_MARK`, set in
+//!   [`super::runtime`]) so relays stay reachable,
+//! * fake-IP DNS: DNS queries are marked so they follow the TUN table and are
+//!   answered by tun2proxy's virtual resolver; the fake IP maps back to the
+//!   hostname, which Tor resolves at the exit,
+//! * an nftables kill switch (fail closed) plus DHCP/DNS marking,
+//! * fail-fast IPv6,
+//! * teardown and crash recovery.
+//!
+//! Reserved names: routing table 202, ip rule priorities 20000-20099, nft
+//! table `inet torbor`, and packet marks 0x7a01-0x7a03.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use tokio::io::AsyncWriteExt;
+use tproxy_config::{IpCidr, TUN_IPV4, TUN_NETMASK};
+use tracing::{debug, info, warn};
+use tun2proxy::{
+    ArgDns, Args, CancellationToken, LevelFilter, ProxyParameters, ProxyType, UserKey,
+};
+
+use super::runtime::ENGINE_MARK;
+use crate::config::{Config, LAN_BYPASS_V4, TunDns};
+
+/// Routing table used for the TUN default route.
+pub const TABLE: &str = "202";
+/// ip rule priorities reserved by Torbor.
+const RULE_BAND_START: u32 = 20_000;
+const RULE_BAND_END: u32 = 20_100;
+const RULE_ENGINE: u32 = 20_000;
+const RULE_DNS: u32 = 20_001;
+const RULE_DHCP: u32 = 20_002;
+const RULE_BYPASS_BASE: u32 = 20_010;
+const RULE_BYPASS_LIMIT: usize = 80;
+const RULE_CATCH_ALL: u32 = 20_099;
+
+/// Packets marked for the DNS detour (to the TUN table).
+pub const DNS_MARK: u32 = 0x7a02;
+/// Packets marked as DHCP (to the main table, so leases keep renewing).
+pub const DHCP_MARK: u32 = 0x7a03;
+
+const NFT_TABLE: &str = "torbor";
+const CAP_NET_ADMIN: u32 = 12;
+
+/// A running TUN forwarder together with its network configuration.
+pub struct TunHandle {
+    pub name: String,
+    cancel: CancellationToken,
+    pub(crate) task: tokio::task::JoinHandle<std::io::Result<usize>>,
+    network_cleaned: bool,
+}
+
+impl Drop for TunHandle {
+    fn drop(&mut self) {
+        // Dropping the engine future must not leave the forwarder task or the
+        // routing/nftables rules behind (Android aborts the engine task if it
+        // does not stop cooperatively).
+        self.cancel.cancel();
+        self.task.abort();
+        if !self.network_cleaned && tokio::runtime::Handle::try_current().is_ok() {
+            self.network_cleaned = true;
+            tokio::spawn(async {
+                if let Err(err) = cleanup().await {
+                    warn!(error = %err, "failed to remove TUN network state on drop");
+                }
+            });
+        }
+    }
+}
+
+/// Check whether the current process may reconfigure the network.
+pub fn has_net_admin() -> bool {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return unsafe { libc::geteuid() } == 0;
+    };
+    let Some(caps) = status
+        .lines()
+        .find_map(|line| line.strip_prefix("CapEff:"))
+    else {
+        return unsafe { libc::geteuid() } == 0;
+    };
+    let Ok(bits) = u64::from_str_radix(caps.trim(), 16) else {
+        return false;
+    };
+    bits & (1u64 << CAP_NET_ADMIN) != 0
+}
+
+/// The address tun2proxy should use to reach our SOCKS5 listener. A wildcard
+/// bind is reachable through loopback.
+pub fn connectable_addr(listen: SocketAddr) -> SocketAddr {
+    if !listen.ip().is_unspecified() {
+        return listen;
+    }
+    let ip = match listen {
+        SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+    };
+    SocketAddr::new(ip, listen.port())
+}
+
+/// Effective bypass ranges: the private LAN ranges (when `bypass_lan` is on)
+/// plus the user's `tun.bypass` entries, without duplicates.
+pub fn effective_bypass(cfg: &Config) -> Result<Vec<IpCidr>> {
+    let mut seen = BTreeSet::new();
+    let mut list = Vec::new();
+
+    if cfg.tun.bypass_lan {
+        for raw in LAN_BYPASS_V4 {
+            let cidr: IpCidr = raw.parse().expect("built-in CIDR is valid");
+            if seen.insert(cidr.to_string()) {
+                list.push(cidr);
+            }
+        }
+    }
+    for cidr in cfg.tun.parsed_bypass()? {
+        if seen.insert(cidr.to_string()) {
+            list.push(cidr);
+        }
+    }
+    if list.len() > RULE_BYPASS_LIMIT {
+        bail!(
+            "too many bypass ranges ({}); tun.bypass accepts at most {RULE_BYPASS_LIMIT} entries",
+            list.len()
+        );
+    }
+    Ok(list)
+}
+
+/// Policy rules as `(family, priority, match-and-action)`.
+///
+/// Priority order matters: the engine's marked traffic is evaluated first,
+/// then DNS, then bypass destinations, and everything else goes to the TUN
+/// table. IPv6 has no TUN route, so its catch-all lands on the unreachable
+/// route in table 202 (fail fast).
+pub fn rule_plan(bypass: &[IpCidr]) -> Vec<(&'static str, u32, String)> {
+    let engine = format!("fwmark 0x{ENGINE_MARK:x}/0xffffffff lookup main");
+    let dns = format!("fwmark 0x{DNS_MARK:x}/0xffffffff lookup {TABLE}");
+    let dhcp = format!("fwmark 0x{DHCP_MARK:x}/0xffffffff lookup main");
+    let mut rules = vec![
+        ("-4", RULE_ENGINE, engine.clone()),
+        ("-6", RULE_ENGINE, engine),
+        ("-4", RULE_DNS, dns.clone()),
+        ("-6", RULE_DNS, dns),
+        ("-4", RULE_DHCP, dhcp),
+    ];
+    for (index, cidr) in bypass.iter().take(RULE_BYPASS_LIMIT).enumerate() {
+        let family = if cidr.is_ipv6() { "-6" } else { "-4" };
+        rules.push((
+            family,
+            RULE_BYPASS_BASE + index as u32,
+            format!("to {cidr} lookup main"),
+        ));
+    }
+    rules.push(("-4", RULE_CATCH_ALL, format!("lookup {TABLE}")));
+    rules.push(("-6", RULE_CATCH_ALL, format!("lookup {TABLE}")));
+    rules
+}
+
+/// nftables script installed for TUN mode. A pure function so the rules can
+/// be unit tested without touching the network.
+pub fn nft_script(cfg: &Config, bypass: &[IpCidr]) -> String {
+    let name = cfg.tun.name.as_str();
+    let v4: Vec<String> = bypass
+        .iter()
+        .filter(|cidr| !cidr.is_ipv6())
+        .map(ToString::to_string)
+        .collect();
+    let v6: Vec<String> = bypass
+        .iter()
+        .filter(|cidr| cidr.is_ipv6())
+        .map(ToString::to_string)
+        .collect();
+
+    let mut script = String::new();
+    // Create-then-delete makes the replacement atomic and works whether or
+    // not a stale table from an earlier run exists.
+    script.push_str(&format!(
+        "table inet {NFT_TABLE}\ndelete table inet {NFT_TABLE}\ntable inet {NFT_TABLE} {{\n"
+    ));
+    script.push_str("  chain route_marks {\n    type route hook output priority mangle; policy accept;\n");
+    script.push_str(&format!("    meta mark 0x{ENGINE_MARK:x} accept\n"));
+    script.push_str(&format!(
+        "    udp sport 68 udp dport 67 meta mark set 0x{DHCP_MARK:x}\n"
+    ));
+    script.push_str(&format!(
+        "    tcp dport 53 meta mark set 0x{DNS_MARK:x}\n"
+    ));
+    script.push_str(&format!(
+        "    udp dport 53 meta mark set 0x{DNS_MARK:x}\n"
+    ));
+    script.push_str("  }\n");
+
+    if cfg.tun.kill_switch {
+        script.push_str("  chain killswitch {\n    type filter hook output priority filter; policy accept;\n");
+        script.push_str("    oifname \"lo\" accept\n");
+        script.push_str(&format!("    meta mark 0x{ENGINE_MARK:x} accept\n"));
+        script.push_str(&format!("    meta mark 0x{DHCP_MARK:x} accept\n"));
+        script.push_str(&format!("    oifname \"{name}\" accept\n"));
+        if !v4.is_empty() {
+            script.push_str(&format!("    ip daddr {{ {} }} accept\n", v4.join(", ")));
+        }
+        if !v6.is_empty() {
+            script.push_str(&format!("    ip6 daddr {{ {} }} accept\n", v6.join(", ")));
+        }
+        script.push_str("    counter drop\n  }\n");
+    }
+    script.push_str("}\n");
+    script
+}
+
+/// File capabilities do not survive `execve` into the helper programs
+/// (`ip`, `nft`): without this, the engine has CAP_NET_ADMIN but its children
+/// fail with EPERM. Runs in the forked child (pre-exec): adds the capability
+/// to the inheritable set and raises it into the ambient set, which the
+/// kernel preserves across exec of a non-privileged binary. Best-effort:
+/// when the capability is not in the permitted set (e.g. no file cap), the
+/// helper runs unprivileged and reports its own error.
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_net_admin_ambient() -> std::io::Result<()> {
+    #[repr(C)]
+    struct Header {
+        version: u32,
+        pid: i32,
+    }
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Data {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+    const VERSION_3: u32 = 0x2008_0522;
+    const PR_CAP_AMBIENT: i32 = 47;
+    const PR_CAP_AMBIENT_RAISE: usize = 2;
+
+    let mut header = Header {
+        version: VERSION_3,
+        pid: 0,
+    };
+    let mut data = [Data::default(); 2];
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_capget,
+            &mut header as *mut Header,
+            data.as_mut_ptr(),
+        )
+    };
+    if rc != 0 || data[0].permitted & (1u32 << CAP_NET_ADMIN) == 0 {
+        return Ok(());
+    }
+    data[0].inheritable |= 1u32 << CAP_NET_ADMIN;
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_capset,
+            &header as *const Header,
+            data.as_ptr(),
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_prctl,
+            PR_CAP_AMBIENT,
+            PR_CAP_AMBIENT_RAISE,
+            CAP_NET_ADMIN,
+            0usize,
+            0usize,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Let child processes inherit CAP_NET_ADMIN through exec.
+pub(crate) fn inherit_net_admin(cmd: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        cmd.pre_exec(raise_net_admin_ambient);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+async fn run_cmd(program: &str, args: &[&str]) -> Result<String> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    inherit_net_admin(&mut command);
+    let output = command
+        .output()
+        .await
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                let package = if program == "nft" {
+                    "nftables"
+                } else {
+                    "iproute2"
+                };
+                anyhow::anyhow!("`{program}` was not found; install {package} to use TUN mode")
+            } else {
+                anyhow::anyhow!("failed to run `{program}`: {err}")
+            }
+        })?;
+    if !output.status.success() {
+        bail!(
+            "`{program} {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Flush a routing table, tolerating the kernel's "table does not exist"
+/// reply for tables that have never been used.
+async fn flush_table(family: &str) -> Result<()> {
+    match run_cmd("ip", &[family, "route", "flush", "table", TABLE]).await {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            let text = err.to_string();
+            if text.contains("FIB table does not exist") {
+                Ok(())
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+/// True when the kernel knows an interface with this name.
+async fn interface_exists(name: &str) -> bool {
+    run_cmd("ip", &["link", "show", "dev", name]).await.is_ok()
+}
+
+/// tun2proxy is started with `setup = false` (we install our own routes), so
+/// the interface is created without an address and stays down until we
+/// configure it here. The addressing matches tun2proxy's userspace stack.
+async fn configure_interface(cfg: &Config) -> Result<()> {
+    let tun = cfg.tun.name.as_str();
+    let prefix = match TUN_NETMASK {
+        IpAddr::V4(mask) => u32::from(mask).count_ones(),
+        IpAddr::V6(_) => 24,
+    };
+    let address = format!("{TUN_IPV4}/{prefix}");
+    let mtu = cfg.tun.mtu.to_string();
+
+    let mut last_error = None;
+    for _ in 0..10 {
+        let attempt = async {
+            run_cmd("ip", &["addr", "replace", &address, "dev", tun]).await?;
+            run_cmd("ip", &["link", "set", "dev", tun, "mtu", &mtu, "up"]).await
+        }
+        .await;
+        match attempt {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                last_error = Some(err);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("could not configure `{tun}`")))
+}
+
+async fn nft_run(script: &str) -> Result<()> {
+    let mut command = tokio::process::Command::new("nft");
+    command
+        .arg("-f")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    inherit_net_admin(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!("`nft` was not found; install nftables to use TUN mode")
+            } else {
+                anyhow::anyhow!("failed to run `nft`: {err}")
+            }
+        })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A syntax error makes nft exit early; keep waiting for its stderr.
+        let _ = stdin.write_all(script.as_bytes()).await;
+    }
+    let output = child
+        .wait_with_output()
+        .await
+        .context("failed to wait for nft")?;
+    if !output.status.success() {
+        bail!(
+            "nft failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Remove every piece of network state Torbor may have installed: the nft
+/// table, ip rules in the reserved priority band, and the routing table.
+/// Safe to call at any time; leftovers from a crashed engine are cleared too.
+pub async fn cleanup() -> Result<()> {
+    let mut errors = Vec::new();
+
+    if let Err(err) = nft_run(&format!("delete table inet {NFT_TABLE}\n")).await {
+        debug!(error = %err, "nft table not removed (probably absent)");
+    }
+
+    for family in ["-4", "-6"] {
+        let label = if family == "-4" { "IPv4" } else { "IPv6" };
+        match run_cmd("ip", &[family, "rule", "show"]).await {
+            Ok(output) => {
+                let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
+                for line in output.lines() {
+                    let Some((priority, _)) = line.split_once(':') else {
+                        continue;
+                    };
+                    let Ok(priority) = priority.trim().parse::<u32>() else {
+                        continue;
+                    };
+                    if (RULE_BAND_START..RULE_BAND_END).contains(&priority) {
+                        *counts.entry(priority).or_default() += 1;
+                    }
+                }
+                for (priority, count) in counts {
+                    let value = priority.to_string();
+                    for _ in 0..count {
+                        if let Err(err) = run_cmd(
+                            "ip",
+                            &[family, "rule", "del", "priority", &value],
+                        )
+                        .await
+                        {
+                            debug!(error = %err, priority, "failed to delete an ip rule");
+                        }
+                    }
+                }
+            }
+            Err(err) => errors.push(format!("could not list {label} rules: {err}")),
+        }
+        if let Err(err) = flush_table(family).await {
+            debug!(error = %err, "failed to flush routing table");
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        bail!("{}", errors.join("; "))
+    }
+}
+
+/// `torbor recover`: remove leftover TUN state, e.g. after the engine was
+/// killed with SIGKILL and the kill switch is still blocking the network.
+pub async fn recover() -> Result<()> {
+    if !has_net_admin() {
+        bail!(
+            "`torbor recover` requires CAP_NET_ADMIN: run it as root or grant the capability with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+        );
+    }
+    cleanup()
+        .await
+        .context("failed to clean up TUN network state")?;
+    println!("Torbor network state cleared (nft table, ip rules and routing table).");
+    Ok(())
+}
+
+/// Install routing, policy rules and the nftables script for an existing TUN
+/// device. Rolls back on any failure.
+pub async fn apply(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
+    if !has_net_admin() {
+        bail!(
+            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+        );
+    }
+    if bypass.len() > RULE_BYPASS_LIMIT {
+        bail!("too many bypass ranges (max {RULE_BYPASS_LIMIT})");
+    }
+
+    cleanup()
+        .await
+        .context("failed to clear stale TUN network state")?;
+
+    match apply_inner(cfg, bypass).await {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            warn!(error = %err, "TUN network setup failed; rolling back");
+            let _ = cleanup().await;
+            Err(err)
+        }
+    }
+}
+
+async fn apply_inner(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
+    let tun = cfg.tun.name.as_str();
+
+    // IPv4 defaults to the TUN; IPv6 has no route (fail fast, no leaks).
+    flush_table("-4").await?;
+    run_cmd(
+        "ip",
+        &["-4", "route", "add", "default", "dev", tun, "table", TABLE],
+    )
+    .await
+    .with_context(|| format!("failed to route IPv4 through `{tun}`"))?;
+    flush_table("-6").await?;
+    run_cmd(
+        "ip",
+        &["-6", "route", "add", "unreachable", "default", "table", TABLE],
+    )
+    .await
+    .context("failed to install the IPv6 fail-closed route")?;
+
+    for (family, priority, spec) in rule_plan(bypass) {
+        let priority = priority.to_string();
+        let mut args = vec![family, "rule", "add", "priority", priority.as_str()];
+        args.extend(spec.split_whitespace());
+        run_cmd("ip", &args)
+            .await
+            .with_context(|| format!("failed to add ip rule `{spec}` ({family})"))?;
+    }
+
+    nft_run(&nft_script(cfg, bypass))
+        .await
+        .context("failed to install the nftables rules")?;
+    Ok(())
+}
+
+struct ForwarderTask(Option<tokio::task::JoinHandle<std::io::Result<usize>>>);
+
+impl ForwarderTask {
+    fn new(handle: tokio::task::JoinHandle<std::io::Result<usize>>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn handle_mut(&mut self) -> &mut tokio::task::JoinHandle<std::io::Result<usize>> {
+        self.0.as_mut().expect("forwarder task handle")
+    }
+
+    fn take(mut self) -> tokio::task::JoinHandle<std::io::Result<usize>> {
+        self.0.take().expect("forwarder task handle")
+    }
+}
+
+impl Drop for ForwarderTask {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+/// Rolls back any partially installed network state if the `start` future is
+/// dropped before it returns a handle.
+struct StartCleanupGuard {
+    cancel: CancellationToken,
+    armed: bool,
+}
+
+impl Drop for StartCleanupGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        self.cancel.cancel();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async {
+                let _ = cleanup().await;
+            });
+        }
+    }
+}
+
+/// Start the TUN forwarder and apply the network configuration.
+pub async fn start(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+) -> Result<TunHandle> {
+    if !has_net_admin() {
+        bail!(
+            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+        );
+    }
+    let bypass = effective_bypass(cfg)?;
+    let proxy_addr = connectable_addr(socks_listen);
+
+    let mut args = Args::default();
+    args.proxy = ProxyParameters {
+        proxy_type: ProxyType::Socks5,
+        addr: Some((proxy_addr.ip(), proxy_addr.port()).into()),
+        credentials: socks_password
+            .map(|password| UserKey::new(cfg.socks.username.clone(), password.to_owned())),
+    };
+    args.tun = Some(cfg.tun.name.clone());
+    // Torbor installs routing, DNS and the kill switch itself.
+    args.setup = false;
+    args.dns = match cfg.tun.dns {
+        TunDns::Virtual => ArgDns::Virtual,
+        TunDns::OverTcp => ArgDns::OverTcp,
+        TunDns::Direct => ArgDns::Direct,
+    };
+    args.dns_addr = cfg.tun.dns_addr;
+    args.virtual_dns_pool = cfg.tun.parsed_pool()?;
+    args.bypass = bypass.clone();
+    args.mtu = cfg.tun.mtu;
+    args.tcp_timeout = cfg.tun.tcp_timeout_s;
+    args.max_sessions = cfg.tun.max_sessions;
+    args.verbosity = match cfg.log.level.as_str() {
+        "trace" => LevelFilter::Trace,
+        "debug" => LevelFilter::Debug,
+        "warn" => LevelFilter::Warn,
+        "error" => LevelFilter::Error,
+        "off" => LevelFilter::Off,
+        _ => LevelFilter::Info,
+    };
+
+    info!(
+        tun = %cfg.tun.name,
+        proxy = %proxy_addr,
+        dns = cfg.tun.dns.as_str(),
+        "starting TUN forwarder"
+    );
+    let cancel = CancellationToken::new();
+    let token = cancel.clone();
+    let mtu = cfg.tun.mtu;
+    let mut task = ForwarderTask::new(tokio::spawn(async move {
+        tun2proxy::general_run_async(args, mtu, false, token).await
+    }));
+    let mut cleanup_guard = StartCleanupGuard {
+        cancel: cancel.clone(),
+        armed: false,
+    };
+
+    // Wait for the kernel to expose the interface created by tun2proxy.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if interface_exists(&cfg.tun.name).await {
+            break;
+        }
+        if task.handle_mut().is_finished() {
+            let detail = match task.handle_mut().await {
+                Ok(Ok(_)) => "the forwarder exited before creating the interface".to_owned(),
+                Ok(Err(err)) => err.to_string(),
+                Err(err) => format!("the forwarder task failed: {err}"),
+            };
+            cancel.cancel();
+            bail!("failed to create TUN device `{}`: {detail}", cfg.tun.name);
+        }
+        if Instant::now() >= deadline {
+            cancel.cancel();
+            let _ = tokio::time::timeout(Duration::from_secs(2), task.handle_mut()).await;
+            bail!("timed out waiting for TUN device `{}`", cfg.tun.name);
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+
+    if let Err(err) = configure_interface(cfg).await {
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task.handle_mut()).await;
+        return Err(err).context("failed to configure the TUN interface");
+    }
+
+    // From here on network rules may be installed; arm rollback in case this
+    // future is cancelled while `apply` is running.
+    cleanup_guard.armed = true;
+    if let Err(err) = apply(cfg, &bypass).await {
+        // `apply` already rolled back its own partial state.
+        cleanup_guard.armed = false;
+        cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), task.handle_mut()).await;
+        return Err(err).context("failed to set up TUN routing");
+    }
+    cleanup_guard.armed = false;
+
+    info!(
+        tun = %cfg.tun.name,
+        kill_switch = cfg.tun.kill_switch,
+        bypass_ranges = bypass.len(),
+        "TUN mode active: system TCP traffic now goes through Tor"
+    );
+    Ok(TunHandle {
+        name: cfg.tun.name.clone(),
+        cancel,
+        task: task.take(),
+        network_cleaned: false,
+    })
+}
+
+/// Stop the forwarder and remove every routing/nftables change.
+pub async fn stop(mut handle: TunHandle) {
+    let name = handle.name.clone();
+    handle.cancel.cancel();
+    match tokio::time::timeout(Duration::from_secs(4), &mut handle.task).await {
+        Ok(Ok(Ok(sessions))) => debug!(sessions, "TUN forwarder stopped"),
+        Ok(Ok(Err(err))) => warn!(error = %err, "TUN forwarder exited with an error"),
+        Ok(Err(err)) => warn!(error = %err, "TUN forwarder task failed"),
+        Err(_) => {
+            warn!("timed out waiting for the TUN forwarder to stop");
+            handle.task.abort();
+        }
+    }
+    handle.network_cleaned = true;
+    match cleanup().await {
+        Ok(()) => info!(tun = %name, "TUN network state removed"),
+        Err(err) => warn!(error = %err, "failed to remove TUN network state"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream, UdpSocket};
+
+    fn tun_cfg() -> Config {
+        let mut cfg = Config::default();
+        cfg.tun.enabled = true;
+        cfg.tun.name = "torbor-test0".to_owned();
+        cfg
+    }
+
+    #[test]
+    fn rule_plan_orders_engine_dns_bypass_and_catch_all() {
+        let mut cfg = tun_cfg();
+        cfg.tun.bypass = vec!["203.0.113.0/24".into()];
+        let bypass = effective_bypass(&cfg).unwrap();
+        let rules = rule_plan(&bypass);
+
+        let v4: Vec<_> = rules.iter().filter(|rule| rule.0 == "-4").collect();
+        assert_eq!(v4[0].1, RULE_ENGINE);
+        assert!(v4[0].2.contains("fwmark 0x7a01/0xffffffff lookup main"));
+        assert_eq!(v4[1].1, RULE_DNS);
+        assert!(v4[1].2.contains("fwmark 0x7a02/0xffffffff lookup 202"));
+        assert!(v4.iter().any(|rule| rule.1 == RULE_DHCP
+            && rule.2 == "fwmark 0x7a03/0xffffffff lookup main"));
+        assert!(v4.iter().any(|rule| rule.2 == "to 203.0.113.0/24 lookup main"));
+        assert!(v4.iter().any(|rule| rule.2 == "to 192.168.0.0/16 lookup main"));
+        let last = v4.last().unwrap();
+        assert_eq!(last.1, RULE_CATCH_ALL);
+        assert_eq!(last.2, "lookup 202");
+        // bypass rules must be evaluated before the catch-all
+        for rule in v4.iter().filter(|rule| rule.2.starts_with("to ")) {
+            assert!(rule.1 >= RULE_BYPASS_BASE && rule.1 < RULE_CATCH_ALL);
+        }
+        // IPv6 keeps the engine bypass but fails closed for everything else
+        let v6: Vec<_> = rules.iter().filter(|rule| rule.0 == "-6").collect();
+        assert!(v6.iter().any(|rule| rule.1 == RULE_ENGINE && rule.2.contains("lookup main")));
+        assert!(v6.iter().any(|rule| rule.1 == RULE_CATCH_ALL && rule.2 == "lookup 202"));
+    }
+
+    #[test]
+    fn nft_script_has_marks_and_kill_switch() {
+        let cfg = tun_cfg();
+        let bypass = effective_bypass(&cfg).unwrap();
+        let script = nft_script(&cfg, &bypass);
+
+        assert!(script.contains("table inet torbor\n"));
+        assert!(script.contains("chain route_marks {\n    type route hook output priority mangle"));
+        assert!(script.contains("meta mark 0x7a01 accept"));
+        assert!(script.contains("udp sport 68 udp dport 67 meta mark set 0x7a03"));
+        assert!(script.contains("tcp dport 53 meta mark set 0x7a02"));
+        assert!(script.contains("udp dport 53 meta mark set 0x7a02"));
+        assert!(script.contains("chain killswitch {\n    type filter hook output priority filter"));
+        assert!(script.contains("oifname \"torbor-test0\" accept"));
+        assert!(script.contains("ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"));
+        assert!(script.contains("counter drop"));
+
+        let mut open = tun_cfg();
+        open.tun.kill_switch = false;
+        let script = nft_script(&open, &effective_bypass(&open).unwrap());
+        assert!(!script.contains("chain killswitch"));
+        assert!(!script.contains("counter drop"));
+        assert!(script.contains("meta mark set 0x7a02"));
+
+        let mut v6 = tun_cfg();
+        v6.tun.bypass = vec!["2001:db8::/32".into()];
+        let script = nft_script(&v6, &effective_bypass(&v6).unwrap());
+        assert!(script.contains("ip6 daddr { 2001:db8::/32 } accept"));
+    }
+
+    #[test]
+    fn bypass_list_respects_lan_toggle_and_deduplicates() {
+        let mut cfg = tun_cfg();
+        cfg.tun.bypass = vec![
+            "203.0.113.0/24".into(),
+            "203.0.113.0/24".into(),
+            "2001:db8::/32".into(),
+        ];
+        let texts: Vec<String> = effective_bypass(&cfg)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(texts.iter().filter(|t| *t == "203.0.113.0/24").count(), 1);
+        assert!(texts.contains(&"203.0.113.0/24".to_owned()));
+        assert!(texts.contains(&"2001:db8::/32".to_owned()));
+        assert!(texts.contains(&"192.168.0.0/16".to_owned()));
+
+        cfg.tun.bypass_lan = false;
+        let texts: Vec<String> = effective_bypass(&cfg)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(!texts.iter().any(|t| t == "192.168.0.0/16"));
+        assert!(texts.contains(&"203.0.113.0/24".to_owned()));
+    }
+
+    #[test]
+    fn connectable_addr_uses_loopback_for_wildcards() {
+        assert_eq!(
+            connectable_addr("0.0.0.0:19050".parse().unwrap()).to_string(),
+            "127.0.0.1:19050"
+        );
+        assert_eq!(
+            connectable_addr("[::]:19050".parse().unwrap()).to_string(),
+            "[::1]:19050"
+        );
+        assert_eq!(
+            connectable_addr("127.0.0.1:9050".parse().unwrap()).to_string(),
+            "127.0.0.1:9050"
+        );
+    }
+
+    // ----------------------------------------------------------------------
+    // Namespace test. It needs CAP_NET_ADMIN, a private network stack and a
+    // sysfs mounted in that namespace:
+    //
+    //   unshare -Urnm bash -c 'mount -t sysfs sysfs /sys && cargo test tun::tests -- --ignored --test-threads=1'
+    // ----------------------------------------------------------------------
+
+    async fn spawn_echo() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        if stream.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        addr
+    }
+
+    /// Minimal SOCKS5 CONNECT server that records the requested hostnames and
+    /// relays every session to `echo_target`.
+    async fn spawn_mock_socks(
+        echo_target: SocketAddr,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let mut greeting = [0u8; 2];
+                    sock.read_exact(&mut greeting).await?;
+                    let mut methods = vec![0u8; greeting[1] as usize];
+                    sock.read_exact(&mut methods).await?;
+                    sock.write_all(&[0x05, 0x00]).await?;
+
+                    let mut request = [0u8; 4];
+                    sock.read_exact(&mut request).await?;
+                    if request[0] != 0x05 || request[1] != 0x01 {
+                        return Ok::<(), std::io::Error>(());
+                    }
+                    let host = match request[3] {
+                        0x01 => {
+                            let mut raw = [0u8; 4];
+                            sock.read_exact(&mut raw).await?;
+                            Ipv4Addr::from(raw).to_string()
+                        }
+                        0x03 => {
+                            let mut len = [0u8; 1];
+                            sock.read_exact(&mut len).await?;
+                            let mut name = vec![0u8; len[0] as usize];
+                            sock.read_exact(&mut name).await?;
+                            String::from_utf8_lossy(&name).into_owned()
+                        }
+                        0x04 => {
+                            let mut raw = [0u8; 16];
+                            sock.read_exact(&mut raw).await?;
+                            Ipv6Addr::from(raw).to_string()
+                        }
+                        _ => return Ok(()),
+                    };
+                    let mut port = [0u8; 2];
+                    sock.read_exact(&mut port).await?;
+                    seen.lock().unwrap().push(host);
+
+                    let mut upstream = TcpStream::connect(echo_target).await?;
+                    let (ip, port) = match echo_target {
+                        SocketAddr::V4(v4) => (v4.ip().octets(), v4.port()),
+                        SocketAddr::V6(_) => return Ok(()),
+                    };
+                    sock.write_all(&[
+                        0x05,
+                        0x00,
+                        0x00,
+                        0x01,
+                        ip[0],
+                        ip[1],
+                        ip[2],
+                        ip[3],
+                        (port >> 8) as u8,
+                        port as u8,
+                    ])
+                    .await?;
+                    let _ = tokio::io::copy_bidirectional(&mut sock, &mut upstream).await;
+                    Ok::<(), std::io::Error>(())
+                });
+            }
+        });
+        addr
+    }
+
+    fn dns_query(name: &str) -> Vec<u8> {
+        let mut packet = Vec::new();
+        packet.extend_from_slice(&[0x12, 0x34, 0x01, 0x00]);
+        packet.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+        for label in name.split('.') {
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label.as_bytes());
+        }
+        packet.push(0);
+        packet.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        packet
+    }
+
+    fn skip_name(buf: &[u8], mut pos: usize) -> usize {
+        loop {
+            let len = buf[pos] as usize;
+            if len == 0 {
+                return pos + 1;
+            }
+            if len & 0xc0 == 0xc0 {
+                return pos + 2;
+            }
+            pos += 1 + len;
+        }
+    }
+
+    fn parse_a_record(buf: &[u8]) -> Option<Ipv4Addr> {
+        if buf.len() < 12 {
+            return None;
+        }
+        let questions = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+        let answers = u16::from_be_bytes([buf[6], buf[7]]) as usize;
+        let mut pos = 12;
+        for _ in 0..questions {
+            pos = skip_name(buf, pos) + 4;
+        }
+        for _ in 0..answers {
+            pos = skip_name(buf, pos);
+            if pos + 10 > buf.len() {
+                return None;
+            }
+            let rtype = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+            let rdlen = u16::from_be_bytes([buf[pos + 8], buf[pos + 9]]) as usize;
+            pos += 10;
+            if rtype == 1 && rdlen == 4 && pos + 4 <= buf.len() {
+                return Some(Ipv4Addr::new(
+                    buf[pos],
+                    buf[pos + 1],
+                    buf[pos + 2],
+                    buf[pos + 3],
+                ));
+            }
+            pos += rdlen;
+        }
+        None
+    }
+
+    fn read_counter(name: &str, counter: &str) -> u64 {
+        std::fs::read_to_string(format!("/sys/class/net/{name}/statistics/{counter}"))
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    }
+
+    /// Point a static neighbour entry at `peer`'s MAC so test packets need no ARP.
+    async fn static_neighbour(dev: &str, dst: &str, peer: &str) -> Result<()> {
+        let mac = std::fs::read_to_string(format!("/sys/class/net/{peer}/address"))?;
+        let mac = mac.trim().to_owned();
+        run_cmd("ip", &["neigh", "replace", dst, "lladdr", &mac, "nud", "permanent", "dev", dev])
+            .await?;
+        Ok(())
+    }
+
+    async fn link_up(name: &str) -> Result<()> {
+        run_cmd("ip", &["link", "set", name, "up"]).await?;
+        Ok(())
+    }
+
+    fn set_sock_opt(fd: i32, level: libc::c_int, option: libc::c_int, value: &[u8]) -> std::io::Result<()> {
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                option,
+                value.as_ptr().cast(),
+                value.len() as libc::socklen_t,
+            )
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "requires CAP_NET_ADMIN; run in private namespaces: unshare -Urnm bash -c 'mount -t sysfs sysfs /sys && cargo test tun::tests -- --ignored --test-threads=1'"]
+    async fn tun_mode_routes_dns_tcp_bypass_and_kill_switch() {
+        if !has_net_admin() {
+            eprintln!("skipping: CAP_NET_ADMIN is unavailable");
+            return;
+        }
+        run_cmd("ip", &["link", "set", "lo", "up"]).await.expect("lo up");
+
+        let cfg = tun_cfg();
+
+        // A "real" uplink with a default route in the main table: packets to
+        // 192.0.2.2 must only leave through it when they are allowed.
+        run_cmd("ip", &["link", "add", "tk0", "type", "veth", "peer", "name", "tk1"]).await.unwrap();
+        run_cmd("ip", &["addr", "add", "192.0.2.1/24", "dev", "tk0"]).await.unwrap();
+        link_up("tk0").await.unwrap();
+        link_up("tk1").await.unwrap();
+        static_neighbour("tk0", "192.0.2.2", "tk1").await.unwrap();
+        run_cmd("ip", &["-6", "route", "add", "default", "dev", "tk0"]).await.unwrap();
+
+        // A LAN link inside the bypass list (192.168.0.0/16).
+        run_cmd("ip", &["link", "add", "tb0", "type", "veth", "peer", "name", "tb1"]).await.unwrap();
+        run_cmd("ip", &["addr", "add", "192.168.77.1/24", "dev", "tb0"]).await.unwrap();
+        link_up("tb0").await.unwrap();
+        link_up("tb1").await.unwrap();
+        static_neighbour("tb0", "192.168.77.2", "tb1").await.unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let echo = spawn_echo().await;
+        let socks = spawn_mock_socks(echo, seen.clone()).await;
+
+        let handle = start(&cfg, socks, None).await.expect("TUN start");
+        assert_eq!(handle.name, "torbor-test0");
+
+        // 1. Fake-IP DNS: the query to 8.8.8.8 is marked and follows the TUN.
+        let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        udp.send_to(&dns_query("example.test"), "8.8.8.8:53").await.unwrap();
+        let mut buf = [0u8; 512];
+        let (len, from) = tokio::time::timeout(Duration::from_secs(8), udp.recv_from(&mut buf))
+            .await
+            .expect("DNS answer timed out")
+            .unwrap();
+        assert_eq!(from, "8.8.8.8:53".parse::<SocketAddr>().unwrap());
+        let fake_ip = parse_a_record(&buf[..len]).expect("A record in virtual DNS answer");
+        let octets = fake_ip.octets();
+        assert_eq!(&octets[..2], &[198, 18], "fake IP {fake_ip} outside 198.18.0.0/15");
+
+        // 2. TCP to the fake IP is mapped back to the hostname for Tor.
+        let mut tcp = tokio::time::timeout(
+            Duration::from_secs(10),
+            TcpStream::connect((fake_ip, 80)),
+        )
+        .await
+        .expect("connect through TUN timed out")
+        .expect("connect through TUN failed");
+        tcp.write_all(b"ping").await.unwrap();
+        let mut reply = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(10), tcp.read_exact(&mut reply))
+            .await
+            .expect("echo through TUN timed out")
+            .unwrap();
+        assert_eq!(&reply, b"ping");
+        assert_eq!(seen.lock().unwrap().as_slice(), &["example.test".to_owned()]);
+
+        // 3. LAN bypass: an unmarked datagram to the private range leaves via tb0.
+        let before = read_counter("tb0", "tx_packets");
+        let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        udp.send_to(b"lan", "192.168.77.2:9").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            read_counter("tb0", "tx_packets") >= before + 1,
+            "bypassed packet did not leave through the LAN link"
+        );
+
+        // 4. Engine traffic (SO_MARK=ENGINE_MARK) bypasses the tunnel and is
+        //    allowed by the kill switch.
+        let before = read_counter("tk0", "tx_packets");
+        let raw = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        let mark = ENGINE_MARK as libc::c_int;
+        set_sock_opt(
+            std::os::fd::AsRawFd::as_raw_fd(&raw),
+            libc::SOL_SOCKET,
+            libc::SO_MARK,
+            &mark.to_ne_bytes(),
+        )
+        .expect("SO_MARK");
+        raw.send_to(b"engine", "192.0.2.2:9").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            read_counter("tk0", "tx_packets") >= before + 1,
+            "marked engine packet did not leave directly"
+        );
+
+        // 5. Kill switch: a route that would send an unmarked packet out the
+        //    uplink (simulated with an explicit rule) is dropped by nftables.
+        run_cmd(
+            "ip",
+            &["-4", "rule", "add", "priority", "20050", "to", "192.0.2.2", "lookup", "main"],
+        )
+        .await
+        .unwrap();
+        let before = read_counter("tk0", "tx_packets");
+        let raw = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        // An nftables drop in the output hook surfaces as EPERM on send().
+        match raw.send_to(b"leak", "192.0.2.2:9").await {
+            Ok(_) => {}
+            Err(err) => assert_eq!(
+                err.raw_os_error(),
+                Some(libc::EPERM),
+                "unexpected error from the kill switch: {err}"
+            ),
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            read_counter("tk0", "tx_packets"),
+            before,
+            "unmarked packet escaped the kill switch"
+        );
+
+        // 6. IPv6 fails fast even though the main table has a default route.
+        let v6 = run_cmd("ip", &["-6", "route", "get", "2001:db8::1"]).await;
+        assert!(v6.is_err(), "IPv6 route lookup unexpectedly succeeded: {v6:?}");
+
+        // 7. Teardown removes rules, routes and the nft table.
+        stop(handle).await;
+        let rules = run_cmd("ip", &["-4", "rule", "show"]).await.unwrap();
+        assert!(!rules.lines().any(|line| {
+            line.split_once(':')
+                .and_then(|(p, _)| p.trim().parse::<u32>().ok())
+                .is_some_and(|p| (RULE_BAND_START..RULE_BAND_END).contains(&p))
+        }), "rules left behind: {rules}");
+        assert!(!interface_exists("torbor-test0").await, "TUN device survived teardown");
+        assert!(run_cmd("nft", &["list", "table", "inet", "torbor"]).await.is_err());
+
+        // 8. With the kill switch disabled the same routed packet is allowed.
+        let mut open = cfg.clone();
+        open.tun.kill_switch = false;
+        let handle = start(&open, socks, None).await.expect("TUN restart");
+        run_cmd(
+            "ip",
+            &["-4", "rule", "add", "priority", "20050", "to", "192.0.2.2", "lookup", "main"],
+        )
+        .await
+        .unwrap();
+        let before = read_counter("tk0", "tx_packets");
+        let raw = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+        raw.send_to(b"open", "192.0.2.2:9").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            read_counter("tk0", "tx_packets") >= before + 1,
+            "without the kill switch the routed packet should leave"
+        );
+        stop(handle).await;
+    }
+}

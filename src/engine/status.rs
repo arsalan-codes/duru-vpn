@@ -1,0 +1,353 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use arti_client::TorClient;
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use crate::config::{Config, ConnectMode};
+
+use super::runtime::EngineRuntime;
+
+/// Arti can report a blockage while it is still making progress. Surface it
+/// only when it persists, so a normal startup never looks like censorship.
+const BLOCKED_GRACE: Duration = Duration::from_secs(20);
+
+fn sustained_blockage(
+    blocked_now: bool,
+    since: &mut Option<Instant>,
+    now: Instant,
+    grace: Duration,
+) -> bool {
+    if !blocked_now {
+        *since = None;
+        return false;
+    }
+    let start = *since.get_or_insert(now);
+    now.saturating_duration_since(start) >= grace
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub version: String,
+    pub pid: u32,
+    pub running: bool,
+    pub state: String,
+    pub started_at: u64,
+    pub updated_at: u64,
+    pub bootstrap_fraction: f32,
+    pub bootstrap_ready: bool,
+    pub blocked: bool,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+    pub mode: ConnectMode,
+    /// Tunnel engine: `tor` (built-in Arti) or `aether`.
+    #[serde(default)]
+    pub backend: String,
+    /// Aether route (`aether`, `aether-tor`, `tor-aether`) when `backend` is `aether`.
+    #[serde(default)]
+    pub aether_mode: Option<String>,
+    pub lanes: usize,
+    pub socks: String,
+    #[serde(default)]
+    pub tun: TunStatus,
+    #[serde(default)]
+    pub bridges: BridgesStatus,
+}
+
+/// Bridge state as published in the status file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BridgesStatus {
+    /// Bridges are enabled in the configuration.
+    pub enabled: bool,
+    /// `auto`, `manual`, or empty when bridges are off.
+    pub mode: String,
+    /// The engine is running through bridges.
+    pub active: bool,
+    /// Number of bridge lines handed to Arti.
+    pub count: usize,
+    /// Transport names in use (e.g. `obfs4`, `webtunnel`, `snowflake`).
+    pub transports: Vec<String>,
+    /// Short human-readable description, e.g. `auto (obfs4, 3 bridge(s))`.
+    pub summary: String,
+    /// Number of freshly fetched bridge lines currently in the candidate list.
+    #[serde(default)]
+    pub fresh: usize,
+    /// Unix time of the last successful feed fetch (0 = never).
+    #[serde(default)]
+    pub feed_at: u64,
+    /// Source(s) of the fresh list (`bridgedb`, `onionoo`, ...).
+    #[serde(default)]
+    pub feed_source: String,
+    /// Country distribution used for the last fetch, when known.
+    #[serde(default)]
+    pub feed_country: Option<String>,
+    /// Last feed error, if any.
+    #[serde(default)]
+    pub feed_error: Option<String>,
+    /// Unix time of the last background monitoring round (0 = none yet).
+    #[serde(default)]
+    pub monitor_at: u64,
+    /// Background monitoring interval in seconds.
+    #[serde(default)]
+    pub monitor_interval_s: u64,
+}
+
+/// TUN mode state as published in the status file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TunStatus {
+    /// `[tun] enabled` in the configuration.
+    pub enabled: bool,
+    /// The TUN device exists and the routing/kill switch rules are installed.
+    pub active: bool,
+    /// Interface name; empty when TUN mode is disabled.
+    pub name: String,
+    /// The nftables kill switch is installed.
+    pub kill_switch: bool,
+    /// DNS strategy in effect; empty when TUN mode is disabled.
+    pub dns: String,
+}
+
+/// Owns the background status writer task and removes its status file when the
+/// engine future ends, including when the engine task is dropped or aborted.
+pub(crate) struct WriterGuard {
+    task: tokio::task::JoinHandle<()>,
+    path: std::path::PathBuf,
+}
+
+impl WriterGuard {
+    pub(crate) fn new(
+        task: tokio::task::JoinHandle<()>,
+        path: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            task,
+            path: path.into(),
+        }
+    }
+}
+
+impl Drop for WriterGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub async fn writer(
+    client: Arc<TorClient<EngineRuntime>>,
+    cfg: Arc<Config>,
+    ready: Arc<AtomicBool>,
+    tun_active: Arc<AtomicBool>,
+    bridges: Arc<Mutex<BridgesStatus>>,
+    started_at: u64,
+) {
+    let interval = Duration::from_secs(cfg.status.interval_s.clamp(1, 60));
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut blocked_since: Option<Instant> = None;
+
+    loop {
+        ticker.tick().await;
+
+        let bootstrap = client.bootstrap_status();
+        let is_ready = ready.load(Ordering::Relaxed);
+        let blockage = bootstrap.blocked();
+        let blocked = sustained_blockage(
+            !is_ready && blockage.is_some(),
+            &mut blocked_since,
+            Instant::now(),
+            BLOCKED_GRACE,
+        );
+        let blocked_reason = if blocked {
+            blockage.as_ref().map(|blockage| blockage.message().to_string())
+        } else {
+            None
+        };
+        let state = if is_ready {
+            "ready"
+        } else if blocked {
+            "blocked"
+        } else {
+            "bootstrapping"
+        };
+
+        let tun_enabled = cfg.tun.enabled;
+        let tun_is_active = tun_enabled && tun_active.load(Ordering::Relaxed);
+        let bridges_now = bridges
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let snapshot = Snapshot {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            pid: std::process::id(),
+            running: true,
+            state: state.to_owned(),
+            started_at,
+            updated_at: super::unix_now(),
+            bootstrap_fraction: bootstrap.as_frac(),
+            bootstrap_ready: bootstrap.ready_for_traffic(),
+            blocked,
+            blocked_reason,
+            mode: cfg.tor.connect_mode,
+            backend: "tor".to_owned(),
+            aether_mode: None,
+            lanes: cfg.tor.lanes,
+            socks: cfg.socks.listen.to_string(),
+            tun: TunStatus {
+                enabled: tun_enabled,
+                active: tun_is_active,
+                name: if tun_enabled {
+                    cfg.tun.name.clone()
+                } else {
+                    String::new()
+                },
+                kill_switch: tun_is_active && cfg.tun.kill_switch,
+                dns: if tun_enabled {
+                    cfg.tun.dns.as_str().to_owned()
+                } else {
+                    String::new()
+                },
+            },
+            bridges: bridges_now,
+        };
+
+        if let Err(err) = write_atomic(&cfg.status.path, &snapshot) {
+            warn!(error = %err, "failed to write the status file");
+        }
+    }
+}
+
+pub fn print(cfg: &Config, json: bool) -> Result<()> {
+    let path = &cfg.status.path;
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            println!("torbor is not running (no status at {})", path.display());
+            return Ok(());
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
+
+    let mut snapshot: Snapshot = serde_json::from_slice(&raw)
+        .with_context(|| format!("invalid status file {}", path.display()))?;
+    snapshot.running = Path::new(&format!("/proc/{}", snapshot.pid)).exists();
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+        return Ok(());
+    }
+
+    println!("Torbor {}", snapshot.version);
+    println!("state:      {}", snapshot.state);
+    if let Some(reason) = &snapshot.blocked_reason {
+        println!("blockage:   {reason}");
+    }
+    println!("bootstrap:  {:.1}%", snapshot.bootstrap_fraction * 100.0);
+    if snapshot.backend == "aether" {
+        println!(
+            "engine:     aether ({})",
+            snapshot.aether_mode.as_deref().unwrap_or("aether")
+        );
+    } else {
+        println!("engine:     tor");
+    }
+    println!("mode:       {}", snapshot.mode.as_str());
+    println!("lanes:      {}", snapshot.lanes);
+    println!("socks:      {}", snapshot.socks);
+    if !snapshot.tun.enabled {
+        println!("tun:        disabled");
+    } else if snapshot.tun.active {
+        println!(
+            "tun:        {} (active, kill switch {}, dns {})",
+            snapshot.tun.name,
+            if snapshot.tun.kill_switch { "on" } else { "off" },
+            snapshot.tun.dns
+        );
+    } else {
+        println!("tun:        {} (inactive)", snapshot.tun.name);
+    }
+    if !snapshot.bridges.enabled {
+        println!("bridges:    off");
+    } else if snapshot.bridges.active {
+        println!("bridges:    {}", snapshot.bridges.summary);
+    } else {
+        println!("bridges:    {} (inactive)", snapshot.bridges.mode);
+    }
+    if snapshot.running {
+        println!("pid:        {} (running)", snapshot.pid);
+    } else {
+        println!("pid:        {} (not running, stale status)", snapshot.pid);
+    }
+    println!("updated:    {}", snapshot.updated_at);
+    Ok(())
+}
+
+pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(snapshot)?;
+    std::fs::write(&tmp, bytes).with_context(|| format!("failed to write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path)
+        .with_context(|| format!("failed to replace {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blockages_must_persist_before_being_reported() {
+        let start = Instant::now();
+        let grace = Duration::from_secs(20);
+        let mut since = None;
+
+        assert!(!sustained_blockage(true, &mut since, start, grace));
+        assert!(!sustained_blockage(
+            true,
+            &mut since,
+            start + Duration::from_secs(10),
+            grace
+        ));
+        assert!(sustained_blockage(
+            true,
+            &mut since,
+            start + grace,
+            grace
+        ));
+        assert!(!sustained_blockage(
+            false,
+            &mut since,
+            start + Duration::from_secs(21),
+            grace
+        ));
+        assert!(since.is_none());
+    }
+
+    #[tokio::test]
+    async fn writer_guard_aborts_and_removes_the_status_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "torbor-status-guard-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("status.json");
+        std::fs::write(&path, b"{}").unwrap();
+
+        let task = tokio::spawn(std::future::pending::<()>());
+        let guard = WriterGuard::new(task, &path);
+        drop(guard);
+        assert!(!path.exists(), "status file must disappear with its writer");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

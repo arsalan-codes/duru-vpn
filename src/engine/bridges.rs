@@ -1,0 +1,1208 @@
+//! Bridge candidates, probing and ranking.
+//! Bridges are not in the public consensus. Torbor knows three sources:
+//! the built-in Tor Browser bridges below, lines the user pastes, and
+//! lines it probes itself. Probing measures bootstrap time and stream
+//! latency through each candidate with an isolated Arti client; the
+//! resulting records are scored (fast + reliable wins) and persisted.
+//! `auto` mode configures the best-scoring available bridges, `manual`
+//! uses exactly the line the user picked.
+//!
+//! Built-in lines are copied from Tor Browser's `pt_config.json`
+//! (tor-expert-bundle 16.0.4). Pluggable transports run through Arti's
+//! PT manager using external binaries (Lyrebird covers obfs4, WebTunnel,
+//! Snowflake and meek_lite; system `obfs4proxy`/`snowflake-client`/
+//! `webtunnel-client` also work).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use arti_client::config::{
+    BoolOrAuto, BridgeConfigBuilder, CfgPath, TorClientConfig, TorClientConfigBuilder,
+};
+use arti_client::{BootstrapBehavior, TorClient};
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use super::runtime;
+use crate::config::{BridgeMode, Config};
+use crate::engine::unix_now;
+
+/// Built-in Tor Browser bridges (pt_config.json, tor-expert-bundle 16.0.4).
+pub const BUILTIN_LINES: &[&str] = &[
+    "Bridge obfs4 37.218.245.14:38224 D9A82D2F9C2F65A18407B1D2B764F130847F8B5D cert=bjRaMrr1BRiAW8IE9U5z27fQaYgOhX1UCmOpg2pFpoMvo6ZgQMzLsaTzzQNTlm7hNcb+Sg iat-mode=0",
+    "Bridge obfs4 209.148.46.65:443 74FAD13168806246602538555B5521A0383A1875 cert=ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw iat-mode=0",
+    "Bridge obfs4 146.57.248.225:22 10A6CD36A537FCE513A322361547444B393989F0 cert=K1gDtDAIcUfeLqbstggjIw2rtgIKqdIhUlHp82XRqNSq/mtAjp1BIC9vHKJ2FAEpGssTPw iat-mode=0",
+    "Bridge obfs4 45.145.95.6:27015 C5B7CD6946FF10C5B3E89691A7D3F2C122D2117C cert=TD7PbUO0/0k6xYHMPW3vJxICfkMZNdkRrb63Zhl5j9dW3iRGiCx0A7mPhe5T2EDzQ35+Zw iat-mode=0",
+    "Bridge obfs4 51.222.13.177:80 5EDAC3B810E12B01F6FD8050D2FD3E277B289A08 cert=2uplIpLQ0q9+0qMFrK5pkaYRDOe460LL9WHBvatgkuRr/SL31wBOEupaMMJ6koRE6Ld0ew iat-mode=0",
+    "Bridge obfs4 212.83.43.95:443 BFE712113A72899AD685764B211FACD30FF52C31 cert=ayq0XzCwhpdysn5o0EyDUbmSOx3X/oTEbzDMvczHOdBJKlvIdHHLJGkZARtT4dcBFArPPg iat-mode=1",
+    "Bridge obfs4 212.83.43.74:443 39562501228A4D5E27FCA4C0C81A01EE23AE3EE4 cert=PBwr+S8JTVZo6MPdHnkTwXJPILWADLqfMGoVvhZClMq/Urndyd42BwX9YFJHZnBB3H0XCw iat-mode=1",
+    "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn",
+    "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com ice=stun:stun.epygi.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.mixvoip.com:3478,stun:stun.telnyx.com:3478,stun:stun.hot-chilli.net:3478,stun:stun.fitauto.ru:3478,stun:stun.m-online.net:3478 utls-imitate=hellorandomizedalpn",
+    // Tor Browser's meek_lite line has no fingerprint, which Arti rejects;
+    // users can still add their own meek lines with one.
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Builtin,
+    User,
+    Fresh,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::User => "user",
+            Self::Fresh => "fresh",
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            // Newly fetched lines get first shot at unprobed slots; probes
+            // still decide the final order.
+            Self::Fresh => 0,
+            Self::User => 1,
+            Self::Builtin => 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub line: String,
+    pub transport: String,
+    pub source: Source,
+}
+
+/// Normalize a bridge line from Moat/BridgeDB/Onionoo into Torbor's canonical
+/// `Bridge ...` form and verify that Arti can parse it.
+pub fn normalize_line(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    let line = if words[0].eq_ignore_ascii_case("bridge") {
+        format!("Bridge {}", words[1..].join(" "))
+    } else {
+        format!("Bridge {}", words.join(" "))
+    };
+    line.parse::<BridgeConfigBuilder>().ok()?;
+    Some(line)
+}
+
+/// Transport name from a bridge line ("" for a direct/vanilla bridge).
+pub fn transport_of(line: &str) -> String {
+    let mut tokens = line.split_whitespace();
+    let first = match tokens.next() {
+        Some(token) => token,
+        None => return String::new(),
+    };
+    let transport = if first.eq_ignore_ascii_case("bridge") {
+        tokens.next().unwrap_or("")
+    } else {
+        first
+    };
+    let transport = transport.to_ascii_lowercase();
+    // A bare address means a direct bridge: "Bridge 1.2.3.4:443 <fp>".
+    if transport.contains(':') || transport.parse::<std::net::IpAddr>().is_ok() {
+        String::new()
+    } else {
+        transport
+    }
+}
+
+/// Display address (host:port) from a bridge line, for lists/status.
+pub fn address_of(line: &str) -> String {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.contains(':') && token.parse::<std::net::SocketAddr>().is_ok() {
+            return (*token).to_owned();
+        }
+        let _ = index;
+    }
+    // Hostname addresses (webtunnel) end in :443 etc. but may not parse as
+    // SocketAddr before DNS; fall back to the first token with a colon.
+    tokens
+        .iter()
+        .find(|token| token.contains(':'))
+        .map(|token| (*token).to_owned())
+        .unwrap_or_default()
+}
+
+/// All candidates: user lines, freshly fetched lines (newest first) and
+/// built-ins, deduped.
+pub fn candidates(cfg: &Config, state: &ProbeState) -> Vec<Candidate> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push = |line: &str, source: Source, out: &mut Vec<Candidate>| {
+        let line = line.trim().to_owned();
+        if line.is_empty() || !seen.insert(line.clone()) {
+            return;
+        }
+        let transport = transport_of(&line);
+        out.push(Candidate {
+            line,
+            transport,
+            source,
+        });
+    };
+    for line in &cfg.tor.bridges {
+        push(line, Source::User, &mut out);
+    }
+    for fresh in &state.fresh {
+        push(&fresh.line, Source::Fresh, &mut out);
+    }
+    if cfg.bridges.include_builtin {
+        for line in BUILTIN_LINES {
+            push(line, Source::Builtin, &mut out);
+        }
+    }
+    out
+}
+
+/// Unprobed candidates are tried in this order first. WebTunnel looks
+/// like ordinary HTTPS and is the most robust in censored regions,
+/// followed by obfs4, then Snowflake (Tor Project guidance for Iran).
+pub fn transport_priority(transport: &str) -> u32 {
+    match transport {
+        "webtunnel" => 0,
+        "obfs4" => 1,
+        "snowflake" => 2,
+        "conjure" => 3,
+        "meek" | "meek_lite" => 4,
+        "" => 5,
+        _ => 6,
+    }
+}
+
+/// Binary names tried for each transport, in order. Lyrebird is a
+/// multi-transport binary (obfs4/WebTunnel/Snowflake/meek).
+const PT_BINARIES: &[(&str, &[&str])] = &[
+    ("obfs4", &["lyrebird", "obfs4proxy"]),
+    ("webtunnel", &["lyrebird", "webtunnel-client", "webtunnel"]),
+    ("snowflake", &["lyrebird", "snowflake-client", "snowflake"]),
+    ("meek", &["lyrebird", "meek-client", "meek"]),
+    ("meek_lite", &["lyrebird", "meek-client", "meek"]),
+    ("conjure", &["conjure-client", "conjure"]),
+    ("obfs2", &["lyrebird", "obfs4proxy"]),
+    ("obfs3", &["lyrebird", "obfs4proxy"]),
+    ("scramblesuit", &["lyrebird", "obfs4proxy"]),
+];
+
+/// On Android the PT binaries are shipped as `lib<name>.so` inside the APK's
+/// native library directory (that is the only place the system lets us
+/// execute files from). Find that directory from the loaded app library.
+#[cfg(target_os = "android")]
+pub(crate) fn android_native_lib_dir() -> Option<PathBuf> {
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+    for line in maps.lines() {
+        let path = line.split_whitespace().last()?;
+        if !path.ends_with(".so") || !path.contains("torbor") || !path.contains("/lib/") {
+            continue;
+        }
+        return std::path::Path::new(path)
+            .parent()
+            .map(std::path::Path::to_path_buf);
+    }
+    None
+}
+
+fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = cfg.bridges.pt_paths.get("__dir__") {
+        dirs.push(dir.clone());
+    }
+    if let Ok(dir) = std::env::var("TORBOR_PT_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    #[cfg(target_os = "android")]
+    if let Some(dir) = android_native_lib_dir() {
+        dirs.push(dir);
+    }
+    dirs.push(PathBuf::from("/usr/lib/torbor/pt"));
+    dirs.push(PathBuf::from("/usr/libexec/torbor/pt"));
+    dirs.push(PathBuf::from("/usr/local/lib/torbor/pt"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            dirs.push(bin_dir.join("pt"));
+            dirs.push(bin_dir.join("../lib/torbor/pt"));
+        }
+    }
+    dirs
+}
+
+fn in_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locate the PT binary for a transport: config override, bundled
+/// directory, then PATH. Direct bridges ("") need none.
+pub fn pt_for(cfg: &Config, transport: &str) -> Option<PathBuf> {
+    if transport.is_empty() {
+        return None;
+    }
+    if let Some(path) = cfg.bridges.pt_paths.get(transport) {
+        return Some(path.clone());
+    }
+    let names: &[&str] = PT_BINARIES
+        .iter()
+        .find(|(name, _)| *name == transport)
+        .map(|(_, names)| *names)
+        .unwrap_or(&[]);
+    for dir in pt_search_dirs(cfg) {
+        for name in names {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            let candidate = dir.join(format!("lib{name}.so"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        // Android ships PT executables as native libraries. Their names are
+        // not consistently cased (`libLyrebird.so`, `libConjure.so`), so match
+        // case-insensitively.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let file = entry.file_name().to_string_lossy().to_lowercase();
+                for name in names {
+                    if file == format!("lib{}.so", name.to_lowercase()) && entry.path().is_file()
+                    {
+                        return Some(entry.path());
+                    }
+                }
+            }
+        }
+    }
+    names.iter().find_map(|name| in_path(name))
+}
+
+/// A candidate can be used when it is direct or its PT binary exists.
+pub fn pt_available(cfg: &Config, candidate: &Candidate) -> bool {
+    candidate.transport.is_empty() || pt_for(cfg, &candidate.transport).is_some()
+}
+
+/// Group needed transports by binary path for Arti's PT config:
+/// binary -> sorted transport names.
+pub fn pt_groups(cfg: &Config, lines: &[String]) -> BTreeMap<PathBuf, Vec<String>> {
+    let mut groups: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    for line in lines {
+        let transport = transport_of(line);
+        if transport.is_empty() {
+            continue;
+        }
+        if let Some(binary) = pt_for(cfg, &transport) {
+            groups.entry(binary).or_default().insert(transport);
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(path, names)| (path, names.into_iter().collect()))
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProbeRecord {
+    pub ok: bool,
+    pub bootstrap_ms: Option<u64>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+    pub at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreshBridge {
+    pub line: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub added_at: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProbeState {
+    /// Full bridge line -> probe history (most recent last, capped).
+    pub records: BTreeMap<String, Vec<ProbeRecord>>,
+    /// Fresh bridge lines fetched from Tor Project Moat/BridgeDB and Onionoo.
+    pub fresh: Vec<FreshBridge>,
+    /// Unix time of the last successful feed fetch (0 = never).
+    pub feed_at: u64,
+    /// Country used for the last Moat request, when known.
+    pub feed_country: Option<String>,
+    /// Source(s) that produced the current fresh list.
+    pub feed_source: String,
+    /// Last feed error, cleared after a successful fetch.
+    pub feed_error: Option<String>,
+    /// Unix time of the last completed background monitoring round.
+    pub monitor_at: u64,
+    /// Number of background monitoring rounds completed.
+    pub monitor_rounds: u64,
+}
+
+impl ProbeState {
+    pub fn path(cfg: &Config) -> PathBuf {
+        cfg.paths.data_dir.join("bridge-probes.json")
+    }
+
+    pub fn load(cfg: &Config) -> Self {
+        match std::fs::read_to_string(Self::path(cfg)) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self, cfg: &Config) -> Result<()> {
+        let path = Self::path(cfg);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        let raw = serde_json::to_string_pretty(self).context("failed to serialize probes")?;
+        let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
+        std::fs::write(&temporary, raw)
+            .with_context(|| format!("failed to write {}", temporary.display()))?;
+        std::fs::rename(&temporary, &path)
+            .with_context(|| format!("failed to replace {}", path.display()))?;
+        Ok(())
+    }
+
+    pub fn record(&mut self, line: &str, record: ProbeRecord) {
+        let history = self.records.entry(line.to_owned()).or_default();
+        history.push(record);
+        if history.len() > 10 {
+            let drop = history.len() - 10;
+            history.drain(..drop);
+        }
+    }
+}
+
+/// Score 0..=100 from probe history: fast bootstrap and low latency win,
+/// recent failures and instability sink the score. `None` = never probed.
+pub fn score(records: &[ProbeRecord]) -> Option<i32> {
+    let last = records.last()?;
+    let recent: &[ProbeRecord] = if records.len() > 5 {
+        &records[records.len() - 5..]
+    } else {
+        records
+    };
+    let successes = recent.iter().filter(|r| r.ok).count() as f64;
+    let rate = successes / recent.len().max(1) as f64;
+    if last.ok {
+        let mut value = 100.0f64;
+        value -= (last.bootstrap_ms.unwrap_or(60_000) as f64 / 1000.0).min(50.0);
+        value -= (last.latency_ms.unwrap_or(3_000) as f64 / 40.0).min(30.0);
+        value *= 0.5 + 0.5 * rate;
+        let mut streak = 0;
+        for record in records.iter().rev() {
+            if record.ok {
+                streak += 1;
+            } else {
+                break;
+            }
+        }
+        value += streak.min(5) as f64;
+        Some((value.round() as i32).clamp(1, 100))
+    } else {
+        Some(((rate * 20.0).round() as i32).clamp(0, 20))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Ranked {
+    pub candidate: Candidate,
+    pub score: Option<i32>,
+    pub last: Option<ProbeRecord>,
+    pub pt_available: bool,
+}
+
+/// Rank candidates: available PT first; probed-ok by score; unprobed by
+/// transport priority; failures last.
+pub fn rank(cfg: &Config, state: &ProbeState, cands: &[Candidate]) -> Vec<Ranked> {
+    let mut ranked: Vec<Ranked> = cands
+        .iter()
+        .map(|candidate| {
+            let history = state.records.get(&candidate.line);
+            Ranked {
+                candidate: candidate.clone(),
+                score: history.and_then(|h| score(h)),
+                last: history.and_then(|h| h.last().cloned()),
+                pt_available: pt_available(cfg, candidate),
+            }
+        })
+        .collect();
+    fn tier(r: &Ranked) -> u32 {
+        if !r.pt_available {
+            3
+        } else {
+            match (r.score, r.last.as_ref().map(|l| l.ok)) {
+                (Some(s), Some(true)) if s > 20 => 0,
+                (None, _) => 1,
+                _ => 2,
+            }
+        }
+    }
+    ranked.sort_by(|a, b| {
+        tier(a)
+            .cmp(&tier(b))
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| {
+                transport_priority(&a.candidate.transport)
+                    .cmp(&transport_priority(&b.candidate.transport))
+            })
+            .then_with(|| a.candidate.source.rank().cmp(&b.candidate.source.rank()))
+            .then_with(|| a.candidate.line.cmp(&b.candidate.line))
+    });
+    ranked
+}
+
+/// Lines to configure on the Tor client for this run.
+/// Empty when bridges are disabled.
+pub fn selection(cfg: &Config, state: &ProbeState) -> Result<Vec<String>> {
+    if !cfg.bridges.enabled {
+        return Ok(Vec::new());
+    }
+    match cfg.bridges.mode {
+        // Manual mode without a pick behaves like auto, so the engine never
+        // refuses to start while the app has not chosen a bridge yet.
+        BridgeMode::Manual
+            if cfg
+                .bridges
+                .selected
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|l| !l.is_empty()) =>
+        {
+            let line = cfg.bridges.selected.as_deref().unwrap().trim();
+            let transport = transport_of(line);
+            if !transport.is_empty() && pt_for(cfg, &transport).is_none() {
+                bail!(
+                    "bridge transport {transport:?} selected, but no PT binary was found \
+                     (tried lyrebird/obfs4proxy/snowflake-client/webtunnel-client); \
+                     install the transport or remove the bridge"
+                );
+            }
+            Ok(vec![line.to_owned()])
+        }
+        BridgeMode::Auto | BridgeMode::Manual => {
+            let cands = candidates(cfg, state);
+            let ranked = rank(cfg, state, &cands);
+            let take = cfg.bridges.top_n.clamp(1, 6);
+            let lines: Vec<String> = ranked
+                .iter()
+                .filter(|r| r.pt_available)
+                .take(take)
+                .map(|r| r.candidate.line.clone())
+                .collect();
+            if lines.is_empty() {
+                bail!(
+                    "bridges are enabled but no usable bridge was found; \
+                     install a pluggable transport client (lyrebird or obfs4proxy) \
+                     or paste a bridge line"
+                );
+            }
+            Ok(lines)
+        }
+    }
+}
+
+/// Copy feed/monitor metadata from the probe state into the live status block.
+pub fn sync_status_from_state(
+    cfg: &Config,
+    state: &ProbeState,
+    status: &mut super::status::BridgesStatus,
+) {
+    status.fresh = state.fresh.len();
+    status.feed_at = state.feed_at;
+    status.feed_source = state.feed_source.clone();
+    status.feed_country = state.feed_country.clone();
+    status.feed_error = state.feed_error.clone();
+    status.monitor_at = state.monitor_at;
+    status.monitor_interval_s = cfg.bridges.monitor_interval_s;
+}
+
+/// Human-readable summary for logs/status: transports in use.
+pub fn selection_summary(cfg: &Config, state: &ProbeState) -> String {
+    if !cfg.bridges.enabled {
+        return "off".to_owned();
+    }
+    match selection(cfg, state) {
+        Ok(lines) => {
+            let mut transports: Vec<String> = lines.iter().map(|l| transport_of(l)).collect();
+            transports.sort();
+            transports.dedup();
+            let names: Vec<&str> = transports
+                .iter()
+                .map(|t| if t.is_empty() { "direct" } else { t.as_str() })
+                .collect();
+            format!(
+                "{} ({}, {} bridge(s))",
+                cfg.bridges.mode.as_str(),
+                names.join(", "),
+                lines.len()
+            )
+        }
+        Err(_) => format!("{} (unavailable)", cfg.bridges.mode.as_str()),
+    }
+}
+
+/// CIDR strings for the literal IP endpoints of the selected bridges.
+/// In TUN mode the PT helper (e.g. lyrebird) opens its own sockets, which
+/// carry no firewall mark; bypassing the bridge endpoint keeps them out of
+/// the tunnel and allowed by the kill switch. Domain-based bridges
+/// (WebTunnel/Snowflake fronting) cannot be resolved this way.
+pub fn bypass_cidrs(lines: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in lines {
+        let address = address_of(line);
+        let host = if let Some(rest) = address.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("")
+        } else {
+            address.rsplit_once(':').map(|(host, _)| host).unwrap_or("")
+        };
+        let Ok(ip) = host.parse::<std::net::IpAddr>() else {
+            continue;
+        };
+        let cidr = match ip {
+            std::net::IpAddr::V4(v4) => format!("{v4}/32"),
+            std::net::IpAddr::V6(v6) => format!("{v6}/128"),
+        };
+        if !out.contains(&cidr) {
+            out.push(cidr);
+        }
+    }
+    out
+}
+
+/// Serializable view of a ranked candidate for the CLI and desktop app.
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeEntry {
+    pub line: String,
+    pub transport: String,
+    pub address: String,
+    pub source: &'static str,
+    pub available: bool,
+    pub score: Option<i32>,
+    pub last_ok: Option<bool>,
+    pub bootstrap_ms: Option<u64>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+    pub probed_at: Option<u64>,
+    /// The bridge the engine would actually use for this configuration.
+    pub chosen: bool,
+}
+
+/// Ranked candidates with their latest probe results.
+pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
+    let cands = candidates(cfg, state);
+    let ranked = rank(cfg, state, &cands);
+    let chosen: Vec<String> = if cfg.bridges.enabled {
+        selection(cfg, state).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    ranked
+        .into_iter()
+        .map(|r| BridgeEntry {
+            transport: if r.candidate.transport.is_empty() {
+                "direct".to_owned()
+            } else {
+                r.candidate.transport.clone()
+            },
+            address: address_of(&r.candidate.line),
+            source: r.candidate.source.as_str(),
+            available: r.pt_available,
+            score: r.score,
+            last_ok: r.last.as_ref().map(|l| l.ok),
+            bootstrap_ms: r.last.as_ref().and_then(|l| l.bootstrap_ms),
+            latency_ms: r.last.as_ref().and_then(|l| l.latency_ms),
+            error: r.last.as_ref().and_then(|l| l.error.clone()),
+            probed_at: r.last.as_ref().map(|l| l.at),
+            chosen: cfg.bridges.enabled && chosen.contains(&r.candidate.line),
+            line: r.candidate.line,
+        })
+        .collect()
+}
+
+/// JSON/text report of `torbor bridges [--probe] [--update]`.
+#[derive(Debug, Serialize)]
+pub struct BridgeReport {
+    pub enabled: bool,
+    pub mode: &'static str,
+    pub selected: Option<String>,
+    pub include_builtin: bool,
+    pub fresh: usize,
+    pub feed_at: u64,
+    pub feed_source: String,
+    pub feed_country: Option<String>,
+    pub feed_error: Option<String>,
+    pub monitor_at: u64,
+    pub monitor_rounds: u64,
+    pub auto_update: bool,
+    pub monitor: bool,
+    pub fetch_relays: bool,
+    pub update_interval_s: u64,
+    pub monitor_interval_s: u64,
+    pub max_fresh: usize,
+    pub top_n: usize,
+    pub startup_probe_limit: usize,
+    pub entries: Vec<BridgeEntry>,
+}
+
+pub fn report_from(cfg: &Config, state: &ProbeState) -> BridgeReport {
+    BridgeReport {
+        enabled: cfg.bridges.enabled,
+        mode: cfg.bridges.mode.as_str(),
+        selected: cfg.bridges.selected.clone(),
+        include_builtin: cfg.bridges.include_builtin,
+        fresh: state.fresh.len(),
+        feed_at: state.feed_at,
+        feed_source: state.feed_source.clone(),
+        feed_country: state.feed_country.clone(),
+        feed_error: state.feed_error.clone(),
+        monitor_at: state.monitor_at,
+        monitor_rounds: state.monitor_rounds,
+        auto_update: cfg.bridges.auto_update,
+        monitor: cfg.bridges.monitor,
+        fetch_relays: cfg.bridges.fetch_relays,
+        update_interval_s: cfg.bridges.update_interval_s,
+        monitor_interval_s: cfg.bridges.monitor_interval_s,
+        max_fresh: cfg.bridges.max_fresh,
+        top_n: cfg.bridges.top_n,
+        startup_probe_limit: cfg.bridges.startup_probe_limit,
+        entries: entries(cfg, state),
+    }
+}
+
+/// Build the ranking report used by the Android app and other embedders.
+/// With `probe` set, every candidate is tested first and the results saved.
+pub async fn report(cfg: &Config, probe: bool) -> Result<BridgeReport> {
+    report_with(cfg, probe, false).await
+}
+
+/// Like [`report`], optionally refreshing the fresh bridge feed first.
+pub async fn report_with(cfg: &Config, probe: bool, update: bool) -> Result<BridgeReport> {
+    let mut state = ProbeState::load(cfg);
+    if update {
+        if let Err(err) = super::bridge_feed::update(cfg, &mut state, true).await {
+            warn!(error = %err, "failed to refresh the fresh bridge feed");
+        }
+    }
+    if probe {
+        let cands = candidates(cfg, &state);
+        if !cands.is_empty() {
+            let mut progress =
+                |_: usize, _: usize, _: &str, _: &ProbeRecord| {};
+            probe_many(cfg, &cands, &mut state, &mut progress).await;
+            state.monitor_at = unix_now();
+            state.save(cfg)?;
+        }
+    }
+    Ok(report_from(cfg, &state))
+}
+
+/// `torbor bridges`: optionally probe all candidates, then print ranking.
+pub async fn run_cli(cfg: &Config, probe: bool, update: bool, json: bool) -> Result<()> {
+    use tracing::info;
+    let mut state = ProbeState::load(cfg);
+    if update {
+        if let Err(err) = super::bridge_feed::update(cfg, &mut state, true).await {
+            eprintln!("bridge feed update failed: {err:#}");
+        }
+    }
+    if probe {
+        let cands = candidates(cfg, &state);
+        if cands.is_empty() {
+            eprintln!("no bridge candidates configured");
+        } else {
+            eprintln!(
+                "probing {} bridge candidate(s), timeout {}s each...",
+                cands.len(),
+                cfg.bridges.probe_timeout_s
+            );
+            let mut progress = |done: usize, total: usize, line: &str, record: &ProbeRecord| {
+                let transport = if transport_of(line).is_empty() {
+                    "direct".to_owned()
+                } else {
+                    transport_of(line)
+                };
+                if record.ok {
+                    eprintln!(
+                        "[{done}/{total}] ok   {transport:<10} {:<22} score {:<3} bootstrap {}ms latency {}ms",
+                        address_of(line),
+                        score(std::slice::from_ref(record)).unwrap_or(0),
+                        record.bootstrap_ms.unwrap_or(0),
+                        record.latency_ms.unwrap_or(0)
+                    );
+                } else {
+                    eprintln!(
+                        "[{done}/{total}] fail {transport:<10} {:<22} {}",
+                        address_of(line),
+                        record.error.as_deref().unwrap_or("failed")
+                    );
+                }
+                let _ = info!(done, total, "bridge probed");
+            };
+            probe_many(cfg, &cands, &mut state, &mut progress).await;
+            state.save(cfg)?;
+        }
+    }
+    let report = report_from(cfg, &state);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("bridges: {}", if report.enabled { report.mode } else { "off" });
+    if report.fresh > 0 {
+        println!(
+            "fresh:   {} fetched bridge(s) from {}{}",
+            report.fresh,
+            if report.feed_source.is_empty() {
+                "network"
+            } else {
+                report.feed_source.as_str()
+            },
+            report
+                .feed_country
+                .as_deref()
+                .map(|country| format!(" (country {country})"))
+                .unwrap_or_default()
+        );
+    }
+    if let Some(selected) = &report.selected {
+        println!("selected: {}", address_of(selected));
+    }
+    println!(
+        "{:<2} {:<10} {:<22} {:<6} {:<6} {:<9} {:<8} {:<7}",
+        "", "transport", "address", "score", "chosen", "bootstrap", "latency", "source"
+    );
+    for entry in &report.entries {
+        let bootstrap = entry
+            .bootstrap_ms
+            .map(|v| format!("{}ms", v))
+            .unwrap_or_else(|| "-".to_owned());
+        let latency = entry
+            .latency_ms
+            .map(|v| format!("{}ms", v))
+            .unwrap_or_else(|| "-".to_owned());
+        let score = entry
+            .score
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let mut note = String::new();
+        if !entry.available {
+            note.push_str(" (no PT binary)");
+        } else if entry.last_ok == Some(false) {
+            note.push_str(" (failed)");
+        }
+        println!(
+            "{:<2} {:<10} {:<22} {:<6} {:<6} {:<9} {:<8} {:<7}{}",
+            if entry.last_ok == Some(true) { "*" } else { "" },
+            entry.transport,
+            entry.address,
+            score,
+            if entry.chosen { "yes" } else { "" },
+            bootstrap,
+            latency,
+            entry.source,
+            note
+        );
+    }
+    Ok(())
+}
+
+/// Apply bridge lines + transports to an Arti config builder.
+pub fn apply_to_builder(
+    builder: &mut TorClientConfigBuilder,
+    cfg: &Config,
+    lines: &[String],
+) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    for line in lines {
+        let parsed: BridgeConfigBuilder = line
+            .parse()
+            .with_context(|| format!("invalid bridge line: {line}"))?;
+        builder.bridges().bridges().push(parsed);
+    }
+    for (binary, transports) in pt_groups(cfg, lines) {
+        let mut transport = arti_client::config::pt::TransportConfigBuilder::default();
+        let protocols: Vec<_> = transports
+            .iter()
+            .map(|name| name.parse::<arti_client::config::PtTransportName>())
+            .collect::<std::result::Result<_, _>>()
+            .context("invalid transport name in bridge configuration")?;
+        transport
+            .protocols(protocols)
+            .path(CfgPath::new(binary.to_string_lossy().into_owned()))
+            .run_on_startup(true);
+        builder.bridges().transports().push(transport);
+    }
+    builder.bridges().enabled(BoolOrAuto::Explicit(true));
+    Ok(())
+}
+
+fn fnv1a_hex(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn failed(error: String) -> ProbeRecord {
+    ProbeRecord {
+        ok: false,
+        bootstrap_ms: None,
+        latency_ms: None,
+        error: Some(error.chars().take(300).collect()),
+        at: unix_now(),
+    }
+}
+
+/// Probe one candidate with an isolated Tor client: measure bootstrap
+/// time, then median stream-connect latency to example.com:80.
+pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
+    super::install_crypto_provider();
+    if !candidate.transport.is_empty() && pt_for(cfg, &candidate.transport).is_none() {
+        return failed(format!(
+            "no PT binary found for transport {:?}",
+            candidate.transport
+        ));
+    }
+    let dir = cfg
+        .paths
+        .data_dir
+        .join("probe")
+        .join(fnv1a_hex(&candidate.line));
+    let state_dir = dir.join("state");
+    let cache_dir = dir.join("cache");
+    if let Err(err) = std::fs::create_dir_all(&state_dir).and_then(|()| {
+        std::fs::create_dir_all(&cache_dir)
+    }) {
+        return failed(format!("probe dir: {err}"));
+    }
+    let mut builder = TorClientConfig::builder();
+    builder
+        .storage()
+        .state_dir(CfgPath::new(state_dir.to_string_lossy().into_owned()))
+        .cache_dir(CfgPath::new(cache_dir.to_string_lossy().into_owned()));
+    builder
+        .circuit_timing()
+        .request_timeout(Duration::from_secs(30));
+    if let Err(err) =
+        apply_to_builder(&mut builder, cfg, std::slice::from_ref(&candidate.line))
+    {
+        return failed(format!("{err:#}"));
+    }
+    let config = match builder.build() {
+        Ok(config) => config,
+        Err(err) => return failed(format!("{err}")),
+    };
+    // Tag probe sockets like the engine's when TUN is active, so the kill
+    // switch does not force probe traffic through the tunnel it measures.
+    // Without CAP_NET_ADMIN, SO_MARK fails, so only mark when it can work.
+    let mark = (cfg.tun.enabled && super::tun::has_net_admin()).then_some(runtime::ENGINE_MARK);
+    let runtime = match runtime::create(mark) {
+        Ok(runtime) => runtime,
+        Err(err) => return failed(format!("{err:#}")),
+    };
+    let client = match TorClient::with_runtime(runtime)
+        .config(config)
+        .bootstrap_behavior(BootstrapBehavior::Manual)
+        .create_unbootstrapped_async()
+        .await
+    {
+        Ok(client) => client,
+        Err(err) => return failed(format!("{err}")),
+    };
+    let deadline = Duration::from_secs(cfg.bridges.probe_timeout_s);
+    let started = Instant::now();
+    match tokio::time::timeout(deadline, client.bootstrap()).await {
+        Err(_) => {
+            return failed(format!(
+                "bootstrap timed out after {}s",
+                deadline.as_secs()
+            ))
+        }
+        Ok(Err(err)) => return failed(format!("{err}")),
+        Ok(Ok(())) => {}
+    }
+    let bootstrap_ms = started.elapsed().as_millis() as u64;
+    let mut samples = Vec::new();
+    for _ in 0..3 {
+        let connect_started = Instant::now();
+        let attempt = client.connect(("example.com", 80));
+        match tokio::time::timeout(Duration::from_secs(20), attempt).await {
+            Ok(Ok(_stream)) => samples.push(connect_started.elapsed().as_millis() as u64),
+            Ok(Err(err)) => warn!(error = %err, "bridge probe connect failed"),
+            Err(_) => warn!("bridge probe connect timed out"),
+        }
+    }
+    samples.sort_unstable();
+    ProbeRecord {
+        ok: !samples.is_empty(),
+        bootstrap_ms: Some(bootstrap_ms),
+        latency_ms: samples.get(samples.len() / 2).copied(),
+        error: if samples.is_empty() {
+            Some("bootstrap ok but no stream connected".to_owned())
+        } else {
+            None
+        },
+        at: unix_now(),
+    }
+}
+
+/// Probe results younger than this are trusted without re-probing at startup.
+pub const PROBE_TTL_S: u64 = 12 * 3600;
+const PROBE_CONCURRENCY: usize = 3;
+
+/// Failed candidates are retried after this long, or sooner when no fresh
+/// working bridge exists.
+pub(crate) const FAILED_RETRY_S: u64 = 3600;
+
+/// A candidate needs probing at startup when it was never probed, its
+/// result is older than the TTL, or it failed and nothing fresh works.
+pub fn needs_probe(state: &ProbeState, cands: &[Candidate], now: u64) -> Vec<Candidate> {
+    let last_of = |candidate: &Candidate| {
+        state
+            .records
+            .get(&candidate.line)
+            .and_then(|history| history.last())
+    };
+    let fresh_ok = cands.iter().any(|candidate| {
+        last_of(candidate).is_some_and(|last| last.ok && now.saturating_sub(last.at) <= PROBE_TTL_S)
+    });
+    cands
+        .iter()
+        .filter(|candidate| match last_of(candidate) {
+            None => true,
+            Some(last) if last.ok => now.saturating_sub(last.at) > PROBE_TTL_S,
+            Some(last) => {
+                !fresh_ok || now.saturating_sub(last.at) > PROBE_TTL_S.max(FAILED_RETRY_S)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// Probe a set of candidates with bounded concurrency and record every
+/// outcome in `state`. `progress` receives (done, total, line, record).
+pub async fn probe_many(
+    cfg: &Config,
+    cands: &[Candidate],
+    state: &mut ProbeState,
+    mut progress: impl FnMut(usize, usize, &str, &ProbeRecord),
+) -> Vec<(String, ProbeRecord)> {
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    let semaphore = Arc::new(Semaphore::new(PROBE_CONCURRENCY));
+    let total = cands.len();
+    let mut set = tokio::task::JoinSet::new();
+    for (index, candidate) in cands.iter().cloned().enumerate() {
+        let semaphore = semaphore.clone();
+        let cfg = cfg.clone();
+        set.spawn(async move {
+            let _permit = semaphore.acquire().await;
+            let record = probe_one(&cfg, &candidate).await;
+            (index, candidate, record)
+        });
+    }
+    let mut results: Vec<Option<(Candidate, ProbeRecord)>> = (0..total).map(|_| None).collect();
+    let mut done = 0;
+    while let Some(joined) = set.join_next().await {
+        if let Ok((index, candidate, record)) = joined {
+            state.record(&candidate.line, record.clone());
+            done += 1;
+            progress(done, total, &candidate.line, &record);
+            results[index] = Some((candidate, record));
+        }
+    }
+    results
+        .into_iter()
+        .flatten()
+        .map(|(candidate, record)| (candidate.line, record))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn direct_cfg(lines: &[&str]) -> Config {
+        let mut cfg = Config::default();
+        cfg.tor.bridges = lines.iter().map(|l| (*l).to_owned()).collect();
+        cfg.bridges.include_builtin = false;
+        cfg.bridges.enabled = true;
+        cfg
+    }
+
+    const VANILLA_A: &str =
+        "Bridge 192.0.2.10:443 1111111111111111111111111111111111111111";
+    const VANILLA_B: &str =
+        "Bridge 192.0.2.20:443 2222222222222222222222222222222222222222";
+
+    #[test]
+    fn transport_parsing() {
+        assert_eq!(transport_of(VANILLA_A), "");
+        assert_eq!(
+            transport_of("Bridge obfs4 192.0.2.1:443 ABC cert=x iat-mode=0"),
+            "obfs4"
+        );
+        assert_eq!(transport_of("obfs4 192.0.2.1:443 ABC cert=x"), "obfs4");
+        assert_eq!(
+            transport_of("Bridge webtunnel example.com:443 ABC url=https://x/"),
+            "webtunnel"
+        );
+        assert_eq!(address_of(VANILLA_A), "192.0.2.10:443");
+        for line in BUILTIN_LINES {
+            assert!(
+                line.parse::<BridgeConfigBuilder>().is_ok(),
+                "builtin line does not parse: {line}"
+            );
+        }
+    }
+
+    #[test]
+    fn score_prefers_fast_and_stable() {
+        let fast = vec![ProbeRecord {
+            ok: true,
+            bootstrap_ms: Some(4_000),
+            latency_ms: Some(300),
+            error: None,
+            at: 1,
+        }];
+        let slow = vec![ProbeRecord {
+            ok: true,
+            bootstrap_ms: Some(45_000),
+            latency_ms: Some(2_000),
+            error: None,
+            at: 1,
+        }];
+        let dead = vec![ProbeRecord {
+            ok: false,
+            bootstrap_ms: None,
+            latency_ms: None,
+            error: Some("nope".into()),
+            at: 1,
+        }];
+        assert!(score(&fast).unwrap() > score(&slow).unwrap());
+        assert!(score(&slow).unwrap() > score(&dead).unwrap());
+        assert_eq!(score(&[]), None);
+    }
+
+    #[test]
+    fn rank_puts_scored_first_unprobed_by_priority() {
+        let cfg = direct_cfg(&[VANILLA_A, VANILLA_B]);
+        let mut state = ProbeState::default();
+        let cands = candidates(&cfg, &state);
+        state.record(
+            VANILLA_B,
+            ProbeRecord {
+                ok: true,
+                bootstrap_ms: Some(5_000),
+                latency_ms: Some(400),
+                error: None,
+                at: 1,
+            },
+        );
+        let ranked = rank(&cfg, &state, &cands);
+        assert_eq!(ranked[0].candidate.line, VANILLA_B);
+        assert!(ranked[0].score.unwrap() > 20);
+    }
+
+    #[test]
+    fn bypass_cidrs_only_for_literal_ips() {
+        let lines = vec![
+            VANILLA_A.to_owned(),
+            "Bridge obfs4 192.0.2.30:443 ABC cert=x iat-mode=0".to_owned(),
+            "Bridge webtunnel bridge.example.net:443 ABC url=https://x/".to_owned(),
+            "Bridge obfs4 192.0.2.30:443 ABC cert=x iat-mode=0".to_owned(),
+        ];
+        assert_eq!(
+            bypass_cidrs(&lines),
+            vec!["192.0.2.10/32".to_owned(), "192.0.2.30/32".to_owned()]
+        );
+    }
+
+    #[test]
+    fn needs_probe_skips_fresh_results_but_retries_failures_later() {
+        let cfg = direct_cfg(&[VANILLA_A, VANILLA_B]);
+        let mut state = ProbeState::default();
+        let cands = candidates(&cfg, &state);
+        let ok = ProbeRecord {
+            ok: true,
+            bootstrap_ms: Some(5_000),
+            latency_ms: Some(400),
+            error: None,
+            at: 1_000,
+        };
+        let bad = failed("x".into());
+        // nothing probed yet
+        assert_eq!(needs_probe(&state, &cands, 1_100).len(), 2);
+        state.records.insert(VANILLA_A.to_owned(), vec![ok]);
+        state.records.insert(
+            VANILLA_B.to_owned(),
+            vec![ProbeRecord { at: 900, ..bad }],
+        );
+        // A fresh good bridge exists, so the recent failure is not retried.
+        assert!(needs_probe(&state, &cands, 1_100).is_empty());
+        // Once the good result is stale, everything is re-probed.
+        assert_eq!(needs_probe(&state, &cands, 1_000 + PROBE_TTL_S + 1).len(), 2);
+    }
+
+    #[test]
+    fn fresh_feed_lines_are_normalized_and_used_by_auto() {
+        let raw = BUILTIN_LINES[0].strip_prefix("Bridge ").unwrap();
+        let line = normalize_line(raw).expect("Moat-style line should normalize");
+        assert!(line.starts_with("Bridge obfs4"));
+        assert!(normalize_line("# comment").is_none());
+        assert!(normalize_line("not a bridge line").is_none());
+
+        let mut cfg = direct_cfg(&[]);
+        cfg.bridges.top_n = 2;
+        let mut state = ProbeState::default();
+        state.fresh.push(FreshBridge {
+            line: line.clone(),
+            source: "bridgedb".to_owned(),
+            added_at: 1,
+        });
+        let cands = candidates(&cfg, &state);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].source, Source::Fresh);
+        assert_eq!(selection(&cfg, &state).unwrap(), vec![line]);
+    }
+
+    #[test]
+    fn selection_modes() {
+        let mut cfg = direct_cfg(&[VANILLA_A, VANILLA_B]);
+        let state = ProbeState::default();
+        assert_eq!(selection(&cfg, &state).unwrap().len(), 2);
+
+        cfg.bridges.mode = BridgeMode::Manual;
+        cfg.bridges.selected = Some(VANILLA_B.to_owned());
+        assert_eq!(selection(&cfg, &state).unwrap(), vec![VANILLA_B]);
+
+        cfg.bridges.enabled = false;
+        assert!(selection(&cfg, &state).unwrap().is_empty());
+    }
+}

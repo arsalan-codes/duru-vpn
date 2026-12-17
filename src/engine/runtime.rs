@@ -1,0 +1,137 @@
+//! Arti runtime wiring for TUN mode.
+//!
+//! When TUN mode is on, all system traffic is routed into the TUN device. The
+//! engine's own connections to Tor relays and directory mirrors must bypass
+//! that route (otherwise they would loop back into our SOCKS listener), so
+//! every TCP socket Arti opens is tagged with `SO_MARK` and a policy rule
+//! sends marked packets through the normal routing table.
+
+use std::io;
+use std::net::SocketAddr;
+use std::os::fd::AsRawFd;
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use tor_rtcompat::{
+    CompoundRuntime, NetStreamProvider, PreferredRuntime, RuntimeSubstExt, TcpConnectOptions,
+    TcpListenOptions,
+};
+
+/// Socket mark for the engine's own Tor traffic (relays, directory mirrors).
+/// Must match the value used by `engine::tun`.
+pub const ENGINE_MARK: u32 = 0x7a01;
+
+/// The runtime type used by the engine. It is [`PreferredRuntime`] with a
+/// TCP provider that can tag sockets with a firewall mark.
+pub type EngineRuntime = CompoundRuntime<
+    PreferredRuntime,
+    PreferredRuntime,
+    PreferredRuntime,
+    MarkedTcpProvider,
+    PreferredRuntime,
+    PreferredRuntime,
+    PreferredRuntime,
+>;
+
+/// Acquire the current runtime and optionally mark its TCP sockets.
+pub fn create(mark: Option<u32>) -> Result<EngineRuntime> {
+    let base = PreferredRuntime::current().context("failed to acquire the async runtime")?;
+    let provider = MarkedTcpProvider {
+        inner: base.clone(),
+        mark,
+    };
+    Ok(base.with_tcp_provider(provider))
+}
+
+/// A TCP provider that sets `SO_MARK` on every outgoing socket before it
+/// connects. Listening sockets are delegated to the wrapped runtime.
+#[derive(Clone)]
+pub struct MarkedTcpProvider {
+    inner: PreferredRuntime,
+    mark: Option<u32>,
+}
+
+#[async_trait]
+impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
+    type Stream = <PreferredRuntime as NetStreamProvider<SocketAddr>>::Stream;
+    type Listener = <PreferredRuntime as NetStreamProvider<SocketAddr>>::Listener;
+    type ConnectOptions = TcpConnectOptions;
+    type ListenOptions = TcpListenOptions;
+
+    async fn connect(
+        &self,
+        addr: &SocketAddr,
+        options: &Self::ConnectOptions,
+    ) -> io::Result<Self::Stream> {
+        let socket = if addr.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+
+        let common = options.common();
+        if let Some(size) = common.send_buffer_size().as_ref().copied() {
+            let size = u32::try_from(size).unwrap_or(u32::MAX);
+            socket.set_send_buffer_size(size)?;
+        }
+        if let Some(size) = common.recv_buffer_size().as_ref().copied() {
+            let size = u32::try_from(size).unwrap_or(u32::MAX);
+            socket.set_recv_buffer_size(size)?;
+        }
+
+        if let Some(mark) = self.mark {
+            set_socket_mark(socket.as_raw_fd(), mark)?;
+        }
+
+        let stream = socket.connect(*addr).await?;
+        Ok(stream.into())
+    }
+
+    async fn listen(
+        &self,
+        addr: &SocketAddr,
+        options: &Self::ListenOptions,
+    ) -> io::Result<Self::Listener> {
+        self.inner.listen(addr, options).await
+    }
+}
+
+fn set_socket_mark(fd: impl AsRawFd, mark: u32) -> io::Result<()> {
+    let value = mark as libc::c_int;
+    // SAFETY: `value` is a valid int buffer for the duration of the call and
+    // the file descriptor belongs to the socket being configured.
+    let rc = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_MARK,
+            (&value as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marking_a_socket_requires_privileges_or_succeeds() {
+        // In an unprivileged test process this returns EPERM; inside a user
+        // namespace (or with CAP_NET_ADMIN) it succeeds.
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        match set_socket_mark(socket.as_raw_fd(), ENGINE_MARK) {
+            Ok(()) => {}
+            Err(err) => assert_eq!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied,
+                "unexpected error: {err}"
+            ),
+        }
+    }
+}

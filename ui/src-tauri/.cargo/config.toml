@@ -1,0 +1,17 @@
+# Android 15+ devices may use 16 KiB memory pages. Link the app library with a
+# matching maximum page size so it loads on both 4 KiB and 16 KiB kernels.
+[target.aarch64-linux-android]
+rustflags = [
+  "-C",
+  "link-arg=-Wl,-z,max-page-size=16384",
+  "-C",
+  "link-arg=-Wl,-z,common-page-size=16384",
+]
+
+[target.x86_64-linux-android]
+rustflags = [
+  "-C",
+  "link-arg=-Wl,-z,max-page-size=16384",
+  "-C",
+  "link-arg=-Wl,-z,common-page-size=16384",
+]

@@ -1,0 +1,94 @@
+# Development configuration. For a system install, see the README defaults:
+#   data_dir = "/var/lib/torbor"
+#   cache_dir = "/var/cache/torbor"
+#   status.path = "/run/torbor/status.json"
+#   socks.password_file = "/run/torbor/socks.password"
+
+[tor]
+lanes = 4
+connect_mode = "optimistic"   # "strict" waits for the exit before replying
+connect_timeout_s = 20
+connect_attempts = 2
+request_timeout_s = 20
+request_max_retries = 3
+prewarm = true
+prewarm_target = "example.com:443"
+
+[engine]
+# Tunnel engine: "tor" (built-in Arti) or "aether" (Aether WARP engine).
+backend = "tor"
+# When backend = "aether": "aether" (WARP), "aether-tor" (WARP -> Tor) or
+# "tor-aether" (Tor -> WARP).
+aether_mode = "aether"
+# "masque", "wg", "gool" or "mim".
+aether_protocol = "masque"
+# "turbo", "balanced", "thorough", "verified" or "ironclad".
+aether_scan = "balanced"
+# "v4", "v6" or "dual".
+aether_ip = "v4"
+# "default", "off", "light", "firewall", "balanced", "gfw" or "aggressive".
+aether_noize = "default"
+aether_h2 = false
+aether_fragment = false
+aether_quick_reconnect = true
+# aether_peer = "162.159.192.1:2408"
+# aether_exit_loc = "!IR,RU"
+# aether_binary = "/usr/lib/torbor/aether"
+
+[socks]
+listen = "127.0.0.1:19050"
+username = "torbor"
+# password_file = "/run/torbor/socks.password"
+allow_non_loopback = false
+
+[log]
+level = "info"
+log_targets = false
+
+[tun]
+# TUN mode routes the system's TCP traffic through Tor. It needs root or
+# CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v torbor)`), or
+# start the engine with `--tun`.
+enabled = false
+name = "torbor0"
+mtu = 1500
+# "virtual" answers DNS with fake IPs and lets the Tor exit resolve names.
+# Also available: "over-tcp" and "direct".
+dns = "virtual"
+virtual_dns_pool = "198.18.0.0/15"
+# Private/LAN ranges bypass the tunnel and DHCP keeps working.
+bypass_lan = true
+# Extra IPs or CIDRs that should bypass the tunnel (e.g. a work VPN).
+# bypass = ["203.0.113.0/24"]
+# Fail-closed nftables kill switch: non-tunnelled traffic is dropped.
+kill_switch = true
+max_sessions = 200
+tcp_timeout_s = 600
+
+[bridges]
+# Bridges hide that you are connecting to Tor and work when Tor is blocked.
+# The engine probes candidates (bootstrap time + stream latency) and keeps
+# scores in data_dir/bridge-probes.json.
+enabled = false
+# "auto" picks the best-scoring working bridges; "manual" uses `selected`.
+mode = "auto"
+# selected = "Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"
+# Tor Browser's built-in obfs4/snowflake lines are included as candidates.
+include_builtin = true
+# Smart bridge feed: fetch fresh lines from Tor Moat/BridgeDB and Onionoo,
+# then probe/rank them in the background so auto mode uses the best ones.
+auto_update = true
+monitor = true
+fetch_relays = true
+update_interval_s = 21600    # 6 hours
+monitor_interval_s = 1200    # 20 minutes
+max_fresh = 24
+top_n = 3
+startup_probe_limit = 0
+# fetch_country = "IR"        # empty = auto-detect, then IR fallback
+# Per-transport PT binary overrides, e.g. obfs4 = "/usr/bin/lyrebird".
+[bridges.pt_paths]
+# Extra bridge lines (in addition to built-ins); also accepted in [tor] bridges = [...]
+# tor.bridges = [
+#   "Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0",
+# ]

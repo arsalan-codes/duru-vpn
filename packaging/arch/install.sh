@@ -1,0 +1,37 @@
+# pacman install scriptlet for torbor.
+#
+# TUN mode needs CAP_NET_ADMIN. Granting the single capability to the engine
+# binary lets the desktop app start the engine as the normal user without a
+# password prompt. pre_remove drops the capability again.
+
+_torbor_setcap() {
+    local bin="/usr/bin/torbor"
+    if [ ! -x "$bin" ]; then
+        return 0
+    fi
+    if ! command -v setcap >/dev/null 2>&1; then
+        echo "Torbor: warning: setcap (libcap) not found; TUN mode needs CAP_NET_ADMIN." >&2
+        echo "Torbor: install libcap and run: sudo setcap cap_net_admin=ep $bin" >&2
+        return 0
+    fi
+    if setcap cap_net_admin=ep "$bin" 2>/dev/null; then
+        echo "Torbor: granted cap_net_admin to $bin for TUN mode."
+    else
+        echo "Torbor: warning: could not grant cap_net_admin to $bin." >&2
+        echo "Torbor: run 'sudo setcap cap_net_admin=ep $bin' to enable TUN mode." >&2
+    fi
+}
+
+post_install() {
+    _torbor_setcap
+}
+
+post_upgrade() {
+    _torbor_setcap
+}
+
+pre_remove() {
+    if command -v setcap >/dev/null 2>&1 && [ -e /usr/bin/torbor ]; then
+        setcap -r /usr/bin/torbor 2>/dev/null || true
+    fi
+}

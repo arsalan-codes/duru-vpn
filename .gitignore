@@ -1,0 +1,11 @@
+/target
+*.log
+/ui/node_modules
+/ui/dist
+/ui/src-tauri/target
+/ui/src-tauri/gen/schemas
+/release
+*.keystore
+*.jks
+key.properties
+keystore.properties

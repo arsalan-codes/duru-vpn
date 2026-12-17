@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Build and sign the Android release APK (arm64-v8a).
+#
+# Requires an Android SDK (platform 36, build-tools, NDK r27+), JDK 17, the
+# Rust Android target and the Tauri CLI (ui/node_modules):
+#
+#   export JAVA_HOME=/path/to/jdk-17
+#   export ANDROID_HOME=/path/to/android-sdk
+#   export NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
+#   export TORBOR_KEYSTORE=/path/to/torbor-release.keystore
+#   export TORBOR_KEYSTORE_PASSWORD=...
+#   export TORBOR_KEY_ALIAS=torbor
+#   export TORBOR_KEY_PASSWORD=...
+#   packaging/android/build-release.sh
+#
+# The pluggable-transport executables in packaging/android/jniLibs come from
+# the official Tor Browser Android APK (see packaging/android/pt-provenance.md).
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
+OUT=${OUT:-$ROOT/release}
+GEN="$ROOT/ui/src-tauri/gen/android"
+MAIN="$GEN/app/src/main"
+
+for var in JAVA_HOME ANDROID_HOME NDK_HOME; do
+  [[ -n "${!var:-}" && -d "${!var}" ]] || { echo "$var is not set or is not a directory" >&2; exit 1; }
+done
+export PATH="$JAVA_HOME/bin:$PATH"
+export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$NDK_HOME}
+export CI=${CI:-1}
+
+TORBOR_KEYSTORE=${TORBOR_KEYSTORE:-$HOME/.android/torbor-release.keystore}
+TORBOR_KEYSTORE_PASSWORD=${TORBOR_KEYSTORE_PASSWORD:-torbor-release}
+TORBOR_KEY_ALIAS=${TORBOR_KEY_ALIAS:-torbor}
+TORBOR_KEY_PASSWORD=${TORBOR_KEY_PASSWORD:-torbor-release}
+[[ -f "$TORBOR_KEYSTORE" ]] || { echo "keystore not found: $TORBOR_KEYSTORE" >&2; exit 1; }
+
+BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
+[[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "apksigner not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
+
+# Keep the generated Android project in sync with the sources under packaging/.
+cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
+cp "$ROOT"/packaging/android/res/drawable/ic_torbor_vpn.xml "$MAIN/res/drawable/"
+for abi in arm64-v8a; do
+  mkdir -p "$MAIN/jniLibs/$abi"
+  for so in "$ROOT"/packaging/android/jniLibs/$abi/*.so; do
+    install -m 755 "$so" "$MAIN/jniLibs/$abi/$(basename "$so")"
+  done
+done
+[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libaether.so" ]] || {
+  echo "missing libaether.so; run packaging/aether/build-engine.sh android first" >&2
+  exit 1
+}
+
+(cd "$ROOT/ui" && npx tauri android build --apk --target aarch64 --ci)
+
+UNSIGNED="$GEN/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
+[[ -f "$UNSIGNED" ]] || { echo "unsigned APK not found at $UNSIGNED" >&2; exit 1; }
+
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-apk.XXXXXX")
+trap 'rm -rf "$STAGE"' EXIT
+mkdir -p "$OUT"
+APK="$OUT/torbor-$VERSION-arm64-v8a.apk"
+
+"$BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED" "$STAGE/aligned.apk"
+"$BUILD_TOOLS/apksigner" sign \
+  --ks "$TORBOR_KEYSTORE" \
+  --ks-key-alias "$TORBOR_KEY_ALIAS" \
+  --ks-pass "pass:$TORBOR_KEYSTORE_PASSWORD" \
+  --key-pass "pass:$TORBOR_KEY_PASSWORD" \
+  --out "$APK" \
+  "$STAGE/aligned.apk"
+"$BUILD_TOOLS/apksigner" verify "$APK"
+rm -f "$APK.idsig"
+
+(
+  cd "$OUT"
+  LINE="$(sha256sum "$(basename "$APK")")"
+  if [[ -f SHA256SUMS ]]; then
+    grep -v "  $(basename "$APK")\$" SHA256SUMS > SHA256SUMS.tmp || true
+    mv SHA256SUMS.tmp SHA256SUMS
+  fi
+  printf '%s\n' "$LINE" >> SHA256SUMS
+  sort -k2 -o SHA256SUMS SHA256SUMS
+)
+
+echo "Signed APK: $APK"
+cat "$OUT/SHA256SUMS"

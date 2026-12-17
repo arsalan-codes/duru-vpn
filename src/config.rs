@@ -1,0 +1,821 @@
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use tproxy_config::IpCidr;
+
+/// Private ranges routed directly when `tun.bypass_lan` is on.
+pub const LAN_BYPASS_V4: &[&str] = &[
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "224.0.0.0/4",
+    "255.255.255.255/32",
+];
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub tor: TorConfig,
+    pub paths: Paths,
+    pub socks: SocksConfig,
+    pub status: StatusConfig,
+    pub log: LogConfig,
+    pub tun: TunConfig,
+    pub bridges: BridgesConfig,
+    pub engine: EngineConfig,
+}
+
+/// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
+/// `aether` runs the bundled Aether engine (Cloudflare WARP MASQUE/WireGuard,
+/// optionally chained with Tor).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BackendKind {
+    #[default]
+    Tor,
+    Aether,
+}
+
+impl BackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tor => "tor",
+            Self::Aether => "aether",
+        }
+    }
+}
+
+/// Route taken when the Aether engine is selected.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AetherMode {
+    /// phone -> WARP -> internet
+    #[default]
+    Aether,
+    /// phone -> WARP -> Tor -> internet
+    AetherTor,
+    /// phone -> Tor -> WARP -> internet
+    TorAether,
+}
+
+impl AetherMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aether => "aether",
+            Self::AetherTor => "aether-tor",
+            Self::TorAether => "tor-aether",
+        }
+    }
+
+    pub fn uses_tor(self) -> bool {
+        matches!(self, Self::AetherTor | Self::TorAether)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AetherProtocol {
+    #[default]
+    Masque,
+    Wg,
+    Gool,
+    Mim,
+}
+
+impl AetherProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Masque => "masque",
+            Self::Wg => "wg",
+            Self::Gool => "gool",
+            Self::Mim => "mim",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AetherScan {
+    Turbo,
+    #[default]
+    Balanced,
+    Thorough,
+    Verified,
+    Ironclad,
+}
+
+impl AetherScan {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Turbo => "turbo",
+            Self::Balanced => "balanced",
+            Self::Thorough => "thorough",
+            Self::Verified => "verified",
+            Self::Ironclad => "ironclad",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AetherIp {
+    #[default]
+    V4,
+    V6,
+    Dual,
+}
+
+impl AetherIp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V4 => "v4",
+            Self::V6 => "v6",
+            Self::Dual => "dual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AetherNoize {
+    /// Let the engine pick its protocol-specific default.
+    #[default]
+    Default,
+    Off,
+    Light,
+    Firewall,
+    Balanced,
+    Gfw,
+    Aggressive,
+}
+
+impl AetherNoize {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Off => "off",
+            Self::Light => "light",
+            Self::Firewall => "firewall",
+            Self::Balanced => "balanced",
+            Self::Gfw => "gfw",
+            Self::Aggressive => "aggressive",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EngineConfig {
+    pub backend: BackendKind,
+    pub aether_mode: AetherMode,
+    pub aether_protocol: AetherProtocol,
+    pub aether_scan: AetherScan,
+    pub aether_ip: AetherIp,
+    pub aether_noize: AetherNoize,
+    /// Prefer MASQUE over HTTP/2 (TCP) instead of HTTP/3 (QUIC).
+    pub aether_h2: bool,
+    /// Fragment the TLS ClientHello on the HTTP/2 transport and WARP API calls.
+    pub aether_fragment: bool,
+    /// Reuse the last known-good gateway instead of rescanning.
+    pub aether_quick_reconnect: bool,
+    /// Pin one MASQUE/WireGuard gateway (`ip:port`), skipping the scan.
+    pub aether_peer: Option<String>,
+    /// Exit-country policy, e.g. `!IR,RU` or `DE,SE` (empty = off).
+    pub aether_exit_loc: Option<String>,
+    /// Override the Aether engine binary path (sidecar on desktop, `libaether.so` on Android).
+    pub aether_binary: Option<PathBuf>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            backend: BackendKind::Tor,
+            aether_mode: AetherMode::Aether,
+            aether_protocol: AetherProtocol::Masque,
+            aether_scan: AetherScan::Balanced,
+            aether_ip: AetherIp::V4,
+            aether_noize: AetherNoize::Default,
+            aether_h2: false,
+            aether_fragment: false,
+            aether_quick_reconnect: true,
+            aether_peer: None,
+            aether_exit_loc: None,
+            aether_binary: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TorConfig {
+    /// Number of independent circuit lanes. 1 = share circuits (fastest warmup).
+    pub lanes: usize,
+    /// Reply to the app before the Tor stream is confirmed.
+    pub connect_mode: ConnectMode,
+    /// Timeout for a single stream attempt, in seconds.
+    pub connect_timeout_s: u64,
+    /// How many streams to attempt before giving up.
+    pub connect_attempts: usize,
+    /// Arti's total circuit request timeout, in seconds.
+    pub request_timeout_s: u64,
+    /// Arti's circuit request retry budget.
+    pub request_max_retries: u32,
+    /// Build a circuit per lane at startup.
+    pub prewarm: bool,
+    /// host:port used to warm each lane.
+    pub prewarm_target: String,
+    /// Optional exit country (not applied yet).
+    pub exit_country: Option<String>,
+    /// User-supplied bridge lines ("Bridge obfs4 ..." etc.). Combined with
+    /// the built-in Tor Browser bridges when `bridges.include_builtin` is on.
+    pub bridges: Vec<String>,
+}
+
+impl Default for TorConfig {
+    fn default() -> Self {
+        Self {
+            lanes: 4,
+            connect_mode: ConnectMode::Optimistic,
+            connect_timeout_s: 20,
+            connect_attempts: 2,
+            request_timeout_s: 20,
+            request_max_retries: 3,
+            prewarm: true,
+            prewarm_target: "example.com:443".to_owned(),
+            exit_country: None,
+            bridges: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectMode {
+    /// Complete the local TCP handshake immediately; connect to Tor in the
+    /// background. The app's first bytes wait in the kernel buffer.
+    #[default]
+    Optimistic,
+    /// Wait for the Tor stream to be confirmed before replying to the app.
+    Strict,
+}
+
+impl ConnectMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Optimistic => "optimistic",
+            Self::Strict => "strict",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Paths {
+    /// Persistent state (Arti guards, consensus cache).
+    pub data_dir: PathBuf,
+    /// Disposable cache.
+    pub cache_dir: PathBuf,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".local/share"));
+        let cache_home = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join(".cache"));
+        Self {
+            data_dir: data_home.join("torbor"),
+            cache_dir: cache_home.join("torbor"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SocksConfig {
+    /// Address the SOCKS5 listener binds to. Loopback by default.
+    pub listen: SocketAddr,
+    pub username: String,
+    /// Require username/password auth with this password.
+    pub password: Option<String>,
+    /// Read the password from this file instead (trailing whitespace trimmed).
+    pub password_file: Option<PathBuf>,
+    /// Allow binding to a non-loopback address. Off by default.
+    pub allow_non_loopback: bool,
+}
+
+impl Default for SocksConfig {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:19050".parse().expect("valid default address"),
+            username: "torbor".to_owned(),
+            password: None,
+            password_file: None,
+            allow_non_loopback: false,
+        }
+    }
+}
+
+impl SocksConfig {
+    pub fn resolve_password(&self) -> Result<Option<String>> {
+        if let Some(path) = &self.password_file {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            let password = raw.trim().to_owned();
+            if password.is_empty() {
+                bail!("password file {} is empty", path.display());
+            }
+            return Ok(Some(password));
+        }
+        Ok(self.password.clone())
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatusConfig {
+    pub path: PathBuf,
+    /// How often the engine refreshes the status file.
+    pub interval_s: u64,
+}
+
+impl Default for StatusConfig {
+    fn default() -> Self {
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        // Avoid clashing between users when XDG_RUNTIME_DIR is unavailable.
+        let uid = unsafe { libc::geteuid() };
+        Self {
+            path: runtime.join(format!("torbor-{uid}")).join("status.json"),
+            interval_s: 2,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    pub level: String,
+    /// Log destination hostnames at info level. Off by default (privacy).
+    pub log_targets: bool,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".to_owned(),
+            log_targets: false,
+        }
+    }
+}
+
+/// How DNS queries are answered when TUN mode is on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TunDns {
+    /// Answer locally with fake IPs from `virtual_dns_pool`; the fake IP maps
+    /// back to the hostname, which is handed to Tor so the exit resolves it.
+    #[default]
+    Virtual,
+    /// Forward queries to `dns_addr` over TCP through the proxy.
+    #[serde(alias = "over_tcp", alias = "overtcp")]
+    OverTcp,
+    /// Forward queries to `dns_addr` over UDP directly (may bypass Tor).
+    Direct,
+}
+
+impl TunDns {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Virtual => "virtual",
+            Self::OverTcp => "over-tcp",
+            Self::Direct => "direct",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TunConfig {
+    /// Create a TUN device and route the system's TCP traffic through Tor.
+    pub enabled: bool,
+    /// Interface name (1-15 characters).
+    pub name: String,
+    /// Interface MTU.
+    pub mtu: u16,
+    /// DNS handling strategy.
+    pub dns: TunDns,
+    /// Resolver used by the "over-tcp" and "direct" strategies.
+    pub dns_addr: IpAddr,
+    /// IPv4 prefix for fake-IP answers in "virtual" mode.
+    pub virtual_dns_pool: String,
+    /// Extra destinations (IP or CIDR) that bypass the tunnel.
+    pub bypass: Vec<String>,
+    /// Route private networks directly and allow DHCP (routers, printers, NAS).
+    pub bypass_lan: bool,
+    /// Fail-closed nftables kill switch.
+    pub kill_switch: bool,
+    /// Maximum concurrent proxied sessions.
+    pub max_sessions: usize,
+    /// Idle timeout of proxied TCP sessions, in seconds.
+    pub tcp_timeout_s: u64,
+}
+
+impl Default for TunConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: "torbor0".to_owned(),
+            mtu: 1500,
+            dns: TunDns::Virtual,
+            dns_addr: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            virtual_dns_pool: "198.18.0.0/15".to_owned(),
+            bypass: Vec::new(),
+            bypass_lan: true,
+            kill_switch: true,
+            max_sessions: 200,
+            tcp_timeout_s: 600,
+        }
+    }
+}
+
+impl TunConfig {
+    /// User-configured bypass ranges, parsed.
+    pub fn parsed_bypass(&self) -> Result<Vec<IpCidr>> {
+        self.bypass
+            .iter()
+            .map(|raw| {
+                raw.parse::<IpCidr>()
+                    .with_context(|| format!("tun.bypass entry {raw:?} is not an IP or CIDR"))
+            })
+            .collect()
+    }
+
+    pub fn parsed_pool(&self) -> Result<IpCidr> {
+        self.virtual_dns_pool
+            .parse::<IpCidr>()
+            .with_context(|| {
+                format!(
+                    "tun.virtual_dns_pool {:?} is not an IPv4 prefix",
+                    self.virtual_dns_pool
+                )
+            })
+    }
+}
+
+/// How the engine picks bridges.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BridgeMode {
+    /// Probe candidates, score them (bootstrap time, latency, stability)
+    /// and let the engine use the best ones.
+    #[default]
+    Auto,
+    /// Use exactly the bridge the user selected in the app.
+    Manual,
+}
+
+impl BridgeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BridgesConfig {
+    /// Use bridges at all. When off, Tor connects directly.
+    pub enabled: bool,
+    /// `auto` (probe + rank) or `manual` (user's pick).
+    pub mode: BridgeMode,
+    /// The exact bridge line chosen by the user in manual mode.
+    pub selected: Option<String>,
+    /// Include the built-in Tor Browser bridges (obfs4/snowflake/meek).
+    pub include_builtin: bool,
+    /// Per-transport pluggable-transport binary overrides. Keys are
+    /// transport names ("obfs4", "snowflake", ...).
+    pub pt_paths: BTreeMap<String, PathBuf>,
+    /// Probe timeout per candidate in seconds (bootstrap budget).
+    pub probe_timeout_s: u64,
+    /// Fetch fresh bridge lines from Tor Project Moat / BridgeDB (and
+    /// optionally Onionoo relays) in the background and add them to auto.
+    pub auto_update: bool,
+    /// Keep monitoring bridge health and scores in the background while the
+    /// engine runs.
+    pub monitor: bool,
+    /// Add fresh plain Tor relays from Onionoo as fallback bridge candidates.
+    pub fetch_relays: bool,
+    /// How often the fresh bridge feed is refreshed, in seconds.
+    pub update_interval_s: u64,
+    /// How often selected/stale bridges are re-probed by the monitor, in seconds.
+    pub monitor_interval_s: u64,
+    /// Maximum number of fetched fresh bridge lines kept in the list.
+    pub max_fresh: usize,
+    /// Number of best-scoring bridges auto mode hands to Tor.
+    pub top_n: usize,
+    /// Maximum unprobed candidates probed synchronously at startup.
+    pub startup_probe_limit: usize,
+    /// Two-letter country code for Moat requests. Empty/None = auto-detect,
+    /// falling back to the `ir` distribution when Moat returns nothing.
+    pub fetch_country: Option<String>,
+}
+
+impl Default for BridgesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: BridgeMode::Auto,
+            selected: None,
+            include_builtin: true,
+            pt_paths: BTreeMap::new(),
+            probe_timeout_s: 90,
+            auto_update: true,
+            monitor: true,
+            fetch_relays: true,
+            update_interval_s: 6 * 60 * 60,
+            monitor_interval_s: 20 * 60,
+            max_fresh: 24,
+            top_n: 3,
+            startup_probe_limit: 0,
+            fetch_country: None,
+        }
+    }
+}
+
+impl Config {
+    fn validate_tun(&mut self) -> Result<()> {
+        let tun = &mut self.tun;
+        tun.mtu = tun.mtu.clamp(1280, 9000);
+        tun.max_sessions = tun.max_sessions.clamp(8, 4096);
+        tun.tcp_timeout_s = tun.tcp_timeout_s.clamp(30, 86_400);
+
+        let name = tun.name.as_str();
+        if name.is_empty()
+            || name.len() > 15
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            bail!("tun.name must be 1-15 characters of ASCII letters, digits, '-', '_' or '.'");
+        }
+
+        let user_bypass = tun.parsed_bypass()?;
+        let pool = tun.parsed_pool()?;
+        if !matches!(pool, IpCidr::V4(_)) {
+            bail!("tun.virtual_dns_pool must be an IPv4 prefix, e.g. 198.18.0.0/15");
+        }
+        if tun.dns == TunDns::Virtual && pool.network_length() > 28 {
+            bail!("tun.virtual_dns_pool is too small; use a prefix of at least /28");
+        }
+        if tun.dns != TunDns::Virtual && tun.dns_addr.is_unspecified() {
+            bail!("tun.dns_addr must be set when tun.dns is not \"virtual\"");
+        }
+
+        // A bypass range wins over the tunnel route, so it must not swallow
+        // the fake-IP pool.
+        if tun.dns == TunDns::Virtual {
+            let mut ranges: Vec<IpCidr> = user_bypass;
+            if tun.bypass_lan {
+                ranges.extend(
+                    LAN_BYPASS_V4
+                        .iter()
+                        .map(|raw| raw.parse::<IpCidr>().expect("built-in CIDR")),
+                );
+            }
+            for range in ranges {
+                if overlaps(&pool, &range) {
+                    bail!(
+                        "tun.virtual_dns_pool {} overlaps with bypass range {range}; pick a different pool or bypass range",
+                        tun.virtual_dns_pool
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read configuration {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&raw)
+            .with_context(|| format!("failed to parse configuration {}", path.display()))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&mut self) -> Result<()> {
+        self.tor.lanes = self.tor.lanes.clamp(1, 16);
+        self.tor.connect_timeout_s = self.tor.connect_timeout_s.clamp(3, 300);
+        self.tor.connect_attempts = self.tor.connect_attempts.clamp(1, 8);
+        self.tor.request_timeout_s = self.tor.request_timeout_s.clamp(5, 600);
+        self.tor.request_max_retries = self.tor.request_max_retries.clamp(1, 64);
+
+        let (host, port) = split_target(&self.tor.prewarm_target)
+            .context("tor.prewarm_target must be in host:port form")?;
+        if host.is_empty() || port == 0 {
+            bail!("tor.prewarm_target must be in host:port form");
+        }
+
+        if !self.socks.listen.ip().is_loopback() && !self.socks.allow_non_loopback {
+            bail!(
+                "socks.listen is {}, but only loopback is allowed unless socks.allow_non_loopback = true",
+                self.socks.listen
+            );
+        }
+        if (self.socks.password.is_some() || self.socks.password_file.is_some())
+            && self.socks.username.is_empty()
+        {
+            bail!("socks.username must not be empty when a password is configured");
+        }
+        if self.engine.backend == BackendKind::Aether {
+            // Aether's local SOCKS5 listener has no authentication. Never let it
+            // be reachable from the network.
+            if !self.socks.listen.ip().is_loopback() || self.socks.allow_non_loopback {
+                bail!(
+                    "the Aether engine's SOCKS proxy has no authentication; keep socks.listen on loopback and socks.allow_non_loopback = false"
+                );
+            }
+        }
+        self.engine.aether_peer = clean_opt(self.engine.aether_peer.take());
+        if let Some(peer) = &self.engine.aether_peer {
+            if peer.parse::<SocketAddr>().is_err() {
+                bail!("engine.aether_peer must be an ip:port gateway address");
+            }
+        }
+        self.engine.aether_exit_loc = clean_opt(self.engine.aether_exit_loc.take());
+        if let Some(loc) = &self.engine.aether_exit_loc {
+            if loc.len() > 120
+                || !loc
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '!' | '-' | '_'))
+            {
+                bail!("engine.aether_exit_loc must look like `!IR,RU` or `DE,SE`");
+            }
+        }
+        self.engine.aether_binary = self
+            .engine
+            .aether_binary
+            .take()
+            .filter(|path| !path.as_os_str().is_empty());
+        if self.status.interval_s == 0 {
+            bail!("status.interval_s must be at least 1");
+        }
+
+        self.validate_tun()?;
+
+        self.bridges.probe_timeout_s = self.bridges.probe_timeout_s.clamp(15, 300);
+        self.bridges.update_interval_s = self.bridges.update_interval_s.clamp(300, 7 * 86_400);
+        self.bridges.monitor_interval_s = self.bridges.monitor_interval_s.clamp(60, 86_400);
+        self.bridges.max_fresh = self.bridges.max_fresh.clamp(4, 64);
+        self.bridges.top_n = self.bridges.top_n.clamp(1, 6);
+        self.bridges.startup_probe_limit = self.bridges.startup_probe_limit.clamp(0, 12);
+        self.bridges.fetch_country = clean_opt(self.bridges.fetch_country.take())
+            .map(|code| code.to_ascii_uppercase());
+        if let Some(code) = &self.bridges.fetch_country {
+            if code.len() != 2 || !code.chars().all(|ch| ch.is_ascii_alphabetic()) {
+                bail!("bridges.fetch_country must be a two-letter country code such as `IR` or `DE`");
+            }
+        }
+        let selected = self.bridges.selected.take().map(|line| line.trim().to_owned());
+        self.bridges.selected = selected.filter(|line| !line.is_empty());
+
+        std::fs::create_dir_all(&self.paths.data_dir)
+            .with_context(|| format!("failed to create {}", self.paths.data_dir.display()))?;
+        std::fs::create_dir_all(&self.paths.cache_dir)
+            .with_context(|| format!("failed to create {}", self.paths.cache_dir.display()))?;
+        if let Some(parent) = self.status.path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        Ok(())
+    }
+}
+
+fn clean_opt(value: Option<String>) -> Option<String> {
+    value
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+}
+
+pub fn split_target(target: &str) -> Option<(String, u16)> {
+    let (host, port) = target.rsplit_once(':')?;
+    let port = port.parse().ok()?;
+    Some((host.to_owned(), port))
+}
+
+fn overlaps(a: &IpCidr, b: &IpCidr) -> bool {
+    let (a_first, a_last) = (a.first_address(), a.last_address());
+    let (b_first, b_last) = (b.first_address(), b.last_address());
+    a.contains(&b_first)
+        || a.contains(&b_last)
+        || b.contains(&a_first)
+        || b.contains(&a_last)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn minimal_config_uses_defaults() {
+        let mut cfg: Config = toml::from_str("").expect("empty config should parse");
+        cfg.validate().expect("defaults should validate");
+        assert_eq!(cfg.tor.lanes, 4);
+        assert_eq!(cfg.tor.connect_mode, ConnectMode::Optimistic);
+        assert_eq!(cfg.socks.listen, "127.0.0.1:19050".parse().unwrap());
+        assert_eq!(cfg.bridges.startup_probe_limit, 0);
+    }
+
+    #[test]
+    fn lanes_are_clamped() {
+        let mut cfg: Config = toml::from_str("[tor]\nlanes = 99\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.tor.lanes, 16);
+    }
+
+    #[test]
+    fn public_socks_requires_opt_in() {
+        let mut cfg: Config = toml::from_str("[socks]\nlisten = \"0.0.0.0:9999\"\n").unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn split_target_works() {
+        assert_eq!(
+            split_target("example.com:443"),
+            Some(("example.com".to_owned(), 443))
+        );
+        assert_eq!(split_target("nope"), None);
+    }
+
+    #[test]
+    fn aether_engine_config_parses_and_validates() {
+        let raw = r#"
+[engine]
+backend = "aether"
+aether_mode = "tor-aether"
+aether_protocol = "wg"
+aether_scan = "thorough"
+aether_ip = "dual"
+aether_noize = "gfw"
+aether_h2 = true
+aether_fragment = true
+aether_quick_reconnect = false
+aether_peer = " 162.159.192.1:2408 "
+aether_exit_loc = " !IR,RU "
+"#;
+        let mut cfg: Config = toml::from_str(raw).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.engine.backend, BackendKind::Aether);
+        assert_eq!(cfg.engine.aether_mode, AetherMode::TorAether);
+        assert_eq!(cfg.engine.aether_protocol, AetherProtocol::Wg);
+        assert_eq!(cfg.engine.aether_scan, AetherScan::Thorough);
+        assert_eq!(cfg.engine.aether_ip, AetherIp::Dual);
+        assert_eq!(cfg.engine.aether_noize, AetherNoize::Gfw);
+        assert!(cfg.engine.aether_h2);
+        assert!(cfg.engine.aether_fragment);
+        assert!(!cfg.engine.aether_quick_reconnect);
+        assert_eq!(cfg.engine.aether_peer.as_deref(), Some("162.159.192.1:2408"));
+        assert_eq!(cfg.engine.aether_exit_loc.as_deref(), Some("!IR,RU"));
+    }
+
+    #[test]
+    fn aether_engine_requires_loopback_socks() {
+        let raw = r#"
+[engine]
+backend = "aether"
+
+[socks]
+listen = "127.0.0.1:19050"
+allow_non_loopback = true
+"#;
+        let mut cfg: Config = toml::from_str(raw).unwrap();
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn aether_peer_must_be_ip_port() {
+        let raw = r#"
+[engine]
+backend = "aether"
+aether_peer = "--help"
+"#;
+        let mut cfg: Config = toml::from_str(raw).unwrap();
+        assert!(cfg.validate().is_err());
+    }
+}

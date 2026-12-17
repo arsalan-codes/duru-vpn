@@ -1,0 +1,243 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use arti_client::TorClient;
+use tokio::io::{copy_bidirectional_with_sizes, AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tracing::{debug, info};
+
+use crate::config::{Config, ConnectMode};
+
+use super::lanes::LaneSet;
+use super::runtime::EngineRuntime;
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct Server {
+    client: Arc<TorClient<EngineRuntime>>,
+    lanes: Arc<LaneSet>,
+    cfg: Arc<Config>,
+    password: Option<String>,
+}
+
+impl Server {
+    pub fn new(
+        client: Arc<TorClient<EngineRuntime>>,
+        lanes: Arc<LaneSet>,
+        cfg: Arc<Config>,
+        password: Option<String>,
+    ) -> Self {
+        Self {
+            client,
+            lanes,
+            cfg,
+            password,
+        }
+    }
+
+    pub async fn serve(self: Arc<Self>, listener: TcpListener) -> Result<()> {
+        // Keep session tasks in a JoinSet so dropping this future (shutdown or
+        // abort) cancels every active relay instead of detaching it.
+        let mut sessions = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (socket, _peer) = accepted
+                        .context("failed to accept a SOCKS connection")?;
+                    while sessions.try_join_next().is_some() {}
+                    let server = self.clone();
+                    sessions.spawn(async move {
+                        if let Err(err) = server.handle(socket).await {
+                            debug!(error = %err, "SOCKS session closed with an error");
+                        }
+                    });
+                }
+                Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
+            }
+        }
+    }
+
+    async fn handle(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
+        let _ = socket.set_nodelay(true);
+
+        let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.negotiate(&mut socket))
+            .await
+            .context("SOCKS handshake timed out")??;
+
+        if self.cfg.log.log_targets {
+            info!(host = %request.host, port = request.port, "SOCKS request");
+        } else {
+            debug!(port = request.port, "SOCKS request");
+        }
+
+        let optimistic = self.cfg.tor.connect_mode == ConnectMode::Optimistic;
+        if optimistic {
+            send_reply(&mut socket, 0x00).await?;
+        }
+
+        let connect = self.lanes.connect(
+            &self.client,
+            &request.host,
+            request.port,
+            self.cfg.tor.connect_attempts,
+            Duration::from_secs(self.cfg.tor.connect_timeout_s),
+        );
+
+        let (lane, stream) = match connect.await {
+            Ok(stream) => stream,
+            Err(err) => {
+                if !optimistic {
+                    let _ = send_reply(&mut socket, 0x01).await;
+                }
+                return Err(err);
+            }
+        };
+
+        if !optimistic {
+            send_reply(&mut socket, 0x00).await?;
+        }
+
+        let mut stream = Box::pin(stream);
+        // Larger relay buffers keep throughput up over high-latency Tor
+        // circuits (tokio's default is 8 KiB per direction).
+        let (up, down) =
+            copy_bidirectional_with_sizes(&mut socket, &mut stream, 64 * 1024, 64 * 1024)
+                .await
+                .context("relaying data through Tor failed")?;
+        debug!(lane, up, down, "SOCKS session finished");
+        Ok(())
+    }
+
+    async fn negotiate(&self, socket: &mut TcpStream) -> Result<Request> {
+        let mut greeting = [0u8; 2];
+        socket
+            .read_exact(&mut greeting)
+            .await
+            .context("failed to read the SOCKS greeting")?;
+        if greeting[0] != 0x05 {
+            bail!("unsupported SOCKS version {}", greeting[0]);
+        }
+
+        let method_count = greeting[1] as usize;
+        if method_count == 0 {
+            bail!("client offered no authentication methods");
+        }
+        let mut methods = vec![0u8; method_count];
+        socket.read_exact(&mut methods).await?;
+
+        let required = if self.password.is_some() { 0x02 } else { 0x00 };
+        if !methods.contains(&required) {
+            let _ = socket.write_all(&[0x05, 0xff]).await;
+            bail!("client did not offer the required authentication method");
+        }
+        socket.write_all(&[0x05, required]).await?;
+
+        if required == 0x02 {
+            self.authenticate(socket).await?;
+        }
+
+        read_request(socket).await
+    }
+
+    async fn authenticate(&self, socket: &mut TcpStream) -> Result<()> {
+        let mut header = [0u8; 2];
+        socket.read_exact(&mut header).await?;
+        if header[0] != 0x01 {
+            bail!("unsupported username/password auth version {}", header[0]);
+        }
+
+        let username = read_socks_bytes(socket, header[1] as usize).await?;
+        let mut password_len = [0u8; 1];
+        socket.read_exact(&mut password_len).await?;
+        let password = read_socks_bytes(socket, password_len[0] as usize).await?;
+
+        let expected = self.password.as_deref().unwrap_or_default();
+        let ok = username == self.cfg.socks.username.as_bytes() && password == expected.as_bytes();
+
+        socket
+            .write_all(&[0x01, u8::from(!ok)])
+            .await
+            .context("failed to write the auth response")?;
+
+        if !ok {
+            bail!("SOCKS authentication failed");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct Request {
+    host: String,
+    port: u16,
+}
+
+async fn read_request(socket: &mut TcpStream) -> Result<Request> {
+    let mut header = [0u8; 4];
+    socket
+        .read_exact(&mut header)
+        .await
+        .context("failed to read the SOCKS request")?;
+
+    if header[0] != 0x05 {
+        bail!("unsupported SOCKS version {}", header[0]);
+    }
+    if header[1] != 0x01 {
+        let _ = send_reply(socket, 0x07).await;
+        bail!("unsupported SOCKS command {}", header[1]);
+    }
+
+    let host = match header[3] {
+        0x01 => {
+            let mut raw = [0u8; 4];
+            socket.read_exact(&mut raw).await?;
+            Ipv4Addr::from(raw).to_string()
+        }
+        0x03 => {
+            let mut len = [0u8; 1];
+            socket.read_exact(&mut len).await?;
+            let len = len[0] as usize;
+            if len == 0 {
+                let _ = send_reply(socket, 0x01).await;
+                bail!("empty SOCKS domain name");
+            }
+            let raw = read_socks_bytes(socket, len).await?;
+            String::from_utf8(raw).context("SOCKS domain is not valid UTF-8")?
+        }
+        0x04 => {
+            let mut raw = [0u8; 16];
+            socket.read_exact(&mut raw).await?;
+            Ipv6Addr::from(raw).to_string()
+        }
+        atyp => {
+            let _ = send_reply(socket, 0x08).await;
+            bail!("unsupported SOCKS address type {atyp}");
+        }
+    };
+
+    let mut port = [0u8; 2];
+    socket.read_exact(&mut port).await?;
+    let port = u16::from_be_bytes(port);
+    if port == 0 {
+        let _ = send_reply(socket, 0x01).await;
+        bail!("SOCKS destination port is zero");
+    }
+
+    Ok(Request { host, port })
+}
+
+async fn read_socks_bytes(socket: &mut TcpStream, len: usize) -> Result<Vec<u8>> {
+    let mut buf = vec![0u8; len];
+    socket.read_exact(&mut buf).await?;
+    Ok(buf)
+}
+
+async fn send_reply(socket: &mut TcpStream, code: u8) -> Result<()> {
+    // VER, REP, RSV, ATYP=IPv4, BND.ADDR=0.0.0.0, BND.PORT=0
+    socket
+        .write_all(&[0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+        .await?;
+    Ok(())
+}

@@ -1,0 +1,348 @@
+# Torbor
+
+A Tor-based VPN client for Linux and Android, written in Rust on top of [Arti](https://arti.torproject.org/).
+
+Torbor is being built for one goal: the fastest, most stable Tor tunnel possible, including on censored networks.
+
+## Status
+
+Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, fake-IP DNS, nftables kill switch), Android VPN mode and bridge support with automatic probing and ranking are in place; privilege-separated daemons come next.
+
+- [x] Embedded Arti client with persistent state and manual bootstrap
+- [x] SOCKS5 listener with domain passthrough (no local DNS lookup)
+- [x] Circuit lanes with eTLD+1 affinity and failover
+- [x] Optimistic connect mode (reply first, connect through Tor in parallel)
+- [x] Lane prewarming and status file
+- [x] Tauri desktop app (bilingual, live logs, exit check, settings editor)
+- [x] Android app: the same Arti engine runs in-process behind a `VpnService` + tun2proxy tunnel that routes every app through Tor
+- [x] TUN mode: tun2proxy forwarder, policy routing, fake-IP DNS, IPv6 fail-fast and an nftables kill switch
+- [x] `torbor recover` to clear leftover TUN state after a crash
+- [x] Bridges: built-in Tor Browser obfs4/Snowflake lines, custom lines, Lyrebird/obfs4proxy/snowflake-client, automatic probing + ranking, auto and manual selection
+- [x] Aether engine: Cloudflare WARP over MASQUE (HTTP/3, HTTP/2) or WireGuard, plus `Aether → Tor` and `Tor → Aether` chains, on Linux and Android
+- [ ] Split tunneling / per-app routing
+- [ ] Privilege-separated system daemons
+- [ ] C Tor backend for Conflux (decision pending benchmarks)
+
+## Quick start (development)
+
+```sh
+cargo run -- core --config examples/torbor.toml
+```
+
+In another terminal:
+
+```sh
+curl --socks5-hostname 127.0.0.1:19050 https://check.torproject.org/api/ip
+cargo run -- status --config examples/torbor.toml
+```
+
+Expected: `{"IsTor":true,...}`. The first run bootstraps Tor and can take anywhere from a few seconds to a minute.
+
+Without `--config`, the CLI looks for `/etc/torbor/config.toml`, then a repository checkout's `examples/torbor.toml`, then `~/.config/torbor/config.toml` (created on first run). `TORBOR_CONFIG` overrides all of them.
+
+## Desktop app
+
+The Tauri 2 shell lives in [`ui/`](ui/). It controls the same `torbor core` process and edits the same TOML file, so the CLI stays authoritative.
+
+Prerequisites: Rust 1.92+, Node 20+, and the WebKitGTK stack. On Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev`. On Arch: `sudo pacman -S webkit2gtk-4.1 libsoup3 gtk3 librsvg openssl`.
+
+```sh
+cargo build --release            # the app prefers the release binary
+sudo install -Dm755 target/release/torbor /usr/local/bin/torbor
+cd ui
+npm install
+npm run tauri dev                # development window (live Vite server)
+npm run tauri build              # .deb and AppImage bundles
+```
+
+A standalone release binary can also be built with plain cargo. The `custom-protocol` feature is what embeds `ui/dist` instead of pointing at the dev server:
+
+```sh
+(cd ui && npm run build)
+(cd ui/src-tauri && cargo build --release --features custom-protocol)
+```
+
+- **Dashboard:** power orb with live bootstrap progress, start/stop, exit-IP check through `check.torproject.org`, SOCKS details and recent activity.
+- **Settings:** tunnel engine (Tor/Arti or Aether with WARP, `Aether → Tor` and `Tor → Aether` routes), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Saving restarts a running engine; comments in the TOML file are preserved.
+- **Logs:** live engine output with level filters, search, follow mode and copy.
+- **Bilingual:** English and Persian with full RTL mirroring, bundled Inter/Vazirmatn fonts, `1`/`2`/`3` page shortcuts.
+
+The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, single-column cards, touch-sized controls and the same bottom navigation (Dashboard, Settings, Logs, language). Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `TORBOR_CONFIG` and `TORBOR_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
+
+A blockage reported by Arti is shown only if it persists for 20 seconds, so a normal startup never looks like censorship. When the network really is filtered, the dashboard shows Arti's reason and points at bridges as the next step.
+
+The desktop app defaults to WebKitGTK's shared-memory renderer (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) because the DMA-BUF renderer can paint uninitialized GPU memory — colored horizontal stripes across cards — on drivers such as Intel Haswell with Mesa on Wayland. Set the variable yourself before launching to choose a different renderer.
+
+## Bridges
+
+Bridges keep Tor reachable when direct connections to Tor relays are blocked, and disguise the traffic as obfuscated (obfs4), HTTPS (WebTunnel) or WebRTC/domain-fronted (Snowflake) connections. Bridges are off by default; enable them in the app (**Settings → Bridges**: use bridges, automatic or manual, probe now, select a row, add custom lines) or in the configuration:
+
+```toml
+[bridges]
+enabled = true
+mode = "auto"          # or "manual" with `selected = "Bridge ..."`
+include_builtin = true # Tor Browser's obfs4 + Snowflake lines as candidates
+auto_update = true     # fresh lines from Tor Moat/BridgeDB + Onionoo relays
+monitor = true         # background health checks and auto re-ranking
+fetch_relays = true    # fresh plain Tor relays as fallback bridges
+update_interval_s = 21600   # 6 hours
+monitor_interval_s = 1200   # 20 minutes
+max_fresh = 24
+top_n = 3                   # bridges handed to Arti in auto mode
+startup_probe_limit = 0     # 0 = rank in background; no blocking probes at startup
+# fetch_country = "IR"      # empty = auto-detect, then IR fallback
+
+# Extra lines of your own (also accepted here for convenience):
+# [tor]
+# bridges = ["Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"]
+```
+
+**Candidates.** Torbor gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. When Moat returns no bridges for the detected country, Torbor asks for the `ir` distribution so the list still receives fresh lines; `bridges.fetch_country` overrides this.
+
+**Pluggable transports.** Arti's PT manager launches external binaries: Torbor's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$TORBOR_PT_DIR`, `/usr/lib/torbor/pt`, `/usr/libexec/torbor/pt`, `/usr/local/lib/torbor/pt`, a `pt/` directory next to the `torbor` binary, then `PATH`. The Arch package ships Lyrebird at `/usr/lib/torbor/pt/lyrebird`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
+
+**How ranking works.** For each candidate Torbor runs an isolated Arti client (separate state/cache under `data_dir/probe/<hash>`) through that bridge and measures:
+
+- **bootstrap time** — seconds until the Tor client is ready through the bridge;
+- **stream latency** — median time to open three streams to `example.com:80` through the resulting circuits;
+- **reliability** — the success ratio of the last five probes and the current consecutive-success streak.
+
+The score is 0–100: a working bridge starts at 100 and loses up to 50 points for slow bootstrap and up to 30 for high latency, scaled by its recent success ratio, with up to +5 for a stable streak. Failed probes score 0–20 from their history. Limits are `bridges.probe_timeout_s` (default 90 s, clamped 15–300) per bootstrap; probes run 3 at a time. Results are saved to `data_dir/bridge-probes.json` and are considered fresh for 12 hours; failed bridges are retried after an hour, or sooner if no fresh working bridge exists, so a normal restart does not re-probe everything.
+
+**Smart feed and background monitor.** With `auto_update = true` the feed is refreshed every `update_interval_s` (default 6 h); failures are retried sooner and never block startup. While the engine runs, `monitor = true` starts a background task that refreshes the feed, health-checks the bridges currently selected by `auto`, probes newly fetched/unprobed bridges in small bursts (six at a time until the fresh list is scored), then falls back to two checks every `monitor_interval_s` (default 20 min). Failed candidates are retried with backoff. It logs each result to the live log and writes `monitor_at`, `monitor_rounds`, fresh count and feed metadata into the status file and the UI, so the *next* connection (and a restart while running) automatically uses the fastest, most reliable set. The Aether `tor-aether` route receives the same ranked lines, so its Tor side benefits too.
+
+**Automatic mode.** Ranks available candidates, picks the best `top_n` working ones (default 3, so Arti can fail over between them) and hands them to Arti's bridge manager. At startup `startup_probe_limit` top unprobed/stale candidates may be probed synchronously; the default is `0`, so startup uses cached/built-in scores immediately and the background monitor probes and re-ranks candidates without delaying the first connection.
+
+**Manual mode.** Uses exactly the bridge line in `bridges.selected` (the row you pick in the app). If no bridge is selected yet, it falls back to automatic selection instead of refusing to start.
+
+**CLI:**
+
+```sh
+torbor bridges                 # list candidates ranked, with scores and last probe
+torbor bridges --json          # same as JSON (used by the app)
+torbor bridges --probe         # probe every candidate now and refresh the ranking
+torbor bridges --update        # fetch fresh Moat/BridgeDB + Onionoo bridges now
+torbor bridges --update --probe --json   # refresh, probe and print JSON
+```
+
+Example (real output from a probe with Lyrebird):
+
+```
+probing 9 bridge candidate(s), timeout 90s each...
+[1/9] ok   obfs4      212.83.43.74:443       score 41  bootstrap 39639ms latency 822ms
+...
+   transport  address                score  chosen bootstrap latency  source
+*  obfs4      212.83.43.95:443       51     yes    26160ms   945ms    builtin
+*  obfs4      212.83.43.74:443       41     yes    39639ms   822ms    builtin
+```
+
+**With TUN mode.** When TUN + kill switch are active, the PT helper's own sockets carry no engine mark, so the literal IP endpoints of the selected bridges are added automatically to the TUN bypass (routing rule + nftables accept). Domain-fronted bridges (WebTunnel/Snowflake) resolve their front hostname separately; if they are blocked in TUN mode, add the resolved front IPs to `tun.bypass`.
+
+**Status.** `torbor status` and the dashboard show the active bridges, e.g. `bridges: auto (obfs4, 3 bridge(s))`. The status JSON contains `[bridges] enabled/mode/active/count/transports/summary` plus `fresh`, `feed_at`, `feed_source`, `feed_country`, `feed_error`, `monitor_at` and `monitor_interval_s`; `torbor bridges --json` adds every candidate with its source (`builtin`, `user`, `fresh`), score, chosen flag and last probe time.
+
+## TUN mode
+
+TUN mode covers every app on the machine, not only SOCKS-aware ones. It is off by default; enable it in the app (**Settings → TUN mode** and **Kill switch**, then save and restart) or in the configuration:
+
+```toml
+[tun]
+enabled = true
+kill_switch = true
+```
+
+or for one run: `torbor core --tun` (and `--no-tun` to override a config that enables it).
+
+How traffic flows:
+
+```
+apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (127.0.0.1:19050) -> Arti -> Tor -> exit -> target
+```
+
+- **Policy routing.** A TUN device (`torbor0`, 10.0.0.33/24) is created and routing table `202` gets the default route to it. Rules in priority band 20000–20099 send everything there, with three exceptions evaluated first: the engine's own traffic (its sockets carry `SO_MARK 0x7a01`, so Tor relay and directory connections use the normal table and never loop), DNS queries (marked `0x7a02`, so they enter the TUN) and DHCP (`0x7a03`).
+- **Fake-IP DNS.** DNS is answered locally by tun2proxy's virtual resolver from `198.18.0.0/15`. The fake IP maps back to the hostname, which is handed to the SOCKS front-end, so the Tor exit resolves the name and no DNS query leaks. `/etc/resolv.conf` is not modified; queries sent to any DNS server on port 53 are simply routed into the TUN. `dns = "over-tcp"` or `"direct"` are available as alternatives.
+- **Kill switch.** An nftables table (`inet torbor`) marks DNS/DHCP and, with `kill_switch = true`, drops every outgoing packet that is not loopback, is not the TUN device, does not carry the engine's or DHCP mark, or is not in a bypass range. Blocked connections fail with `EPERM`; routing changes made by other software cannot leak traffic.
+- **Bypass.** With `bypass_lan = true` (default) private ranges (`10/8`, `172.16/12`, `192.168/16`, link-local, multicast) go directly through the normal table so routers, printers and NAS stay reachable. Add more with `bypass = ["203.0.113.0/24", ...]`. The fake-IP pool must not overlap a bypass range.
+- **IPv6 fails fast.** Table 202 has an `unreachable` IPv6 default route and the catch-all v6 rule points at it, so IPv6 sockets fail immediately instead of leaking or hanging.
+- **Privileges.** The engine needs `CAP_NET_ADMIN` (TUN, routes, rules, nftables) plus the `nftables` and `iproute2` tools. The Arch package sets the capability on `/usr/bin/torbor` in its post-install script, so the app can turn TUN mode on as your user. Without the package: `sudo setcap cap_net_admin=ep $(command -v torbor)` or run `sudo torbor core ...`. `sudo setcap -r /usr/bin/torbor` removes it again. The engine raises the capability into the ambient set for its `ip`/`nft` helpers, since file capabilities alone do not survive `execve` into those tools.
+- **Crash recovery.** The engine removes its routes, rules and nftables table on normal exit. If it is killed hard (or the kill switch is left behind), the next start clears stale state automatically; to clear it by hand run `sudo torbor recover` (or `torbor recover` when the capability is set).
+
+Reserved names: routing table `202`, ip rule priorities `20000–20099`, nft table `inet torbor`, packet marks `0x7a01–0x7a03`, TUN address `10.0.0.33/24`. `torbor status` and the desktop dashboard show the TUN device and kill-switch state when it is active.
+
+## Aether engine (WARP, MASQUE, WireGuard)
+
+Torbor can run the [Aether](https://github.com/QW-AI-Code/Aether) engine instead of, or around, Arti. Aether connects to Cloudflare WARP with MASQUE (HTTP/3 or HTTP/2) or WireGuard, can hide Tor inside that tunnel when Tor itself is blocked, and can carry WARP over Tor. The engine is vendored in `third_party/aether` and built with its `tor` feature.
+
+Choose it in **Settings → Tunnel engine** (or edit `[engine]` in the configuration):
+
+```toml
+[engine]
+backend = "aether"          # "tor" (default) or "aether"
+aether_mode = "aether"      # "aether" | "aether-tor" | "tor-aether"
+aether_protocol = "masque"  # "masque" | "wg" | "gool" | "mim"
+aether_scan = "balanced"    # "turbo" | "balanced" | "thorough" | "verified" | "ironclad"
+aether_ip = "v4"            # "v4" | "v6" | "dual"
+aether_noize = "default"    # "default" | "off" | "light" | "firewall" | "balanced" | "gfw" | "aggressive"
+aether_h2 = false           # MASQUE over HTTP/2 (TCP) instead of QUIC
+aether_fragment = false     # fragment TLS ClientHello
+aether_quick_reconnect = true
+# aether_peer = "162.159.192.1:2408"   # pin one gateway, skip scanning
+# aether_exit_loc = "!IR,RU"           # optional exit-country policy
+# aether_binary = "/opt/aether/aether" # override engine path (desktop)
+```
+
+Routes:
+
+| `aether_mode` | Path | Notes |
+| --- | --- | --- |
+| `aether` | device → WARP → internet | Fastest; WARP exit IP |
+| `aether-tor` | device → WARP → Tor → internet | Aether runs Tor inside the WARP tunnel; useful where Tor is blocked; bridges are not needed |
+| `tor-aether` | device → Tor → WARP → internet | Aether's Tor faces the network directly; Torbor's bridge settings (built-in/custom lines, probe ranking, `auto`/`manual`) are passed to Aether and their endpoints bypass the Linux TUN kill switch |
+
+How it fits Torbor:
+
+- **SOCKS proxy.** Aether serves its own local SOCKS5 proxy on `socks.listen` (no authentication, so it must stay on loopback; Torbor rejects non-loopback listeners in Aether mode). The SOCKS username/password settings are ignored in this mode.
+- **TUN mode (Linux).** Aether is spawned with `--mark 0x7a01` so its sockets bypass the nftables kill switch; Torbor's tun2proxy and routing are otherwise unchanged. Aether's `--tor-pt` helpers (lyrebird) connect outside the mark, so selected bridge endpoints are added to the bypass list.
+- **Android.** The engine ships in the APK as `libaether.so` (plus `libc++_shared.so`) next to `libLyrebird.so`. The Android app's `VpnService` excludes the Torbor app from the tunnel, so Aether's sockets go straight out while all other apps are captured by tun2proxy. No second VPN app is needed.
+- **Status and logs.** Torbor mirrors Aether's stdout/stderr into the live log and writes the same status file (`state = ready` once Aether announces its SOCKS5 listener), so the desktop dashboard, `torbor status` and the Android VPN orchestration work unchanged.
+- **Psiphon / Xray / Lantern / custom V2Ray configs from Aether are not included yet** — this integration covers the Aether WARP engine with its built-in Tor chaining.
+
+Build the engine sidecar/toolchain binaries:
+
+```sh
+packaging/aether/build-engine.sh host     # Linux: target/aether/release/aether (arch package installs it to /usr/lib/torbor/aether)
+packaging/aether/build-engine.sh android  # cross-compile arm64-v8a: packaging/android/jniLibs/arm64-v8a/libaether.so (+ libc++_shared.so)
+```
+
+The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/aether` and its licence texts. Torbor looks for the desktop engine at `engine.aether_binary`, `$TORBOR_AETHER_BIN`, next to itself, `/usr/lib/torbor/aether`, `/usr/libexec/torbor/aether`, the Cargo target directory, or `PATH`.
+
+**License.** Aether is licensed under AGPL-3.0-only. Because Torbor links and distributes it, the combined work is distributed under AGPL-3.0-only; see `LICENSE`, `third_party/aether/LICENSE` and `third_party/aether/THIRD_PARTY_NOTICES.md`.
+
+## Android
+
+The Android release is `release/torbor-0.1.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices):
+
+- SHA-256: `2a615d5548ca77aef103938f874cc8d156c66372f0217c494d2b2534223d2b4e`
+- Signing certificate SHA-256: `ea950e5d09e3ff18648bae1669703b79e693af697e8fddb4b4aa600988132c7b`
+
+Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
+
+```sh
+adb install -r release/torbor-0.1.0-arm64-v8a.apk
+```
+
+Open Torbor and press **Start**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Stop** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
+
+How it works on Android:
+
+- **In-process engine.** The app can't execute a separate `torbor` binary from its data directory, so the same Rust engine is linked into the app as a library (`torbor` + `torbor_ui_lib`) and started on Tauri's Tokio runtime. Configuration, status and Tor state live under the app's config/data directories; the engine runs with `[tun] enabled = false` because system routing is the `VpnService`'s job.
+- **VPN tunnel.** A Kotlin `VpnService` (`TorborVpnService`) builds a TUN interface with IPv4 and IPv6 default routes, fake-IP DNS (`10.111.222.2`), MTU 1500, and passes its file descriptor to the embedded `tun2proxy` through a small JNI wrapper (`dev.torbor.app.Tun2proxy`). tun2proxy forwards TCP streams to the app's loopback SOCKS5 listener (port from `socks.listen`) where Arti sends them through Tor. Its virtual DNS resolver answers DNS from the `198.18.0.0/15` fake-IP pool and hands hostnames to the SOCKS front-end, so the exit resolves names and no DNS query leaks.
+- **Bypass for Tor itself.** The app calls `addDisallowedApplication(packageName)` on the VPN builder, so Torbor's own sockets, including Arti's relay/bridge connections and the tun2proxy-to-SOCKS loopback, are outside the tunnel. All other apps are captured.
+- **Kill-switch behaviour.** The VPN is only started after Tor reports `ready`, and there is no fallback route. If Tor stops, `tun2proxy` can no longer reach SOCKS and packets are dropped; the UI's status polling also stops the VPN if the engine disappears.
+- **Bridges.** The built-in obfs4/Snowflake lines, custom bridge lines, probing/ranking and auto/manual modes work the same as on desktop. `lyrebird` (obfs4, WebTunnel, Snowflake, meek_lite) and `conjure` ship inside the APK as `libLyrebird.so` / `libConjure.so`, extracted from the official Tor Browser for Android 16.0.4 APK (`packaging/android/pt-provenance.md` has URLs and SHA-256 hashes). They are stored as native libraries so Android extracts them to `nativeLibraryDir`, the only app-owned location where executables may run.
+- **Aether engine.** Selecting `Aether` in Settings ships the Aether engine inside the APK as `libaether.so` alongside `libc++_shared.so`. It is spawned from `nativeLibraryDir` with its state under the app's data directory, exactly like the desktop sidecar, so `Aether`, `Aether → Tor` and `Tor → Aether` work on Android with the same `VpnService` + tun2proxy tunnel. The app is excluded from the VPN, so the engine's own sockets go straight out; every other app is captured. Build it with `packaging/aether/build-engine.sh android` before packaging.
+
+Building the Android release requires JDK 17, Android SDK platform 36 with build-tools, NDK r27c (`27.2.12479018`), the Rust target `aarch64-linux-android`, and the Tauri CLI from `ui/node_modules`:
+
+```sh
+export JAVA_HOME=/path/to/jdk-17
+export ANDROID_HOME=/path/to/android-sdk
+export NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
+export TORBOR_KEYSTORE=/path/to/torbor-release.keystore
+export TORBOR_KEYSTORE_PASSWORD=...   # default: torbor-release
+export TORBOR_KEY_ALIAS=torbor
+export TORBOR_KEY_PASSWORD=...
+packaging/aether/build-engine.sh android   # once; needs cargo-ndk
+packaging/android/build-release.sh
+```
+
+The Tauri Android project lives in `ui/src-tauri/gen/android` (generated by `tauri android init` and checked in with the VPN service, permissions and packaging settings). The script rebuilds the arm64-v8a APK, aligns it for 16 KiB pages with `zipalign -P 16`, signs it with APK Signature Scheme v2/v3 via `apksigner`, writes it to `release/` and updates `release/SHA256SUMS`. Both the Rust library, the bundled PT executables and `libaether.so` are linked for 16 KiB page devices, and `android.packagingOptions.jniLibs.useLegacyPackaging = true` keeps them in `nativeLibraryDir`. `gen/android/app/src/main/AndroidManifest.xml` declares the `VpnService` with `BIND_VPN_SERVICE`, `foregroundServiceType="specialUse"` and `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`.
+
+Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS and ICMP are dropped, like desktop TUN mode); split tunneling / per-app routing is not implemented yet; the app does not survive Android's "force stop" or battery-optimisation kills of the engine (the VPN is then torn down).
+
+## Arch Linux package
+
+`packaging/arch/build-release.sh` assembles an installable pacman package from the release binaries into `release/`:
+
+```sh
+packaging/arch/build-release.sh
+sudo pacman -U release/torbor-0.1.0-9-x86_64.pkg.tar.zst
+```
+
+The current `0.1.0-9` package includes the Aether engine at `/usr/lib/torbor/aether` and its licence texts. Pass a new revision when rebuilding, e.g. `PKGREL=10 packaging/arch/build-release.sh`.
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether engine, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds `libaether.so`, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.1.0-10`).
+
+It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
+
+The package's install script grants `/usr/bin/torbor` the `cap_net_admin` file capability (via `setcap`) so TUN mode works from the desktop app without a root password; it is re-applied on every upgrade. The engine clears stale TUN state at startup, and `torbor recover` removes leftovers manually. `nftables` and `iproute2` are declared as dependencies.
+
+| Package | Contents |
+| --- | --- |
+| `release/torbor-<version>-<rel>-x86_64.pkg.tar.zst` | the pacman package |
+| `release/SHA256SUMS` | checksums |
+
+The binaries are built for the current Arch `x86_64` package set and link against `gtk3`, `webkit2gtk-4.1`, `libsoup3`, `glib2`, `cairo`, `gdk-pixbuf2`, `dbus`, `openssl`, `sqlite`, `xz`, `glibc` and `libgcc`.
+
+## How it works
+
+```
+apps -> SOCKS5 (torbor) -> Arti -> Tor network -> exit -> target
+apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (torbor) -> ...
+```
+
+- The SOCKS5 front-end receives hostnames, not just IPs, so the exit performs DNS resolution. No DNS leak.
+- With `connect_mode = "optimistic"`, the app's local TCP handshake completes immediately; the Tor stream is established while the app's first bytes wait in the kernel buffer. With `"strict"`, the SOCKS reply waits for the exit's confirmation.
+- `lanes` controls how many isolated circuit pools are used (default 4). One lane shares circuits and benefits from Arti's preemptive circuits; two or more lanes spread destinations across exits for throughput and failure isolation. Prewarming builds one circuit per lane in parallel, and `connect_attempts` starts staggered parallel attempts across lanes so a single slow circuit does not delay every connection.
+
+## Configuration
+
+See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
+
+| Option | Meaning |
+| --- | --- |
+| `tor.lanes` | Isolated circuit pools (1–16) |
+| `tor.connect_mode` | `optimistic` or `strict` |
+| `tor.connect_timeout_s` | Per-attempt stream timeout |
+| `tor.connect_attempts` | Failover attempts across lanes |
+| `tor.prewarm` | Build one circuit per lane at startup |
+| `socks.password_file` | Require SOCKS username/password auth |
+| `log.log_targets` | Log destination hostnames (off by default) |
+| `tun.enabled` | Route the system's TCP traffic through a TUN device |
+| `tun.kill_switch` | Fail-closed nftables kill switch (default on) |
+| `tun.name` / `tun.mtu` | TUN interface name (`torbor0`) and MTU |
+| `tun.dns` | `virtual` (fake-IP, default), `over-tcp` or `direct` |
+| `tun.virtual_dns_pool` | Fake-IP pool for `dns = "virtual"` (`198.18.0.0/15`) |
+| `tun.bypass_lan` | Route private/LAN ranges directly and allow DHCP |
+| `tun.bypass` | Extra IPs/CIDRs that bypass the tunnel |
+| `bridges.enabled` | Connect to Tor through bridges |
+| `bridges.mode` | `auto` (probe + rank) or `manual` (use `bridges.selected`) |
+| `bridges.selected` | Exact bridge line used in manual mode |
+| `bridges.include_builtin` | Include Tor Browser's built-in obfs4/Snowflake lines |
+| `bridges.auto_update` | Fetch fresh Moat/BridgeDB + Onionoo bridges in the background (default on) |
+| `bridges.monitor` | Background health checks and automatic re-ranking (default on) |
+| `bridges.fetch_relays` | Add fresh Onionoo relays as fallback vanilla bridges |
+| `bridges.update_interval_s` | Fresh feed refresh interval (default 21600 s) |
+| `bridges.monitor_interval_s` | Background re-check interval (default 1200 s) |
+| `bridges.max_fresh` | Maximum fresh lines kept in the list (default 24) |
+| `bridges.top_n` | Best bridges used by `auto` mode (default 3) |
+| `bridges.startup_probe_limit` | Bounded startup probes (default 0 = background only) |
+| `bridges.fetch_country` | Moat country override, e.g. `IR` (empty = auto-detected, then IR fallback) |
+| `bridges.pt_paths` | Per-transport PT binary overrides (`obfs4 = "/usr/bin/lyrebird"`) |
+| `bridges.probe_timeout_s` | Bootstrap budget per probe (default 90) |
+| `tor.bridges` | Custom bridge lines (list of strings) |
+
+## Roadmap
+
+1. **System integration:** `torbor-net` (narrow helper) and `torbor-core` (unprivileged) systemd units with a control socket; per-app split tunneling.
+2. **Performance:** health-aware lanes, dynamic prewarming, tuning against a benchmark harness.
+3. **Censorship:** outbound SOCKS chaining to another circumvention tool, background bridge rotation with automatic re-ranking, dnstt and additional fetched distributions.
+4. **Benchmarks:** Arti vs C Tor (Conflux) across bootstrap, connect latency, TTFB, throughput, and failure rate.
+
+## Limitations (by design, for now)
+
+- TCP only. In TUN mode, UDP other than DNS is dropped, and ICMP/ping is not forwarded.
+- In TUN mode, IPv6 is blocked (fail fast); use the SOCKS front-end for IPv6-capable applications.
+- Tor latency and throughput are what they are; this is not a WireGuard replacement.
+- Many sites block Tor exits.
+- An open TCP stream cannot migrate to a new circuit if its circuit dies.
+- Bridges are chosen by probing through the current network, with a fresh Moat/BridgeDB feed and a background monitor keeping scores up to date. A bridge that worked may stop working later; it is re-checked by the monitor or on demand (`--probe`, or **Probe bridges** in the UI). WebTunnel lines fetched from Moat are used automatically; Snowflake bridges depend on available volunteer proxies and may take longer than obfs4 to bootstrap.

@@ -1,0 +1,1094 @@
+import { useCallback, useEffect, useState } from "react";
+import type { CSSProperties } from "react";
+import { backend } from "../bridge";
+import { engineInfo, parseListen } from "../format";
+import { Icon } from "../icons";
+import type { Translate } from "../i18n";
+import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
+import {
+  Badge,
+  CopyButton,
+  Notice,
+  Segmented,
+  Spinner,
+  Stepper,
+  Switch,
+} from "../components/ui";
+
+export function SettingsPage({
+  t,
+  data,
+  draft,
+  dirty,
+  busy,
+  onPatch,
+  onSave,
+  onReset,
+  onOpenConfig,
+  onCopied,
+}: {
+  t: Translate;
+  data: UiState;
+  draft: Settings;
+  dirty: boolean;
+  busy: Busy;
+  onPatch: (patch: Partial<Settings>) => void;
+  onSave: () => void;
+  onReset: () => void;
+  onOpenConfig: () => void;
+  onCopied: (ok: boolean) => void;
+}) {
+  const active = engineInfo(data).active;
+  const listen = parseListen(draft.socks_listen);
+  const timeoutFill = Math.min(
+    100,
+    Math.max(0, ((draft.connect_timeout_s - 5) / 55) * 100),
+  );
+  const canSave =
+    listen.ok &&
+    (draft.backend !== "aether" || listen.loopback) &&
+    dirty &&
+    busy === null;
+  const tunCapError = Boolean(
+    data.error?.includes("CAP_NET_ADMIN") ||
+      data.logs.some((line) => line.includes("CAP_NET_ADMIN")),
+  );
+
+  const [bridgeReport, setBridgeReport] = useState<BridgeReport | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeDone, setProbeDone] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [feedNotice, setFeedNotice] = useState<string | null>(null);
+  const nowSec = Date.now() / 1000;
+  const ageMinutes = (at?: number | null): string | number =>
+    at && at > 0 ? Math.max(0, Math.round((nowSec - at) / 60)) : "—";
+
+  const refreshBridges = useCallback(async () => {
+    try {
+      setBridgeReport(await backend.bridgesReport());
+      setProbeError(null);
+    } catch (err) {
+      setProbeError(String(err instanceof Error ? err.message : err));
+    }
+  }, []);
+
+  const savedBridgeSignature = `${data.settings.bridges_enabled}:${data.settings.bridges_include_builtin}:${data.settings.bridges_mode}:${data.settings.bridges_auto_update}:${data.settings.bridges_monitor}:${data.settings.bridges_fetch_country}:${data.settings.bridge_lines.join("\n")}`;
+  useEffect(() => {
+    if (draft.bridges_enabled) void refreshBridges();
+  }, [draft.bridges_enabled, savedBridgeSignature, refreshBridges]);
+
+  const runProbe = async () => {
+    setProbing(true);
+    setProbeError(null);
+    setProbeDone(false);
+    setFeedNotice(null);
+    try {
+      const report = await backend.bridgesProbe();
+      setBridgeReport(report);
+      setProbeDone(true);
+    } catch (err) {
+      setProbeError(String(err instanceof Error ? err.message : err));
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const updateList = async () => {
+    setUpdating(true);
+    setFeedNotice(null);
+    try {
+      setBridgeReport(await backend.bridgesUpdate());
+      setFeedNotice(t("bridges.updateDone"));
+    } catch (err) {
+      setProbeError(String(err instanceof Error ? err.message : err));
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const bridgeStatus = (entry: BridgeEntry): string => {
+    if (!entry.available) return t("bridges.noPt");
+    if (entry.last_ok === true) {
+      const parts = [`${t("bridges.score")} ${entry.score ?? "—"}`];
+      if (entry.bootstrap_ms != null) {
+        parts.push(`${t("bridges.bootstrap")} ${(entry.bootstrap_ms / 1000).toFixed(1)}s`);
+      }
+      if (entry.latency_ms != null) {
+        parts.push(`${t("bridges.latency")} ${entry.latency_ms}ms`);
+      }
+      return parts.join(" · ");
+    }
+    if (entry.last_ok === false) return t("bridges.failed");
+    return t("bridges.notProbed");
+  };
+
+  return (
+    <div className="settings">
+      {data.error && (
+        <Notice title={t("notice.attention")}>{data.error}</Notice>
+      )}
+
+      <div className="settings-grid">
+        <section className="card form-card engine-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("engine.title")}</h2>
+              <p>{t("engine.subtitle")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="shield" size={17} />
+            </span>
+          </div>
+
+          <div className="form-field">
+            <span className="field-label">{t("engine.backend")}</span>
+            <Segmented
+              value={draft.backend}
+              onChange={(backend) => onPatch({ backend })}
+              options={[
+                { value: "tor", label: t("engine.backend.tor") },
+                { value: "aether", label: t("engine.backend.aether") },
+              ]}
+            />
+            <p className="hint">
+              {t(
+                draft.backend === "aether"
+                  ? "engine.backend.aetherDesc"
+                  : "engine.backend.torDesc",
+              )}
+            </p>
+          </div>
+
+          {draft.backend === "aether" && (
+            <>
+              <div className="form-field">
+                <span className="field-label">{t("engine.mode")}</span>
+                <Segmented
+                  value={draft.aether_mode}
+                  onChange={(aether_mode) => onPatch({ aether_mode })}
+                  options={[
+                    { value: "aether", label: t("engine.mode.aether") },
+                    { value: "aether-tor", label: t("engine.mode.aether-tor") },
+                    { value: "tor-aether", label: t("engine.mode.tor-aether") },
+                  ]}
+                />
+                <p className="hint">
+                  {t(`engine.mode.${draft.aether_mode}.desc`)}
+                </p>
+              </div>
+
+              <div className="form-field">
+                <span className="field-label">{t("engine.protocol")}</span>
+                <Segmented
+                  value={draft.aether_protocol}
+                  onChange={(aether_protocol) =>
+                    onPatch({ aether_protocol })
+                  }
+                  options={[
+                    { value: "masque", label: t("engine.protocol.masque") },
+                    { value: "wg", label: t("engine.protocol.wg") },
+                    { value: "gool", label: t("engine.protocol.gool") },
+                    { value: "mim", label: t("engine.protocol.mim") },
+                  ]}
+                />
+                <p className="hint">{t("engine.protocol.desc")}</p>
+              </div>
+
+              <div className="tun-grid">
+                <div className="form-field">
+                  <span className="field-label">{t("engine.scan")}</span>
+                  <select
+                    className="input"
+                    value={draft.aether_scan}
+                    aria-label={t("engine.scan")}
+                    onChange={(event) =>
+                      onPatch({
+                        aether_scan: event.target
+                          .value as Settings["aether_scan"],
+                      })
+                    }
+                  >
+                    {(
+                      [
+                        "turbo",
+                        "balanced",
+                        "thorough",
+                        "verified",
+                        "ironclad",
+                      ] as const
+                    ).map((scan) => (
+                      <option key={scan} value={scan}>
+                        {t(`engine.scan.${scan}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <span className="field-label">{t("engine.ip")}</span>
+                  <select
+                    className="input"
+                    value={draft.aether_ip}
+                    aria-label={t("engine.ip")}
+                    onChange={(event) =>
+                      onPatch({
+                        aether_ip: event.target.value as Settings["aether_ip"],
+                      })
+                    }
+                  >
+                    {(["v4", "v6", "dual"] as const).map((ip) => (
+                      <option key={ip} value={ip}>
+                        {t(`engine.ip.${ip}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <span className="field-label">{t("engine.noize")}</span>
+                  <select
+                    className="input"
+                    value={draft.aether_noize}
+                    aria-label={t("engine.noize")}
+                    onChange={(event) =>
+                      onPatch({
+                        aether_noize: event.target
+                          .value as Settings["aether_noize"],
+                      })
+                    }
+                  >
+                    {(
+                      [
+                        "default",
+                        "off",
+                        "light",
+                        "firewall",
+                        "balanced",
+                        "gfw",
+                        "aggressive",
+                      ] as const
+                    ).map((noize) => (
+                      <option key={noize} value={noize}>
+                        {t(`engine.noize.${noize}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <span className="field-label">{t("engine.peer")}</span>
+                  <input
+                    type="text"
+                    className="input mono"
+                    dir="ltr"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder="162.159.192.1:2408"
+                    value={draft.aether_peer ?? ""}
+                    aria-label={t("engine.peer")}
+                    onChange={(event) =>
+                      onPatch({ aether_peer: event.target.value || null })
+                    }
+                  />
+                  <p className="hint">{t("engine.peer.desc")}</p>
+                </div>
+              </div>
+
+              <div className="form-field">
+                <span className="field-label">{t("engine.exitLoc")}</span>
+                <input
+                  type="text"
+                  className="input mono"
+                  dir="ltr"
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="!IR,RU"
+                  value={draft.aether_exit_loc ?? ""}
+                  aria-label={t("engine.exitLoc")}
+                  onChange={(event) =>
+                    onPatch({ aether_exit_loc: event.target.value || null })
+                  }
+                />
+                <p className="hint">{t("engine.exitLoc.desc")}</p>
+              </div>
+
+              <div className="form-row">
+                <div className="form-label">
+                  <span>{t("engine.h2")}</span>
+                  <p>{t("engine.h2.desc")}</p>
+                </div>
+                <Switch
+                  checked={draft.aether_h2}
+                  label={t("engine.h2")}
+                  onChange={(aether_h2) => onPatch({ aether_h2 })}
+                />
+              </div>
+
+              <div className="form-row">
+                <div className="form-label">
+                  <span>{t("engine.fragment")}</span>
+                  <p>{t("engine.fragment.desc")}</p>
+                </div>
+                <Switch
+                  checked={draft.aether_fragment}
+                  label={t("engine.fragment")}
+                  onChange={(aether_fragment) => onPatch({ aether_fragment })}
+                />
+              </div>
+
+              <div className="form-row">
+                <div className="form-label">
+                  <span>{t("engine.quickReconnect")}</span>
+                  <p>{t("engine.quickReconnect.desc")}</p>
+                </div>
+                <Switch
+                  checked={draft.aether_quick_reconnect}
+                  label={t("engine.quickReconnect")}
+                  onChange={(aether_quick_reconnect) =>
+                    onPatch({ aether_quick_reconnect })
+                  }
+                />
+              </div>
+
+              <p className="note">
+                <Icon name="info" size={13} />
+                {t("engine.bridgesNote")}
+              </p>
+              <p className="note">
+                <Icon name="info" size={13} />
+                {t("engine.note.tor")}
+              </p>
+            </>
+          )}
+        </section>
+
+        {draft.backend === "tor" && (
+          <>
+        <section className="card form-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("settings.title")}</h2>
+              <p>{t("settings.subtitle")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="gauge" size={17} />
+            </span>
+          </div>
+
+          <div className="form-row">
+            <div className="form-label">
+              <span>{t("settings.lanes")}</span>
+              <p>{t("settings.lanes.desc")}</p>
+            </div>
+            <Stepper
+              value={draft.lanes}
+              min={1}
+              max={16}
+              onChange={(lanes) => onPatch({ lanes })}
+            />
+          </div>
+
+          <div className="form-field">
+            <span className="field-label">{t("settings.mode")}</span>
+            <Segmented
+              value={draft.connect_mode}
+              onChange={(connect_mode) => onPatch({ connect_mode })}
+              options={[
+                { value: "optimistic", label: t("mode.optimistic") },
+                { value: "strict", label: t("mode.strict") },
+              ]}
+            />
+            <p className="hint">
+              {t(
+                draft.connect_mode === "optimistic"
+                  ? "mode.optimistic.desc"
+                  : "mode.strict.desc",
+              )}
+            </p>
+          </div>
+        </section>
+
+        <section className="card form-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("settings.connection")}</h2>
+              <p>{t("settings.connectionDesc")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="activity" size={17} />
+            </span>
+          </div>
+
+          <div className="form-field">
+            <div className="field-row">
+              <span className="field-label">{t("settings.timeout")}</span>
+              <span className="field-value mono">
+                {draft.connect_timeout_s} {t("settings.unitSec")}
+              </span>
+            </div>
+            <input
+              type="range"
+              className="range"
+              dir="ltr"
+              min={5}
+              max={60}
+              step={1}
+              value={draft.connect_timeout_s}
+              aria-label={t("settings.timeout")}
+              style={{ "--fill": `${timeoutFill}%` } as CSSProperties}
+              onChange={(event) =>
+                onPatch({ connect_timeout_s: Number(event.target.value) })
+              }
+            />
+            <p className="hint">{t("settings.timeout.desc")}</p>
+          </div>
+
+          <div className="form-row">
+            <div className="form-label">
+              <span>{t("settings.attempts")}</span>
+              <p>{t("settings.attempts.desc")}</p>
+            </div>
+            <Stepper
+              value={draft.connect_attempts}
+              min={1}
+              max={8}
+              onChange={(connect_attempts) => onPatch({ connect_attempts })}
+            />
+          </div>
+
+          <div className="form-row">
+            <div className="form-label">
+              <span>{t("settings.prewarm")}</span>
+              <p>{t("settings.prewarm.desc")}</p>
+            </div>
+            <Switch
+              checked={draft.prewarm}
+              label={t("settings.prewarm")}
+              onChange={(prewarm) => onPatch({ prewarm })}
+            />
+          </div>
+        </section>
+          </>
+        )}
+
+        <section className="card form-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("settings.frontend")}</h2>
+              <p>{t("settings.listen.desc")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="globe" size={17} />
+            </span>
+          </div>
+
+          <div className="form-field">
+            <span className="field-label">{t("settings.listen")}</span>
+            <input
+              type="text"
+              className="input mono"
+              dir="ltr"
+              spellCheck={false}
+              autoComplete="off"
+              value={draft.socks_listen}
+              aria-label={t("settings.listen")}
+              onChange={(event) =>
+                onPatch({ socks_listen: event.target.value })
+              }
+            />
+            {!listen.ok && (
+              <p className="field-error">
+                <Icon name="alert" size={13} />
+                {t("settings.invalidListen")}
+              </p>
+            )}
+            {listen.ok && !listen.loopback && (
+              <p className={draft.backend === "aether" ? "field-error" : "field-warn"}>
+                <Icon name="alert" size={13} />
+                {t(
+                  draft.backend === "aether"
+                    ? "engine.loopbackRequired"
+                    : "settings.nonLoopback",
+                )}
+              </p>
+            )}
+          </div>
+
+          <div className="form-row">
+            <div className="form-label">
+              <span>{t("settings.logTargets")}</span>
+              <p>{t("settings.logTargets.desc")}</p>
+            </div>
+            <Switch
+              checked={draft.log_targets}
+              label={t("settings.logTargets")}
+              onChange={(log_targets) => onPatch({ log_targets })}
+            />
+          </div>
+
+          <p className="note">
+            <Icon name="lock" size={13} />
+            {t("settings.passwordNote")}
+          </p>
+        </section>
+
+        <section className="card form-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("settings.system")}</h2>
+              <p>{t("settings.configPathDesc")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="terminal" size={17} />
+            </span>
+          </div>
+
+          <div className="path-row">
+            <div>
+              <span className="field-label">{t("settings.configPath")}</span>
+              <code className="path-value">{data.config_path}</code>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={onOpenConfig}
+              hidden={data.mobile}
+            >
+              <Icon name="external" size={14} />
+              {t("action.openConfig")}
+            </button>
+          </div>
+
+          {!data.mobile && (
+            <div className="path-row">
+              <div>
+                <span className="field-label">{t("settings.binary")}</span>
+                <code className="path-value">
+                  {data.binary_path ?? "—"}
+                </code>
+                <p className="hint">{t("settings.binaryDesc")}</p>
+              </div>
+              {data.binary_path ? (
+                <CopyButton
+                  value={data.binary_path}
+                  label={t("action.copy")}
+                  onResult={onCopied}
+                />
+              ) : (
+                <Badge tone="bad">{t("settings.binaryMissing")}</Badge>
+              )}
+            </div>
+          )}
+        </section>
+
+        {!data.mobile && (
+        <section className="card form-card tun-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("tun.title")}</h2>
+              <p>{t("tun.subtitle")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="route" size={17} />
+            </span>
+          </div>
+
+          <div className="tun-grid">
+            <div className="form-row">
+              <div className="form-label">
+                <span>{t("tun.enable")}</span>
+                <p>{t("tun.enable.desc")}</p>
+              </div>
+              <Switch
+                checked={draft.tun_enabled}
+                label={t("tun.enable")}
+                onChange={(tun_enabled) => onPatch({ tun_enabled })}
+              />
+            </div>
+
+            <div className="form-row">
+              <div className="form-label">
+                <span>{t("tun.killSwitch")}</span>
+                <p>{t("tun.killSwitch.desc")}</p>
+              </div>
+              <Switch
+                checked={draft.tun_kill_switch}
+                label={t("tun.killSwitch")}
+                disabled={!draft.tun_enabled}
+                onChange={(tun_kill_switch) => onPatch({ tun_kill_switch })}
+              />
+            </div>
+          </div>
+
+          {draft.tun_enabled && tunCapError && (
+            <p className="field-error">
+              <Icon name="alert" size={13} />
+              {t("tun.failed")}
+            </p>
+          )}
+        </section>
+        )}
+
+        {(draft.backend === "tor" || draft.aether_mode === "tor-aether") && (
+        <section className="card form-card bridges-card">
+          <div className="card-head">
+            <div>
+              <h2>{t("bridges.title")}</h2>
+              <p>{t("bridges.subtitle")}</p>
+            </div>
+            <span className="card-icon">
+              <Icon name="globe" size={17} />
+            </span>
+          </div>
+
+          <div className="tun-grid">
+            <div className="form-row">
+              <div className="form-label">
+                <span>{t("bridges.enable")}</span>
+                <p>{t("bridges.enable.desc")}</p>
+              </div>
+              <Switch
+                checked={draft.bridges_enabled}
+                label={t("bridges.enable")}
+                onChange={(bridges_enabled) => onPatch({ bridges_enabled })}
+              />
+            </div>
+
+            <div className="form-row">
+              <div className="form-label">
+                <span>{t("bridges.includeBuiltin")}</span>
+                <p>{t("bridges.includeBuiltin.desc")}</p>
+              </div>
+              <Switch
+                checked={draft.bridges_include_builtin}
+                label={t("bridges.includeBuiltin")}
+                disabled={!draft.bridges_enabled}
+                onChange={(bridges_include_builtin) =>
+                  onPatch({ bridges_include_builtin })
+                }
+              />
+            </div>
+          </div>
+
+          {draft.bridges_enabled && (
+            <>
+              <div className="form-field">
+                <span className="field-label">{t("bridges.mode")}</span>
+                <Segmented
+                  value={draft.bridges_mode}
+                  onChange={(bridges_mode) => onPatch({ bridges_mode })}
+                  options={[
+                    { value: "auto", label: t("bridges.mode.auto") },
+                    { value: "manual", label: t("bridges.mode.manual") },
+                  ]}
+                />
+                <p className="hint">
+                  {t(
+                    draft.bridges_mode === "auto"
+                      ? "bridges.mode.auto.desc"
+                      : "bridges.mode.manual.desc",
+                  )}
+                </p>
+                {draft.bridges_mode === "manual" &&
+                  !draft.bridges_selected && (
+                    <p className="field-warn">
+                      <Icon name="alert" size={13} />
+                      {t("bridges.needSelect")}
+                    </p>
+                  )}
+              </div>
+
+              <div className="feed-settings">
+                <span className="field-label">{t("bridges.fresh")}</span>
+                <p className="hint">{t("bridges.fresh.desc")}</p>
+                <div className="tun-grid">
+                  <div className="form-row">
+                    <div className="form-label">
+                      <span>{t("bridges.autoUpdate")}</span>
+                      <p>{t("bridges.autoUpdate.desc")}</p>
+                    </div>
+                    <Switch
+                      checked={draft.bridges_auto_update}
+                      label={t("bridges.autoUpdate")}
+                      onChange={(bridges_auto_update) =>
+                        onPatch({ bridges_auto_update })
+                      }
+                    />
+                  </div>
+                  <div className="form-row">
+                    <div className="form-label">
+                      <span>{t("bridges.monitor")}</span>
+                      <p>{t("bridges.monitor.desc")}</p>
+                    </div>
+                    <Switch
+                      checked={draft.bridges_monitor}
+                      label={t("bridges.monitor")}
+                      onChange={(bridges_monitor) => onPatch({ bridges_monitor })}
+                    />
+                  </div>
+                  <div className="form-row">
+                    <div className="form-label">
+                      <span>{t("bridges.fetchRelays")}</span>
+                      <p>{t("bridges.fetchRelays.desc")}</p>
+                    </div>
+                    <Switch
+                      checked={draft.bridges_fetch_relays}
+                      label={t("bridges.fetchRelays")}
+                      onChange={(bridges_fetch_relays) =>
+                        onPatch({ bridges_fetch_relays })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <div className="field-row">
+                      <span className="field-label">
+                        {t("bridges.updateInterval")}
+                      </span>
+                      <span className="field-value mono">
+                        {Math.round(draft.bridges_update_interval_s / 3600)} h
+                      </span>
+                    </div>
+                    <Stepper
+                      value={Math.round(draft.bridges_update_interval_s / 3600)}
+                      min={1}
+                      max={168}
+                      onChange={(hours) =>
+                        onPatch({ bridges_update_interval_s: hours * 3600 })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <div className="field-row">
+                      <span className="field-label">
+                        {t("bridges.monitorInterval")}
+                      </span>
+                      <span className="field-value mono">
+                        {Math.round(draft.bridges_monitor_interval_s / 60)} m
+                      </span>
+                    </div>
+                    <Stepper
+                      value={Math.round(draft.bridges_monitor_interval_s / 60)}
+                      min={1}
+                      max={240}
+                      onChange={(minutes) =>
+                        onPatch({ bridges_monitor_interval_s: minutes * 60 })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <div className="field-row">
+                      <span className="field-label">{t("bridges.maxFresh")}</span>
+                      <span className="field-value mono">
+                        {draft.bridges_max_fresh}
+                      </span>
+                    </div>
+                    <Stepper
+                      value={draft.bridges_max_fresh}
+                      min={4}
+                      max={64}
+                      step={4}
+                      onChange={(bridges_max_fresh) =>
+                        onPatch({ bridges_max_fresh })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <div className="field-row">
+                      <span className="field-label">{t("bridges.topN")}</span>
+                      <span className="field-value mono">{draft.bridges_top_n}</span>
+                    </div>
+                    <Stepper
+                      value={draft.bridges_top_n}
+                      min={1}
+                      max={6}
+                      onChange={(bridges_top_n) => onPatch({ bridges_top_n })}
+                    />
+                  </div>
+                  <div className="form-field">
+                    <div className="field-row">
+                      <span className="field-label">
+                        {t("bridges.startupProbeLimit")}
+                      </span>
+                      <span className="field-value mono">
+                        {draft.bridges_startup_probe_limit}
+                      </span>
+                    </div>
+                    <Stepper
+                      value={draft.bridges_startup_probe_limit}
+                      min={0}
+                      max={12}
+                      onChange={(bridges_startup_probe_limit) =>
+                        onPatch({ bridges_startup_probe_limit })
+                      }
+                    />
+                  </div>
+                  <div className="form-field">
+                    <span className="field-label">{t("bridges.fetchCountry")}</span>
+                    <input
+                      type="text"
+                      className="input mono"
+                      dir="ltr"
+                      spellCheck={false}
+                      autoComplete="off"
+                      placeholder="auto"
+                      value={draft.bridges_fetch_country ?? ""}
+                      aria-label={t("bridges.fetchCountry")}
+                      onChange={(event) =>
+                        onPatch({
+                          bridges_fetch_country:
+                            event.target.value.trim() || null,
+                        })
+                      }
+                    />
+                    <p className="hint">{t("bridges.fetchCountry.desc")}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="feed-status" data-error={Boolean(bridgeReport?.feed_error)}>
+                <Icon name="globe" size={14} />
+                <div>
+                  <span>
+                    {bridgeReport?.feed_at
+                      ? t("bridges.feedStatus", {
+                          count: bridgeReport.fresh,
+                          source: bridgeReport.feed_source || "network",
+                          country: bridgeReport.feed_country
+                            ? ` (${bridgeReport.feed_country})`
+                            : "",
+                          age: ageMinutes(bridgeReport.feed_at),
+                        })
+                      : t("bridges.feedNever")}
+                  </span>
+                  {bridgeReport?.monitor && (
+                    <small>
+                      {t("bridges.monitorStatus", {
+                        minutes: Math.round(
+                          bridgeReport.monitor_interval_s / 60,
+                        ),
+                        age: ageMinutes(
+                          bridgeReport.monitor_at || bridgeReport.feed_at,
+                        ),
+                        rounds: bridgeReport.monitor_rounds,
+                      })}
+                    </small>
+                  )}
+                  {bridgeReport?.feed_error && (
+                    <small>
+                      {t("bridges.feedError", {
+                        error: bridgeReport.feed_error,
+                      })}
+                    </small>
+                  )}
+                  {feedNotice && <small>{feedNotice}</small>}
+                </div>
+              </div>
+
+              <div className="bridge-toolbar">
+                <span className="field-label">{t("bridges.title")}</span>
+                <div className="bridge-toolbar-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void updateList()}
+                    disabled={updating || busy === "save"}
+                  >
+                    {updating ? (
+                      <>
+                        <Spinner size={14} />
+                        {t("bridges.updating")}
+                      </>
+                    ) : (
+                      <>
+                        <Icon name="globe" size={14} />
+                        {t("bridges.updateNow")}
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void runProbe()}
+                    disabled={probing || busy === "save"}
+                  >
+                    {probing ? (
+                      <>
+                        <Spinner size={14} />
+                        {t("bridges.probing")}
+                      </>
+                    ) : (
+                      <>
+                        <Icon name="activity" size={14} />
+                        {t("bridges.probe")}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {probeError && (
+                <p className="field-error">
+                  <Icon name="alert" size={13} />
+                  {t("bridges.probeFailed")}: {probeError}
+                </p>
+              )}
+              {probeDone && !probeError && (
+                <p className="hint">{t("bridges.probeDone")}</p>
+              )}
+
+              <div
+                className="bridge-list"
+                role="radiogroup"
+                aria-label={t("bridges.title")}
+              >
+                {bridgeReport?.entries.map((entry) => {
+                  const selected =
+                    draft.bridges_mode === "manual" &&
+                    draft.bridges_selected === entry.line;
+                  const autoChosen =
+                    draft.bridges_mode === "auto" && entry.chosen;
+                  return (
+                    <div
+                      key={entry.line}
+                      className="bridge-row"
+                      data-selected={selected}
+                      data-chosen={autoChosen || undefined}
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={t("bridges.select")}
+                        title={t("bridges.select")}
+                        className="bridge-radio"
+                        onClick={() =>
+                          onPatch({
+                            bridges_selected: entry.line,
+                            bridges_mode: "manual",
+                          })
+                        }
+                      >
+                        <span className="bridge-dot" />
+                      </button>
+                      <div className="bridge-main">
+                        <div className="bridge-top">
+                          <Badge
+                            tone={
+                              entry.transport === "direct"
+                                ? "neutral"
+                                : "accent"
+                            }
+                          >
+                            {entry.transport}
+                          </Badge>
+                          <code className="bridge-address">
+                            {entry.address || "—"}
+                          </code>
+                          <span className="bridge-source">
+                            {t(
+                              entry.source === "builtin"
+                                ? "bridges.builtin"
+                                : entry.source === "fresh"
+                                  ? "bridges.source.fresh"
+                                  : "bridges.custom",
+                            )}
+                          </span>
+                          {(autoChosen || selected) && (
+                            <Badge tone="good">{t("bridges.chosen")}</Badge>
+                          )}
+                        </div>
+                        <div
+                          className="bridge-meta"
+                          data-state={
+                            !entry.available
+                              ? "bad"
+                              : entry.last_ok === true
+                                ? "ok"
+                                : entry.last_ok === false
+                                  ? "bad"
+                                  : "idle"
+                          }
+                        >
+                          {bridgeStatus(entry)}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+                {(!bridgeReport || bridgeReport.entries.length === 0) && (
+                  <p className="hint">{t("bridges.empty")}</p>
+                )}
+              </div>
+
+              <div className="form-field">
+                <span className="field-label">{t("bridges.customLines")}</span>
+                <textarea
+                  className="input mono bridge-lines"
+                  dir="ltr"
+                  rows={3}
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={draft.bridge_lines.join("\n")}
+                  aria-label={t("bridges.customLines")}
+                  placeholder="Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"
+                  onChange={(event) =>
+                    onPatch({
+                      bridge_lines: event.target.value
+                        .split("\n")
+                        .map((line) => line.trim())
+                        .filter((line) => line.length > 0),
+                    })
+                  }
+                />
+                <p className="hint">{t("bridges.customLines.desc")}</p>
+              </div>
+            </>
+          )}
+        </section>
+        )}
+      </div>
+
+      {dirty && (
+        <div className="savebar">
+          <div className="savebar-note">
+            <span className="savebar-dot" />
+            <span>{t("save.dirty")}</span>
+            {active && (
+              <span className="savebar-extra">
+                · {t("settings.restartNote")}
+              </span>
+            )}
+          </div>
+          <div className="savebar-actions">
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={onReset}
+              disabled={busy !== null}
+            >
+              {t("action.reset")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={onSave}
+              disabled={!canSave}
+            >
+              {busy === "save" ? (
+                <>
+                  <Spinner size={14} />
+                  {t("action.saving")}
+                </>
+              ) : active ? (
+                t("action.saveRestart")
+              ) : (
+                t("action.save")
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

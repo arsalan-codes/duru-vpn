@@ -1,0 +1,267 @@
+//! Android VPN bridge: a Tauri plugin that talks to the Kotlin VpnService,
+//! plus the JNI entry points for tun2proxy.
+//!
+//! `tun2proxy` ships a JNI wrapper for shadowsocks-android under a foreign
+//! package name. Depending on it directly risks the linker dropping those
+//! symbols from the final Tauri library, so this module installs its own
+//! `dev.torbor.app.Tun2proxy` entry points and drives the public Rust API.
+
+use std::sync::Mutex;
+
+use clap::Parser as _;
+use serde::{Deserialize, Serialize};
+use tauri::plugin::{Builder as PluginBuilder, PluginHandle, TauriPlugin};
+use tauri::{Manager, Runtime};
+
+/// Handle to the Kotlin `VpnPlugin`, managed once during plugin setup.
+pub struct VpnHandle<R: Runtime>(pub PluginHandle<R>);
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct VpnStatus {
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// Registers the Kotlin plugin on Android.
+pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    PluginBuilder::new("vpn")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("dev.torbor.app", "VpnPlugin")?;
+            app.manage(VpnHandle(handle));
+            Ok(())
+        })
+        .build()
+}
+
+fn handle<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PluginHandle<R>, String> {
+    app.try_state::<VpnHandle<R>>()
+        .map(|state| state.0.clone())
+        .ok_or_else(|| "the Android VPN plugin is not available".to_owned())
+}
+
+pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
+    let port = socks_port()?;
+    handle(app)?
+        .run_mobile_plugin_async("start", serde_json::json!({ "socks_port": port }))
+        .await
+        .map_err(|err| format!("VPN start failed: {err}"))
+}
+
+pub async fn stop<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
+    handle(app)?
+        .run_mobile_plugin_async("stop", serde_json::json!({}))
+        .await
+        .map_err(|err| format!("VPN stop failed: {err}"))
+}
+
+pub async fn status<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
+    handle(app)?
+        .run_mobile_plugin_async("status", serde_json::json!({}))
+        .await
+        .map_err(|err| format!("VPN status failed: {err}"))
+}
+
+fn socks_port() -> Result<u16, String> {
+    let config = super::super::load_config_info();
+    let settings = super::super::settings_from(config.value.as_ref());
+    let listen = super::super::parse_listen(&settings.socks_listen)?;
+    Ok(listen.port())
+}
+
+// ---------------------------------------------------------------------------
+// tun2proxy JNI
+// ---------------------------------------------------------------------------
+
+struct EndState {
+    finished: bool,
+    code: i32,
+}
+
+struct Tunnel {
+    generation: i64,
+    token: tun2proxy::CancellationToken,
+}
+
+#[derive(Default)]
+struct TunnelRegistry {
+    active: Option<Tunnel>,
+    /// Highest start generation that was stopped. A `start` that reaches JNI
+    /// after its matching stop was already issued returns immediately, so an
+    /// immediate disconnect can never leave a forwarder blocked in `start`.
+    cancelled_up_to: i64,
+}
+
+static TUNNEL: Mutex<TunnelRegistry> = Mutex::new(TunnelRegistry {
+    active: None,
+    cancelled_up_to: 0,
+});
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// Starts tun2proxy on the VpnService file descriptor. Blocks until the
+/// forwarder exits (after `stop`, or on a fatal error) and returns 0 on a
+/// clean exit, a negative value otherwise.
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    tun_fd: jni::sys::jint,
+    socks_port: jni::sys::jint,
+    mtu: jni::sys::jint,
+    generation: jni::sys::jlong,
+) -> jni::sys::jint {
+    let mtu = mtu.max(1280);
+    let tokens = [
+        "tun2proxy".to_owned(),
+        "--tun-fd".to_owned(),
+        tun_fd.to_string(),
+        "--close-fd-on-drop".to_owned(),
+        "false".to_owned(),
+        "--proxy".to_owned(),
+        format!("socks5://127.0.0.1:{socks_port}"),
+        "--dns".to_owned(),
+        "virtual".to_owned(),
+        "--mtu".to_owned(),
+        mtu.to_string(),
+        "--ipv6-enabled".to_owned(),
+        "--verbosity".to_owned(),
+        "info".to_owned(),
+    ];
+    let args = match tun2proxy::Args::try_parse_from(tokens.iter().map(String::as_str)) {
+        Ok(args) => args,
+        Err(err) => {
+            tracing::error!("invalid tun2proxy arguments: {err}");
+            return -2;
+        }
+    };
+
+    let token = tun2proxy::CancellationToken::new();
+    let state = std::sync::Arc::new((
+        Mutex::new(EndState {
+            finished: false,
+            code: 0,
+        }),
+        std::sync::Condvar::new(),
+    ));
+
+    // Hold the registry lock until the token is registered so a concurrent
+    // stop(generation) either cancels this start before the thread launches or
+    // finds and cancels the registered token — never misses it in between.
+    {
+        let mut registry = lock(&TUNNEL);
+        if generation <= registry.cancelled_up_to {
+            tracing::info!(
+                generation,
+                "tun2proxy start was cancelled before it began"
+            );
+            return -2;
+        }
+        if registry.active.is_some() {
+            tracing::error!("tun2proxy is already running");
+            return -1;
+        }
+        let thread_token = token.clone();
+        let thread_state = state.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("tun2proxy".to_owned())
+            .spawn(move || {
+                let (state_lock, condvar) = &*thread_state;
+                let code = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => match runtime.block_on(tun2proxy::general_run_async(
+                        args,
+                        mtu as u16,
+                        false,
+                        thread_token,
+                    )) {
+                        Ok(sessions) => {
+                            tracing::info!("tun2proxy exited after {sessions} session(s)");
+                            0
+                        }
+                        Err(err) => {
+                            tracing::error!("tun2proxy failed: {err}");
+                            -4
+                        }
+                    },
+                    Err(err) => {
+                        tracing::error!("cannot start tun2proxy runtime: {err}");
+                        -4
+                    }
+                };
+                {
+                    let mut registry = lock(&TUNNEL);
+                    let mine = registry
+                        .active
+                        .as_ref()
+                        .is_some_and(|tunnel| tunnel.generation == generation);
+                    if mine {
+                        registry.active = None;
+                    }
+                }
+                let mut guard = lock(state_lock);
+                guard.finished = true;
+                guard.code = code;
+                condvar.notify_all();
+            })
+        {
+            tracing::error!("cannot start tun2proxy thread: {err}");
+            return -3;
+        }
+        registry.active = Some(Tunnel { generation, token });
+    }
+
+    // Wait for the forwarder to finish. `stop` cancels the token and wakes us.
+    let (state_lock, condvar) = &*state;
+    let mut guard = lock(state_lock);
+    loop {
+        if guard.finished {
+            return guard.code;
+        }
+        guard = match condvar.wait(guard) {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+    }
+}
+
+/// Stops tun2proxy for `generation`. Returns 0 when a running instance was
+/// asked to stop, -1 when none matched. Remembering the generation also
+/// cancels a start that reaches JNI after this stop was issued.
+///
+/// Never blocks: this is called from Android's `VpnService` teardown on the
+/// main thread. The forwarder observes the cancellation token and exits; the
+/// service joins its worker and closes the descriptor off the main thread.
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_stop(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    generation: jni::sys::jlong,
+) -> jni::sys::jint {
+    let mut registry = lock(&TUNNEL);
+    if generation > registry.cancelled_up_to {
+        registry.cancelled_up_to = generation;
+    }
+    let matches = registry
+        .active
+        .as_ref()
+        .is_some_and(|tunnel| tunnel.generation <= generation);
+    let tunnel = if matches { registry.active.take() } else { None };
+    drop(registry);
+    match tunnel {
+        Some(tunnel) => {
+            tunnel.token.cancel();
+            0
+        }
+        None => -1,
+    }
+}

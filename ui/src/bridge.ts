@@ -1,0 +1,565 @@
+import type {
+  BridgeEntry,
+  BridgeReport,
+  ExitCheck,
+  Settings,
+  Snapshot,
+  UiState,
+} from "./types";
+
+/**
+ * Tiny backend abstraction. Inside Tauri this calls the Rust commands; in a
+ * plain browser it serves a simulated engine so the UI can be developed and
+ * reviewed without a running daemon.
+ */
+export interface Backend {
+  getState(): Promise<UiState>;
+  startEngine(): Promise<void>;
+  stopEngine(): Promise<void>;
+  saveSettings(settings: Settings): Promise<void>;
+  exitCheck(): Promise<ExitCheck>;
+  clearLogs(): Promise<void>;
+  openConfig(): Promise<void>;
+  bridgesReport(): Promise<BridgeReport>;
+  bridgesProbe(): Promise<BridgeReport>;
+  bridgesUpdate(): Promise<BridgeReport>;
+}
+
+export const isTauri =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+async function call<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<T>(command, args);
+}
+
+export async function minimizeWindow(): Promise<void> {
+  if (!isTauri) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().minimize();
+}
+
+export async function toggleMaximizeWindow(): Promise<void> {
+  if (!isTauri) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().toggleMaximize();
+}
+
+export async function closeWindow(): Promise<void> {
+  if (!isTauri) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().close();
+}
+
+let mobileKnown = false;
+let mobileAttachError: string | null = null;
+/// Incremented by every start/stop so stale readiness/VPN attach tasks exit.
+let attachEpoch = 0;
+/// Epoch of the latest start request, or 0 after an explicit stop. Lets a
+/// stale attach tell a user stop apart from being superseded by a newer start.
+let latestStartEpoch = 0;
+/// In-flight `start_engine` call; stop waits for it so command order is safe.
+let pendingEngineStart: Promise<void> | null = null;
+
+const tauriBackend: Backend = {
+  async getState() {
+    const state = await call<UiState>("get_state");
+    mobileKnown = state.mobile;
+    if (!state.mobile) return state;
+    const vpn = await vpnStatus().catch(() => null);
+    if (vpn?.running && state.engine !== "running") {
+      // The engine died or was stopped while the tunnel was still up. Remove
+      // the tunnel instead of black-holing every app's traffic.
+      await call<VpnStatus>("vpn_stop").catch(() => undefined);
+    }
+    if (state.snapshot) {
+      const active = Boolean(vpn?.running) && state.snapshot.state === "ready";
+      state.snapshot = {
+        ...state.snapshot,
+        tun: {
+          ...state.snapshot.tun,
+          enabled: true,
+          active,
+          name: active ? "Android VPN" : "",
+          kill_switch: active,
+          dns: active ? "virtual" : "",
+        },
+      };
+    }
+    if (!state.error) {
+      if (mobileAttachError) state.error = mobileAttachError;
+      else if (vpn?.error) state.error = vpn.error;
+    }
+    return state;
+  },
+  async startEngine() {
+    const epoch = ++attachEpoch;
+    latestStartEpoch = epoch;
+    mobileAttachError = null;
+    const starting = call<void>("start_engine");
+    pendingEngineStart = starting;
+    try {
+      await starting;
+    } finally {
+      if (pendingEngineStart === starting) pendingEngineStart = null;
+    }
+    const state = await call<UiState>("get_state");
+    mobileKnown = state.mobile;
+    if (!state.mobile) return;
+    if (epoch !== attachEpoch || latestStartEpoch === 0) return;
+    // Never hold the UI's start action behind Tor bootstrap or the Android
+    // permission dialog: attach the VPN in a cancellable background task.
+    void attachSystemVpn(epoch);
+  },
+  async stopEngine() {
+    attachEpoch += 1;
+    latestStartEpoch = 0;
+    mobileAttachError = null;
+    const starting = pendingEngineStart;
+    if (starting) await starting.catch(() => undefined);
+    let mobile = mobileKnown;
+    try {
+      const state = await call<UiState>("get_state");
+      mobileKnown = state.mobile;
+      mobile = state.mobile;
+    } catch {
+      // Fall back to the last known platform flag.
+    }
+    if (mobile) {
+      // Tear down the system tunnel and the engine concurrently so a slow
+      // engine shutdown never leaves the VPN up (and vice versa).
+      const [vpnResult, engineResult] = await Promise.allSettled([
+        stopSystemVpn(),
+        call<void>("stop_engine"),
+      ]);
+      if (engineResult.status === "rejected") throw engineResult.reason;
+      if (vpnResult.status === "rejected") throw vpnResult.reason;
+    } else {
+      await call<void>("stop_engine");
+    }
+  },
+  saveSettings: (settings) => call<void>("save_settings", { settings }),
+  exitCheck: () => call<ExitCheck>("exit_check"),
+  clearLogs: () => call<void>("clear_logs"),
+  openConfig: () => call<void>("open_config"),
+  bridgesReport: () => call<BridgeReport>("bridges_report"),
+  bridgesProbe: () => call<BridgeReport>("bridges_probe"),
+  bridgesUpdate: () => call<BridgeReport>("bridges_update"),
+};
+
+interface VpnStatus {
+  running: boolean;
+  error?: string | null;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function vpnStatus(): Promise<VpnStatus> {
+  return call<VpnStatus>("vpn_status");
+}
+
+function errorMessage(error: unknown): string {
+  const text =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return text.replace(/^Error:\s*/i, "").trim() || "unknown error";
+}
+
+/** Wait for the embedded Android engine to finish bootstrapping. */
+async function waitForTor(epoch: number, timeoutMs = 240_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (epoch !== attachEpoch || latestStartEpoch === 0) {
+      throw new Error("cancelled");
+    }
+    const state = await call<UiState>("get_state");
+    if (epoch !== attachEpoch || latestStartEpoch === 0) {
+      throw new Error("cancelled");
+    }
+    if (state.snapshot?.state === "ready") return;
+    if (state.engine === "error" || state.engine === "stopped") {
+      throw new Error(state.error ?? "the Tor engine stopped while starting");
+    }
+    await sleep(800);
+  }
+  throw new Error("timed out waiting for Tor to become ready");
+}
+
+async function startSystemVpn(epoch: number): Promise<void> {
+  const cancelled = () => epoch !== attachEpoch || latestStartEpoch === 0;
+  let status = await call<VpnStatus>("vpn_start");
+  if (cancelled()) throw new Error("cancelled");
+  if (status.error) throw new Error(status.error);
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (cancelled()) throw new Error("cancelled");
+    if (status.running) return;
+    await sleep(400);
+    if (cancelled()) throw new Error("cancelled");
+    status = await vpnStatus();
+    if (status.error) throw new Error(status.error);
+  }
+  throw new Error("the system VPN did not start");
+}
+
+async function stopSystemVpn(): Promise<void> {
+  try {
+    await call<VpnStatus>("vpn_stop");
+  } catch {
+    return;
+  }
+  const deadline = Date.now() + 3_000;
+  let reissued = false;
+  while (Date.now() < deadline) {
+    const status = await vpnStatus().catch(() => null);
+    if (!status || !status.running) return;
+    if (!reissued && Date.now() > deadline - 1_500) {
+      // A racing vpn_start may have landed after our first stop command;
+      // issue another stop and keep waiting briefly.
+      reissued = true;
+      await call<VpnStatus>("vpn_stop").catch(() => undefined);
+    }
+    await sleep(150);
+  }
+  await call<VpnStatus>("vpn_stop").catch(() => undefined);
+}
+
+/** Background, epoch-tracked Tor readiness + Android VPN attachment. */
+async function attachSystemVpn(epoch: number): Promise<void> {
+  const stale = () => epoch !== attachEpoch;
+  try {
+    await waitForTor(epoch);
+    if (stale()) throw new Error("cancelled");
+    await startSystemVpn(epoch);
+    if (stale()) {
+      // A stop or newer start superseded us. Only tear the tunnel down when
+      // no newer start owns it.
+      if (latestStartEpoch === 0) await stopSystemVpn();
+    }
+  } catch (error) {
+    if (stale()) {
+      if (latestStartEpoch === 0) await stopSystemVpn();
+      return;
+    }
+    // Never leave Tor running when the system tunnel could not be built.
+    mobileAttachError = errorMessage(error);
+    await stopSystemVpn();
+    // A stop or newer start may have happened while the tunnel was torn
+    // down; only stop the engine if this failed start still owns it.
+    if (epoch === attachEpoch) {
+      await call<void>("stop_engine").catch(() => undefined);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Simulated backend (browser preview only)
+// ---------------------------------------------------------------------------
+
+const defaultSettings: Settings = {
+  lanes: 4,
+  connect_mode: "optimistic",
+  connect_timeout_s: 20,
+  connect_attempts: 2,
+  prewarm: true,
+  socks_listen: "127.0.0.1:19050",
+  log_targets: false,
+  tun_enabled: false,
+  tun_kill_switch: true,
+  bridges_enabled: false,
+  bridges_mode: "auto",
+  bridges_selected: null,
+  bridges_include_builtin: true,
+  bridge_lines: [],
+  bridges_auto_update: true,
+  bridges_monitor: true,
+  bridges_fetch_relays: true,
+  bridges_update_interval_s: 21600,
+  bridges_monitor_interval_s: 1200,
+  bridges_max_fresh: 24,
+  bridges_top_n: 3,
+  bridges_startup_probe_limit: 0,
+  bridges_fetch_country: null,
+  backend: "tor",
+  aether_mode: "aether",
+  aether_protocol: "masque",
+  aether_scan: "balanced",
+  aether_ip: "v4",
+  aether_noize: "default",
+  aether_h2: false,
+  aether_fragment: false,
+  aether_quick_reconnect: true,
+  aether_peer: null,
+  aether_exit_loc: null,
+};
+
+const BUILTIN_BRIDGE_LINES = [
+  "Bridge obfs4 212.83.43.95:443 BFE712113A72899AD685764B211FACD30FF52C31 cert=ayq0XzCwhpdysn5o0EyDUbmSOx3X/oTEbzDMvczHOdBJKlvIdHHLJGkZARtT4dcBFArPPg iat-mode=1",
+  "Bridge obfs4 37.218.245.14:38224 D9A82D2F9C2F65A18407B1D2B764F130847F8B5D cert=bjRaMrr1BRiAW8IE9U5z27fQaYgOhX1UCmOpg2pFpoMvo6ZgQMzLsaTzzQNTlm7hNcb+Sg iat-mode=0",
+  "Bridge obfs4 209.148.46.65:443 74FAD13168806246602538555B5521A0383A1875 cert=ssH+9rP8dG2NLDN2XuFw63hIO/9MNNinLmxQDpVa+7kTOa9/m+tGWT1SmSYpQ9uTBGa6Hw iat-mode=0",
+  "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=app.datapacket.com,www.datapacket.com",
+];
+
+let mockProbed = false;
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+const iso = (epoch: number) => new Date(epoch * 1000).toISOString();
+
+function seedLogs(): string[] {
+  const base = nowSec() - 4300;
+  return [
+    `${iso(base)}  INFO torbor: bootstrapping Tor (this can take a while)`,
+    `${iso(base + 2)}  INFO torbor: Tor is ready fraction=1.0`,
+    `${iso(base + 2)}  INFO torbor: SOCKS5 listener ready listen=127.0.0.1:19050 lanes=4 mode=Optimistic`,
+    `${iso(base + 4)}  INFO torbor: lane prewarmed lane=0`,
+    `${iso(base + 5)}  INFO torbor: lane prewarmed lane=1`,
+    `${iso(base + 372)}  INFO torbor: lane prewarmed lane=0`,
+  ];
+}
+
+let mockSettings: Settings = { ...defaultSettings };
+let mockRunning = true;
+let mockBooting = false;
+let mockBootAt: number | null = null;
+let mockStartedAt = nowSec() - 4247;
+let mockLogs = seedLogs();
+let mockPid = 4242;
+
+function mockBridgeReport(): BridgeReport {
+  const custom: BridgeEntry[] = mockSettings.bridge_lines
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split(/\s+/);
+      const transport = parts[1]?.includes(":") ? "direct" : parts[1] ?? "direct";
+      return {
+        line,
+        transport,
+        address: parts.find((token) => token.includes(":")) ?? "",
+        source: "user" as const,
+        available: true,
+        score: mockProbed ? 63 : null,
+        last_ok: mockProbed ? true : null,
+        bootstrap_ms: mockProbed ? 14200 : null,
+        latency_ms: mockProbed ? 380 : null,
+        error: null,
+        probed_at: mockProbed ? nowSec() : null,
+        chosen: false,
+      };
+    });
+  const builtin: BridgeEntry[] = BUILTIN_BRIDGE_LINES.map((line, index) => {
+    const parts = line.split(/\s+/);
+    const ok = mockProbed && index !== 3;
+    return {
+      line,
+      transport: parts[1],
+      address: parts[2],
+      source: "builtin" as const,
+      available: true,
+      score: mockProbed ? (ok ? [71, 58, 44, 0][index] ?? 30 : 0) : null,
+      last_ok: mockProbed ? ok : null,
+      bootstrap_ms: mockProbed && ok ? [12900, 18300, 24600, 0][index] ?? null : null,
+      latency_ms: mockProbed && ok ? [410, 520, 690, 0][index] || null : null,
+      error: mockProbed && !ok ? "bootstrap timed out after 90s" : null,
+      probed_at: mockProbed ? nowSec() : null,
+      chosen: false,
+    };
+  });
+  const entries = [...custom, ...builtin];
+  const tier = (e: BridgeEntry) => (e.last_ok === true ? 0 : e.last_ok === null ? 1 : 2);
+  const sorted = [...entries].sort(
+    (a, b) => tier(a) - tier(b) || (b.score ?? 0) - (a.score ?? 0),
+  );
+  const chosen =
+    mockSettings.bridges_mode === "manual" && mockSettings.bridges_selected
+      ? new Set([mockSettings.bridges_selected])
+      : new Set(
+          sorted
+            .filter((e) => e.last_ok !== false)
+            .slice(0, 3)
+            .map((e) => e.line),
+        );
+  for (const entry of sorted) entry.chosen = chosen.has(entry.line);
+  return {
+    enabled: mockSettings.bridges_enabled,
+    mode: mockSettings.bridges_mode,
+    selected: mockSettings.bridges_selected,
+    include_builtin: mockSettings.bridges_include_builtin,
+    fresh: mockProbed ? 6 : 0,
+    feed_at: mockProbed ? nowSec() - 42 : 0,
+    feed_source: mockProbed ? "bridgedb+onionoo" : "",
+    feed_country: mockProbed ? "IR" : null,
+    feed_error: null,
+    monitor_at: mockProbed ? nowSec() - 15 : 0,
+    monitor_rounds: mockProbed ? 2 : 0,
+    auto_update: mockSettings.bridges_auto_update,
+    monitor: mockSettings.bridges_monitor,
+    fetch_relays: mockSettings.bridges_fetch_relays,
+    update_interval_s: mockSettings.bridges_update_interval_s,
+    monitor_interval_s: mockSettings.bridges_monitor_interval_s,
+    max_fresh: mockSettings.bridges_max_fresh,
+    top_n: mockSettings.bridges_top_n,
+    startup_probe_limit: mockSettings.bridges_startup_probe_limit,
+    entries: sorted,
+  };
+}
+
+function mockSnapshot(): Snapshot | null {
+  if (!mockRunning) return null;
+  const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
+  return {
+    version: "0.1.0",
+    pid: mockPid,
+    running: true,
+    state: mockBooting ? "bootstrapping" : "ready",
+    started_at: mockStartedAt,
+    updated_at: nowSec(),
+    bootstrap_fraction: mockBooting ? 0.42 : 1,
+    bootstrap_ready: !mockBooting,
+    blocked: false,
+    blocked_reason: null,
+    mode: mockSettings.connect_mode,
+    lanes: mockSettings.lanes,
+    socks: mockSettings.socks_listen,
+    tun: {
+      enabled: mockSettings.tun_enabled,
+      active: mockSettings.tun_enabled && mockRunning && !mockBooting,
+      name: mockSettings.tun_enabled ? "torbor0" : "",
+      kill_switch:
+        mockSettings.tun_enabled &&
+        mockSettings.tun_kill_switch &&
+        mockRunning &&
+        !mockBooting,
+      dns: mockSettings.tun_enabled ? "virtual" : "",
+    },
+    bridges: {
+      enabled: mockSettings.bridges_enabled,
+      mode: mockSettings.bridges_enabled ? mockSettings.bridges_mode : "",
+      active: bridgesActive,
+      count: !bridgesActive
+        ? 0
+        : mockSettings.bridges_mode === "manual"
+          ? 1
+          : 3,
+      transports: bridgesActive
+        ? mockSettings.bridges_mode === "manual"
+          ? ["manual"]
+          : ["obfs4"]
+        : [],
+      summary: bridgesActive
+        ? `${mockSettings.bridges_mode} (obfs4, ${
+            mockSettings.bridges_mode === "manual" ? 1 : 3
+          } bridge(s))`
+        : "",
+      fresh: mockProbed ? 6 : 0,
+      feed_at: mockProbed ? nowSec() - 42 : 0,
+      feed_source: mockProbed ? "bridgedb+onionoo" : "",
+      feed_country: mockProbed ? "IR" : null,
+      feed_error: null,
+      monitor_at: mockProbed ? nowSec() - 15 : 0,
+      monitor_interval_s: mockSettings.bridges_monitor_interval_s,
+    },
+  };
+}
+
+
+function mockState(): UiState {
+  return {
+    engine: !mockRunning
+      ? "stopped"
+      : mockBooting
+        ? "starting"
+        : "running",
+    managed: true,
+    snapshot: mockSnapshot(),
+    logs: [...mockLogs],
+    config_path: "examples/torbor.toml",
+    settings: { ...mockSettings },
+    error: null,
+    version: "0.1.0",
+    binary_path: "target/debug/torbor",
+    demo: true,
+    mobile: false,
+  };
+}
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+function pushLog(message: string) {
+  mockLogs.push(`${iso(nowSec())}  INFO ${message}`);
+}
+
+const mockBackend: Backend = {
+  async getState() {
+    // Finish the simulated bootstrap after a short delay.
+    if (mockBooting && mockBootAt !== null && Date.now() - mockBootAt > 5200) {
+      mockBooting = false;
+      mockBootAt = null;
+      pushLog("torbor: Tor is ready fraction=1.0");
+      pushLog(
+        `torbor: SOCKS5 listener ready listen=${mockSettings.socks_listen} lanes=${mockSettings.lanes} mode=Optimistic`,
+      );
+      pushLog("torbor: lane prewarmed lane=0");
+    }
+    return mockState();
+  },
+  async startEngine() {
+    if (mockRunning) return;
+    mockPid = Math.floor(2000 + Math.random() * 7000);
+    mockRunning = true;
+    mockBooting = true;
+    mockBootAt = Date.now();
+    mockStartedAt = nowSec();
+    pushLog("torbor-ui: engine starting");
+    pushLog("torbor: bootstrapping Tor (this can take a while)");
+  },
+  async stopEngine() {
+    if (!mockRunning) return;
+    mockRunning = false;
+    mockBooting = false;
+    mockBootAt = null;
+    pushLog("torbor-ui: engine stopped");
+  },
+  async saveSettings(settings) {
+    await wait(260);
+    mockSettings = { ...settings };
+    pushLog("torbor-ui: settings saved");
+  },
+  async exitCheck() {
+    await wait(1100);
+    if (!mockRunning) throw new Error("the engine is not ready yet");
+    return { ip: "185.220.101.34", is_tor: true, latency_ms: 428 };
+  },
+  async clearLogs() {
+    mockLogs = [];
+  },
+  async openConfig() {
+    pushLog("torbor-ui: open config is only available in the desktop app");
+  },
+  async bridgesReport() {
+    return mockBridgeReport();
+  },
+  async bridgesProbe() {
+    await wait(2600);
+    mockProbed = true;
+    pushLog("torbor: probed 4 bridge candidate(s), 3 working");
+    return mockBridgeReport();
+  },
+  async bridgesUpdate() {
+    await wait(1400);
+    mockProbed = false;
+    pushLog("torbor: fetched 6 fresh bridge(s) from bridgedb+onionoo (IR)");
+    return mockBridgeReport();
+  },
+};
+
+export const backend: Backend = isTauri ? tauriBackend : mockBackend;

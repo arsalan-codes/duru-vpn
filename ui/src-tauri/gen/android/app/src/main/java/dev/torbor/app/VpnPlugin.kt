@@ -1,0 +1,109 @@
+package dev.torbor.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.VpnService
+import android.os.Build
+import androidx.activity.result.ActivityResult
+import androidx.core.content.ContextCompat
+import app.tauri.annotation.ActivityCallback
+import app.tauri.annotation.Command
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.JSObject
+import app.tauri.plugin.Plugin
+
+@TauriPlugin(
+    permissions = [
+        Permission(
+            alias = "notifications",
+            strings = ["android.permission.POST_NOTIFICATIONS"],
+        ),
+    ],
+)
+class VpnPlugin(private val activity: Activity) : Plugin(activity) {
+    private var pendingPort = 19050
+
+    @Command
+    fun start(invoke: Invoke) {
+        val port = invoke.getArgs().getInteger("socks_port", 19050)
+        if (TorborVpnService.isRunning()) {
+            invoke.resolve(statusObject())
+            return
+        }
+        pendingPort = port
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissionForAlias("notifications", invoke, "notificationPermission")
+            return
+        }
+        begin(invoke)
+    }
+
+    @PermissionCallback
+    private fun notificationPermission(invoke: Invoke) {
+        // The tunnel works without the notification permission; Android just
+        // hides the ongoing notification.
+        begin(invoke)
+    }
+
+    private fun begin(invoke: Invoke) {
+        val prepare = VpnService.prepare(activity)
+        if (prepare != null) {
+            startActivityForResult(invoke, prepare, "vpnPermission")
+        } else {
+            launch(invoke)
+        }
+    }
+
+    @ActivityCallback
+    private fun vpnPermission(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_OK) {
+            launch(invoke)
+        } else {
+            invoke.reject("VPN permission was denied")
+        }
+    }
+
+    private fun launch(invoke: Invoke) {
+        try {
+            val intent = Intent(activity, TorborVpnService::class.java).apply {
+                action = TorborVpnService.ACTION_START
+                putExtra(TorborVpnService.EXTRA_SOCKS_PORT, pendingPort)
+            }
+            ContextCompat.startForegroundService(activity, intent)
+            invoke.resolve(statusObject())
+        } catch (err: Exception) {
+            invoke.reject("cannot start the VPN service: ${err.message}", err)
+        }
+    }
+
+    @Command
+    fun stop(invoke: Invoke) {
+        try {
+            activity.stopService(Intent(activity, TorborVpnService::class.java))
+            invoke.resolve(statusObject())
+        } catch (err: Exception) {
+            invoke.reject("cannot stop the VPN service: ${err.message}", err)
+        }
+    }
+
+    @Command
+    fun status(invoke: Invoke) {
+        invoke.resolve(statusObject())
+    }
+
+    private fun statusObject(): JSObject {
+        val result = JSObject()
+        result.put("running", TorborVpnService.isRunning())
+        TorborVpnService.lastError?.let { result.put("error", it) }
+        return result
+    }
+}

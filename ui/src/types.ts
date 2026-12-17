@@ -1,0 +1,158 @@
+export type EngineState =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "external"
+  | "error";
+
+export type ConnectMode = "optimistic" | "strict";
+
+export type Page = "dashboard" | "settings" | "logs";
+
+export interface TunSnapshot {
+  enabled: boolean;
+  active: boolean;
+  name: string;
+  kill_switch: boolean;
+  dns: string;
+}
+
+export interface BridgesSnapshot {
+  enabled: boolean;
+  mode: string;
+  active: boolean;
+  count: number;
+  transports: string[];
+  summary: string;
+  fresh?: number;
+  feed_at?: number;
+  feed_source?: string;
+  feed_country?: string | null;
+  feed_error?: string | null;
+  monitor_at?: number;
+  monitor_interval_s?: number;
+}
+
+export interface BridgeEntry {
+  line: string;
+  transport: string;
+  address: string;
+  source: "builtin" | "user" | "fresh";
+  available: boolean;
+  score: number | null;
+  last_ok: boolean | null;
+  bootstrap_ms: number | null;
+  latency_ms: number | null;
+  error: string | null;
+  probed_at: number | null;
+  chosen: boolean;
+}
+
+export interface BridgeReport {
+  enabled: boolean;
+  mode: "auto" | "manual";
+  selected: string | null;
+  include_builtin: boolean;
+  fresh: number;
+  feed_at: number;
+  feed_source: string;
+  feed_country: string | null;
+  feed_error: string | null;
+  monitor_at: number;
+  monitor_rounds: number;
+  auto_update: boolean;
+  monitor: boolean;
+  fetch_relays: boolean;
+  update_interval_s: number;
+  monitor_interval_s: number;
+  max_fresh: number;
+  top_n: number;
+  startup_probe_limit: number;
+  entries: BridgeEntry[];
+}
+
+export interface Snapshot {
+  version: string;
+  pid: number;
+  running: boolean;
+  state: string;
+  started_at: number;
+  updated_at: number;
+  bootstrap_fraction: number;
+  bootstrap_ready: boolean;
+  blocked: boolean;
+  blocked_reason?: string | null;
+  mode: ConnectMode;
+  backend?: string;
+  aether_mode?: string | null;
+  lanes: number;
+  socks: string;
+  tun?: TunSnapshot | null;
+  bridges?: BridgesSnapshot | null;
+}
+
+export interface Settings {
+  lanes: number;
+  connect_mode: ConnectMode;
+  connect_timeout_s: number;
+  connect_attempts: number;
+  prewarm: boolean;
+  socks_listen: string;
+  log_targets: boolean;
+  tun_enabled: boolean;
+  tun_kill_switch: boolean;
+  bridges_enabled: boolean;
+  bridges_mode: "auto" | "manual";
+  bridges_selected: string | null;
+  bridges_include_builtin: boolean;
+  bridge_lines: string[];
+  bridges_auto_update: boolean;
+  bridges_monitor: boolean;
+  bridges_fetch_relays: boolean;
+  bridges_update_interval_s: number;
+  bridges_monitor_interval_s: number;
+  bridges_max_fresh: number;
+  bridges_top_n: number;
+  bridges_startup_probe_limit: number;
+  bridges_fetch_country: string | null;
+  backend: "tor" | "aether";
+  aether_mode: "aether" | "aether-tor" | "tor-aether";
+  aether_protocol: "masque" | "wg" | "gool" | "mim";
+  aether_scan: "turbo" | "balanced" | "thorough" | "verified" | "ironclad";
+  aether_ip: "v4" | "v6" | "dual";
+  aether_noize:
+    | "default"
+    | "off"
+    | "light"
+    | "firewall"
+    | "balanced"
+    | "gfw"
+    | "aggressive";
+  aether_h2: boolean;
+  aether_fragment: boolean;
+  aether_quick_reconnect: boolean;
+  aether_peer: string | null;
+  aether_exit_loc: string | null;
+}
+
+export interface UiState {
+  engine: EngineState;
+  managed: boolean;
+  snapshot: Snapshot | null;
+  logs: string[];
+  config_path: string;
+  settings: Settings;
+  error: string | null;
+  version: string;
+  binary_path: string | null;
+  demo: boolean;
+  mobile: boolean;
+}
+
+export interface ExitCheck {
+  ip: string;
+  is_tor: boolean;
+  latency_ms: number;
+}
+
+export type Busy = null | "start" | "stop" | "save" | "test";

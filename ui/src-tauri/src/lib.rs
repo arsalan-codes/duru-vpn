@@ -1,0 +1,1896 @@
+//! Torbor desktop backend.
+//!
+//! The GUI is a thin controller: it spawns `torbor core --config <file>`,
+//! mirrors its status file, keeps a live log buffer and edits the shared TOML
+//! configuration in place. No engine logic lives here on purpose, so the CLI
+//! and the desktop app always behave the same.
+
+#[cfg(target_os = "android")]
+mod mobile;
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+const LOG_CAP: usize = 4000;
+const CHECK_URL: &str = "https://check.torproject.org/api/ip";
+
+/// Android paths, filled in by [`mobile::setup`] before the webview loads.
+#[cfg(target_os = "android")]
+static ANDROID_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+#[cfg(target_os = "android")]
+static ANDROID_STATUS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+const DEFAULT_CONFIG: &str = r#"# Torbor configuration.
+# The desktop app and `torbor core` both read this file.
+
+[tor]
+# Independent circuit lanes. 1 = share circuits, 2+ = isolate destinations.
+lanes = 4
+# "optimistic" replies before the exit stream is confirmed; "strict" waits.
+connect_mode = "optimistic"
+connect_timeout_s = 20
+connect_attempts = 2
+request_timeout_s = 20
+request_max_retries = 3
+prewarm = true
+prewarm_target = "example.com:443"
+
+[engine]
+# "tor": built-in Arti engine (default). "aether": Aether WARP engine.
+backend = "tor"
+# Aether route: "aether" (WARP), "aether-tor" (WARP -> Tor), "tor-aether" (Tor -> WARP)
+aether_mode = "aether"
+# masque, wg, gool or mim
+aether_protocol = "masque"
+# turbo, balanced, thorough, verified or ironclad
+aether_scan = "balanced"
+# v4, v6 or dual
+aether_ip = "v4"
+# default, off, light, firewall, balanced, gfw or aggressive
+aether_noize = "default"
+aether_h2 = false
+aether_fragment = false
+aether_quick_reconnect = true
+
+[socks]
+# Loopback is required unless allow_non_loopback is true.
+listen = "127.0.0.1:19050"
+username = "torbor"
+allow_non_loopback = false
+
+[log]
+level = "info"
+# Log destination hostnames at info level (off for privacy).
+log_targets = false
+
+[tun]
+# System-wide TUN mode. Uses CAP_NET_ADMIN (installed by the package).
+enabled = false
+name = "torbor0"
+dns = "virtual"
+bypass_lan = true
+kill_switch = true
+
+[bridges]
+# Route through obfs4 / WebTunnel / Snowflake bridges when Tor is blocked.
+enabled = false
+# "auto" probes candidates and uses the fastest working ones; "manual" uses
+# the bridge selected in the app.
+mode = "auto"
+include_builtin = true
+# Smart bridge feed + background monitoring.
+auto_update = true
+monitor = true
+fetch_relays = true
+update_interval_s = 21600
+monitor_interval_s = 1200
+max_fresh = 24
+top_n = 3
+startup_probe_limit = 0
+"#;
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Inner {
+    child: Option<Child>,
+    log: VecDeque<String>,
+    error: Option<String>,
+    stopping: bool,
+}
+
+struct AppState {
+    inner: Arc<Mutex<Inner>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// ---------------------------------------------------------------------------
+// Types shared with the web view
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Snapshot {
+    version: String,
+    pid: u32,
+    running: bool,
+    state: String,
+    started_at: u64,
+    updated_at: u64,
+    bootstrap_fraction: f32,
+    bootstrap_ready: bool,
+    blocked: bool,
+    #[serde(default)]
+    blocked_reason: Option<String>,
+    mode: String,
+    #[serde(default)]
+    backend: String,
+    #[serde(default)]
+    aether_mode: Option<String>,
+    lanes: usize,
+    socks: String,
+    #[serde(default)]
+    tun: TunSnapshot,
+    #[serde(default)]
+    bridges: BridgesSnapshot,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct BridgesSnapshot {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    count: usize,
+    #[serde(default)]
+    transports: Vec<String>,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    fresh: usize,
+    #[serde(default)]
+    feed_at: u64,
+    #[serde(default)]
+    feed_source: String,
+    #[serde(default)]
+    feed_country: Option<String>,
+    #[serde(default)]
+    feed_error: Option<String>,
+    #[serde(default)]
+    monitor_at: u64,
+    #[serde(default)]
+    monitor_interval_s: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct TunSnapshot {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    active: bool,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kill_switch: bool,
+    #[serde(default)]
+    dns: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Settings {
+    lanes: usize,
+    connect_mode: String,
+    connect_timeout_s: u64,
+    connect_attempts: usize,
+    prewarm: bool,
+    socks_listen: String,
+    log_targets: bool,
+    tun_enabled: bool,
+    tun_kill_switch: bool,
+    #[serde(default)]
+    bridges_enabled: bool,
+    #[serde(default)]
+    bridges_mode: String,
+    #[serde(default)]
+    bridges_selected: Option<String>,
+    #[serde(default = "default_true")]
+    bridges_include_builtin: bool,
+    #[serde(default)]
+    bridge_lines: Vec<String>,
+    #[serde(default = "default_true")]
+    bridges_auto_update: bool,
+    #[serde(default = "default_true")]
+    bridges_monitor: bool,
+    #[serde(default = "default_true")]
+    bridges_fetch_relays: bool,
+    #[serde(default = "default_bridge_update_interval")]
+    bridges_update_interval_s: u64,
+    #[serde(default = "default_bridge_monitor_interval")]
+    bridges_monitor_interval_s: u64,
+    #[serde(default = "default_bridge_max_fresh")]
+    bridges_max_fresh: usize,
+    #[serde(default = "default_bridge_top_n")]
+    bridges_top_n: usize,
+    #[serde(default = "default_bridge_startup_probe_limit")]
+    bridges_startup_probe_limit: usize,
+    #[serde(default)]
+    bridges_fetch_country: Option<String>,
+    #[serde(default = "default_backend")]
+    backend: String,
+    #[serde(default = "default_aether_mode")]
+    aether_mode: String,
+    #[serde(default = "default_aether_protocol")]
+    aether_protocol: String,
+    #[serde(default = "default_aether_scan")]
+    aether_scan: String,
+    #[serde(default = "default_aether_ip")]
+    aether_ip: String,
+    #[serde(default = "default_aether_noize")]
+    aether_noize: String,
+    #[serde(default)]
+    aether_h2: bool,
+    #[serde(default)]
+    aether_fragment: bool,
+    #[serde(default = "default_true")]
+    aether_quick_reconnect: bool,
+    #[serde(default)]
+    aether_peer: Option<String>,
+    #[serde(default)]
+    aether_exit_loc: Option<String>,
+}
+
+fn default_backend() -> String {
+    "tor".to_owned()
+}
+fn default_aether_mode() -> String {
+    "aether".to_owned()
+}
+fn default_aether_protocol() -> String {
+    "masque".to_owned()
+}
+fn default_aether_scan() -> String {
+    "balanced".to_owned()
+}
+fn default_aether_ip() -> String {
+    "v4".to_owned()
+}
+fn default_aether_noize() -> String {
+    "default".to_owned()
+}
+fn default_bridge_update_interval() -> u64 {
+    6 * 60 * 60
+}
+fn default_bridge_monitor_interval() -> u64 {
+    20 * 60
+}
+fn default_bridge_max_fresh() -> usize {
+    24
+}
+fn default_bridge_top_n() -> usize {
+    3
+}
+fn default_bridge_startup_probe_limit() -> usize {
+    0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            lanes: 4,
+            connect_mode: "optimistic".to_owned(),
+            connect_timeout_s: 20,
+            connect_attempts: 2,
+            prewarm: true,
+            socks_listen: "127.0.0.1:19050".to_owned(),
+            log_targets: false,
+            tun_enabled: false,
+            tun_kill_switch: true,
+            bridges_enabled: false,
+            bridges_mode: "auto".to_owned(),
+            bridges_selected: None,
+            bridges_include_builtin: true,
+            bridge_lines: Vec::new(),
+            bridges_auto_update: true,
+            bridges_monitor: true,
+            bridges_fetch_relays: true,
+            bridges_update_interval_s: default_bridge_update_interval(),
+            bridges_monitor_interval_s: default_bridge_monitor_interval(),
+            bridges_max_fresh: default_bridge_max_fresh(),
+            bridges_top_n: default_bridge_top_n(),
+            bridges_startup_probe_limit: default_bridge_startup_probe_limit(),
+            bridges_fetch_country: None,
+            backend: default_backend(),
+            aether_mode: default_aether_mode(),
+            aether_protocol: default_aether_protocol(),
+            aether_scan: default_aether_scan(),
+            aether_ip: default_aether_ip(),
+            aether_noize: default_aether_noize(),
+            aether_h2: false,
+            aether_fragment: false,
+            aether_quick_reconnect: true,
+            aether_peer: None,
+            aether_exit_loc: None,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct UiState {
+    engine: String,
+    managed: bool,
+    snapshot: Option<Snapshot>,
+    logs: Vec<String>,
+    config_path: String,
+    settings: Settings,
+    error: Option<String>,
+    version: String,
+    binary_path: Option<String>,
+    demo: bool,
+    mobile: bool,
+}
+
+#[derive(Serialize)]
+struct ExitCheck {
+    ip: String,
+    is_tor: bool,
+    latency_ms: u64,
+}
+
+#[derive(Deserialize)]
+struct TorProjectAnswer {
+    #[serde(rename = "IP", alias = "ip")]
+    ip: String,
+    #[serde(rename = "IsTor", alias = "is_tor")]
+    is_tor: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Paths and configuration
+// ---------------------------------------------------------------------------
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+fn user_config_path() -> PathBuf {
+    if let Some(value) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !value.is_empty() {
+            return PathBuf::from(value).join("torbor/config.toml");
+        }
+    }
+    home_dir().join(".config/torbor/config.toml")
+}
+
+fn default_status_path() -> PathBuf {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    let uid = unsafe { libc::geteuid() };
+    runtime.join(format!("torbor-{uid}")).join("status.json")
+}
+
+fn search_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+        }
+    }
+    roots
+}
+
+fn find_upward(start: &Path, relative: &Path) -> Option<PathBuf> {
+    for ancestor in start.ancestors() {
+        let candidate = ancestor.join(relative);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Mirrors the resolution order documented in the README:
+/// TORBOR_CONFIG → /etc/torbor → examples/torbor.toml → ~/.config/torbor.
+fn resolve_config() -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    if let Some(path) = ANDROID_CONFIG.get() {
+        return Ok(path.clone());
+    }
+
+    if let Some(value) = std::env::var_os("TORBOR_CONFIG") {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "TORBOR_CONFIG points to {}, which does not exist",
+            path.display()
+        ));
+    }
+
+    let system = PathBuf::from("/etc/torbor/config.toml");
+    if system.is_file() {
+        return Ok(system);
+    }
+
+    let example = Path::new("examples/torbor.toml");
+    for root in search_roots() {
+        if let Some(found) = find_upward(&root, example) {
+            return Ok(found);
+        }
+    }
+
+    let user = user_config_path();
+    if !user.is_file() {
+        if let Some(parent) = user.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+        }
+        fs::write(&user, DEFAULT_CONFIG)
+            .map_err(|err| format!("failed to create {}: {err}", user.display()))?;
+    }
+    Ok(user)
+}
+
+struct ConfigInfo {
+    path: PathBuf,
+    value: Option<toml::Value>,
+    error: Option<String>,
+}
+
+fn load_config_info() -> ConfigInfo {
+    match resolve_config() {
+        Ok(path) => match fs::read_to_string(&path) {
+            Ok(raw) => match toml::from_str::<toml::Value>(&raw) {
+                Ok(value) => ConfigInfo {
+                    path,
+                    value: Some(value),
+                    error: None,
+                },
+                Err(err) => ConfigInfo {
+                    path,
+                    value: None,
+                    error: Some(format!("invalid configuration: {err}")),
+                },
+            },
+            Err(err) => ConfigInfo {
+                path,
+                value: None,
+                error: Some(format!("failed to read configuration: {err}")),
+            },
+        },
+        Err(err) => ConfigInfo {
+            path: user_config_path(),
+            value: None,
+            error: Some(err),
+        },
+    }
+}
+
+fn settings_from(value: Option<&toml::Value>) -> Settings {
+    let mut settings = Settings::default();
+    let Some(root) = value else {
+        return settings;
+    };
+
+    if let Some(tor) = root.get("tor") {
+        if let Some(lanes) = tor.get("lanes").and_then(toml::Value::as_integer) {
+            settings.lanes = lanes.clamp(1, 16) as usize;
+        }
+        if let Some(mode) = tor.get("connect_mode").and_then(toml::Value::as_str) {
+            settings.connect_mode = if mode.eq_ignore_ascii_case("strict") {
+                "strict".to_owned()
+            } else {
+                "optimistic".to_owned()
+            };
+        }
+        if let Some(timeout) = tor
+            .get("connect_timeout_s")
+            .and_then(toml::Value::as_integer)
+        {
+            settings.connect_timeout_s = timeout.clamp(3, 300) as u64;
+        }
+        if let Some(attempts) = tor
+            .get("connect_attempts")
+            .and_then(toml::Value::as_integer)
+        {
+            settings.connect_attempts = attempts.clamp(1, 8) as usize;
+        }
+        if let Some(prewarm) = tor.get("prewarm").and_then(toml::Value::as_bool) {
+            settings.prewarm = prewarm;
+        }
+    }
+
+    if let Some(listen) = root
+        .get("socks")
+        .and_then(|socks| socks.get("listen"))
+        .and_then(toml::Value::as_str)
+    {
+        settings.socks_listen = listen.to_owned();
+    }
+
+    if let Some(targets) = root
+        .get("log")
+        .and_then(|log| log.get("log_targets"))
+        .and_then(toml::Value::as_bool)
+    {
+        settings.log_targets = targets;
+    }
+
+    if let Some(engine) = root.get("engine") {
+        let pick = |key: &str, allowed: &[&str], fallback: &str| -> String {
+            engine
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|value| allowed.iter().any(|item| item.eq_ignore_ascii_case(value)))
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| fallback.to_owned())
+        };
+        settings.backend = pick("backend", &["tor", "aether"], "tor");
+        settings.aether_mode = pick(
+            "aether_mode",
+            &["aether", "aether-tor", "tor-aether"],
+            "aether",
+        );
+        settings.aether_protocol = pick(
+            "aether_protocol",
+            &["masque", "wg", "gool", "mim"],
+            "masque",
+        );
+        settings.aether_scan = pick(
+            "aether_scan",
+            &["turbo", "balanced", "thorough", "verified", "ironclad"],
+            "balanced",
+        );
+        settings.aether_ip = pick("aether_ip", &["v4", "v6", "dual"], "v4");
+        settings.aether_noize = pick(
+            "aether_noize",
+            &["default", "off", "light", "firewall", "balanced", "gfw", "aggressive"],
+            "default",
+        );
+        if let Some(value) = engine.get("aether_h2").and_then(toml::Value::as_bool) {
+            settings.aether_h2 = value;
+        }
+        if let Some(value) = engine
+            .get("aether_fragment")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.aether_fragment = value;
+        }
+        if let Some(value) = engine
+            .get("aether_quick_reconnect")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.aether_quick_reconnect = value;
+        }
+        settings.aether_peer = engine
+            .get("aether_peer")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        settings.aether_exit_loc = engine
+            .get("aether_exit_loc")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+    }
+
+    if let Some(tun) = root.get("tun") {
+        if let Some(enabled) = tun.get("enabled").and_then(toml::Value::as_bool) {
+            settings.tun_enabled = enabled;
+        }
+        if let Some(kill_switch) = tun.get("kill_switch").and_then(toml::Value::as_bool) {
+            settings.tun_kill_switch = kill_switch;
+        }
+    }
+
+    if let Some(bridges) = root.get("bridges") {
+        if let Some(enabled) = bridges.get("enabled").and_then(toml::Value::as_bool) {
+            settings.bridges_enabled = enabled;
+        }
+        if let Some(mode) = bridges.get("mode").and_then(toml::Value::as_str) {
+            settings.bridges_mode = if mode.eq_ignore_ascii_case("manual") {
+                "manual".to_owned()
+            } else {
+                "auto".to_owned()
+            };
+        }
+        settings.bridges_selected = bridges
+            .get("selected")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned);
+        if let Some(include) = bridges
+            .get("include_builtin")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.bridges_include_builtin = include;
+        }
+        if let Some(value) = bridges.get("auto_update").and_then(toml::Value::as_bool) {
+            settings.bridges_auto_update = value;
+        }
+        if let Some(value) = bridges.get("monitor").and_then(toml::Value::as_bool) {
+            settings.bridges_monitor = value;
+        }
+        if let Some(value) = bridges
+            .get("fetch_relays")
+            .and_then(toml::Value::as_bool)
+        {
+            settings.bridges_fetch_relays = value;
+        }
+        if let Some(value) = bridges
+            .get("update_interval_s")
+            .and_then(toml::Value::as_integer)
+        {
+            settings.bridges_update_interval_s = value.clamp(300, 7 * 86_400) as u64;
+        }
+        if let Some(value) = bridges
+            .get("monitor_interval_s")
+            .and_then(toml::Value::as_integer)
+        {
+            settings.bridges_monitor_interval_s = value.clamp(60, 86_400) as u64;
+        }
+        if let Some(value) = bridges.get("max_fresh").and_then(toml::Value::as_integer) {
+            settings.bridges_max_fresh = value.clamp(4, 64) as usize;
+        }
+        if let Some(value) = bridges.get("top_n").and_then(toml::Value::as_integer) {
+            settings.bridges_top_n = value.clamp(1, 6) as usize;
+        }
+        if let Some(value) = bridges
+            .get("startup_probe_limit")
+            .and_then(toml::Value::as_integer)
+        {
+            settings.bridges_startup_probe_limit = value.clamp(0, 12) as usize;
+        }
+        settings.bridges_fetch_country = bridges
+            .get("fetch_country")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .map(|code| code.to_ascii_uppercase());
+    }
+    if let Some(lines) = root
+        .get("tor")
+        .and_then(|tor| tor.get("bridges"))
+        .and_then(toml::Value::as_array)
+    {
+        settings.bridge_lines = lines
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+    }
+
+    settings
+}
+
+fn status_path_from(value: Option<&toml::Value>) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(path) = ANDROID_STATUS.get() {
+        return path.clone();
+    }
+
+    value
+        .and_then(|root| root.get("status"))
+        .and_then(|status| status.get("path"))
+        .and_then(toml::Value::as_str)
+        .map(|raw| {
+            let path = PathBuf::from(raw);
+            if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(path)
+            }
+        })
+        .unwrap_or_else(default_status_path)
+}
+
+fn current_status_path() -> PathBuf {
+    let value = resolve_config()
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+    status_path_from(value.as_ref())
+}
+
+// ---------------------------------------------------------------------------
+// Binary and process helpers
+// ---------------------------------------------------------------------------
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::metadata(path) {
+        Ok(meta) => meta.is_file() && meta.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+/// Finds `torbor`, preferring a release build (Arti is much faster there).
+fn find_binary() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("TORBOR_BIN") {
+        let path = PathBuf::from(value);
+        if is_executable(&path) {
+            return Some(path);
+        }
+    }
+
+    let relatives = ["target/release/torbor", "target/debug/torbor"];
+    for root in search_roots() {
+        for ancestor in root.ancestors() {
+            for relative in relatives {
+                let candidate = ancestor.join(relative);
+                if is_executable(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
+    for fixed in ["/usr/local/bin/torbor", "/usr/bin/torbor"] {
+        let path = PathBuf::from(fixed);
+        if is_executable(&path) {
+            return Some(path);
+        }
+    }
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("torbor");
+            if is_executable(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    let Ok(raw) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The process name is parenthesized and may contain spaces; the state
+    // character is the first field after the closing parenthesis.
+    let Some((_, rest)) = raw.rsplit_once(')') else {
+        return false;
+    };
+    let state = rest.split_whitespace().next().unwrap_or("");
+    !matches!(state, "Z" | "X" | "x")
+}
+
+fn pid_is_torbor(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/comm"))
+        .map(|name| name.trim().starts_with("torbor"))
+        .unwrap_or(false)
+}
+
+fn read_snapshot(path: &Path) -> Option<Snapshot> {
+    let raw = fs::read(path).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn pump<R>(reader: R, inner: Arc<Mutex<Inner>>)
+where
+    R: std::io::Read + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let reader = BufReader::new(reader);
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut guard = lock(&inner);
+            if guard.log.len() >= LOG_CAP {
+                guard.log.pop_front();
+            }
+            guard.log.push_back(line);
+        }
+    });
+}
+
+fn push_log(inner: &mut Inner, message: impl AsRef<str>) {
+    if inner.log.len() >= LOG_CAP {
+        inner.log.pop_front();
+    }
+    inner
+        .log
+        .push_back(format!("{}  INFO torbor-ui: {}", iso_now(), message.as_ref()));
+}
+
+fn log_line(inner: &Arc<Mutex<Inner>>, message: impl AsRef<str>) {
+    let mut guard = lock(inner);
+    push_log(&mut guard, message);
+}
+
+// ---------------------------------------------------------------------------
+// Engine lifecycle
+// ---------------------------------------------------------------------------
+
+#[cfg(not(target_os = "android"))]
+fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
+    {
+        let mut guard = lock(inner);
+        if let Some(child) = guard.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) | Err(_) => guard.child = None,
+            }
+        }
+    }
+
+    let config = resolve_config()?;
+    let value = fs::read_to_string(&config)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+    let status_path = status_path_from(value.as_ref());
+    if let Some(snapshot) = read_snapshot(&status_path) {
+        if snapshot.pid != std::process::id()
+            && pid_alive(snapshot.pid)
+            && pid_is_torbor(snapshot.pid)
+        {
+            return Err(
+                "the engine is already running outside the app; stop it from the dashboard first"
+                    .to_owned(),
+            );
+        }
+    }
+
+    let binary = find_binary().ok_or_else(|| {
+        "cannot find the torbor binary; build it with `cargo build --release`".to_owned()
+    })?;
+
+    let mut child = Command::new(&binary)
+        .arg("core")
+        .arg("--config")
+        .arg(&config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("failed to start {}: {err}", binary.display()))?;
+
+    let pid = child.id();
+    if let Some(stdout) = child.stdout.take() {
+        pump(stdout, inner.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        pump(stderr, inner.clone());
+    }
+
+    let mut guard = lock(inner);
+    guard.error = None;
+    guard.stopping = false;
+    guard.child = Some(child);
+    push_log(
+        &mut guard,
+        format!("engine started pid={pid} config={}", config.display()),
+    );
+    Ok(())
+}
+
+fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
+    let status_path = current_status_path();
+
+    let (managed_pid, external_pid) = {
+        let mut guard = lock(inner);
+        guard.stopping = true;
+        guard.error = None;
+        let managed = guard.child.as_ref().map(|child| child.id());
+        let external = if managed.is_none() {
+            read_snapshot(&status_path)
+                .filter(|snapshot| {
+                    pid_alive(snapshot.pid)
+                        && snapshot.pid != std::process::id()
+                        && pid_is_torbor(snapshot.pid)
+                })
+                .map(|snapshot| snapshot.pid)
+        } else {
+            None
+        };
+        (managed, external)
+    };
+
+    let pid = managed_pid.or(external_pid);
+    let Some(pid) = pid else {
+        lock(inner).stopping = false;
+        log_line(inner, "engine is already stopped");
+        return Ok(());
+    };
+
+    unsafe {
+        libc::kill(pid as i32, libc::SIGTERM);
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let exited = {
+            let mut guard = lock(inner);
+            match guard.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => true,
+                    Ok(None) => false,
+                },
+                None => !pid_alive(pid),
+            }
+        };
+        if exited || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
+    if pid_alive(pid) {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    {
+        let mut guard = lock(inner);
+        if let Some(mut child) = guard.child.take() {
+            let _ = child.wait();
+        }
+        guard.stopping = false;
+    }
+
+    let _ = fs::remove_file(&status_path);
+    log_line(inner, format!("engine stopped pid={pid}"));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// State snapshot for the web view
+// ---------------------------------------------------------------------------
+
+fn build_state(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::build_state(inner)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        build_state_desktop(inner)
+    }
+}
+
+fn build_state_desktop(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
+    // Reap a managed child that exited between polls.
+    {
+        let mut guard = lock(inner);
+        let mut exited = None;
+        if let Some(child) = guard.child.as_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some(status),
+                Ok(None) => {}
+                Err(err) => {
+                    guard.error = Some(format!("failed to query the engine process: {err}"));
+                }
+            }
+        }
+        if let Some(status) = exited {
+            let requested = guard.stopping;
+            guard.child = None;
+            if !requested {
+                if let Some(code) = status.code() {
+                    if code != 0 {
+                        guard.error = Some(format!("the engine exited with status {code}"));
+                    }
+                } else {
+                    guard.error = Some("the engine was terminated unexpectedly".to_owned());
+                }
+            }
+        }
+    }
+
+    let config = load_config_info();
+    let mut error = config.error.clone();
+    let settings = settings_from(config.value.as_ref());
+    let status_path = status_path_from(config.value.as_ref());
+    let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
+        snapshot.pid != std::process::id()
+            && pid_alive(snapshot.pid)
+            && pid_is_torbor(snapshot.pid)
+    });
+
+    let (managed, managed_pid, engine_error) = {
+        let guard = lock(inner);
+        (
+            guard.child.is_some(),
+            guard.child.as_ref().map(|child| child.id()),
+            guard.error.clone(),
+        )
+    };
+
+    let snapshot = match (managed_pid, live_snapshot) {
+        (Some(pid), Some(mut snapshot)) if snapshot.pid == pid => {
+            snapshot.running = true;
+            Some(snapshot)
+        }
+        // The previous status file belongs to a dead instance; wait for the
+        // freshly spawned engine to publish its own.
+        (Some(_), _) => None,
+        (None, Some(mut snapshot)) => {
+            snapshot.running = true;
+            Some(snapshot)
+        }
+        (None, None) => None,
+    };
+
+    let engine = if managed {
+        match snapshot.as_ref().map(|snapshot| snapshot.state.as_str()) {
+            Some("ready") => "running",
+            _ => "starting",
+        }
+    } else if snapshot.is_some() {
+        "external"
+    } else if engine_error.is_some() {
+        "error"
+    } else {
+        "stopped"
+    };
+
+    if error.is_none() && engine == "error" {
+        error = engine_error;
+    }
+
+    if !managed {
+        if let Some(snapshot) = snapshot.as_ref() {
+            let marker = format!("external engine pid={}", snapshot.pid);
+            let mut guard = lock(inner);
+            if !guard.log.iter().any(|line| line.contains(&marker)) {
+                push_log(&mut guard, format!("attached to {marker}"));
+            }
+        }
+    }
+
+    let logs = {
+        let guard = lock(inner);
+        guard.log.iter().cloned().collect::<Vec<_>>()
+    };
+
+    Ok(UiState {
+        engine: engine.to_owned(),
+        managed,
+        snapshot,
+        logs,
+        config_path: config.path.display().to_string(),
+        settings,
+        error,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        binary_path: find_binary().map(|path| path.display().to_string()),
+        demo: false,
+        mobile: cfg!(target_os = "android"),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Settings writer (toml_edit keeps comments and unknown keys intact)
+// ---------------------------------------------------------------------------
+
+fn parse_listen(raw: &str) -> Result<SocketAddr, String> {
+    let trimmed = raw.trim();
+    if let Ok(address) = trimmed.parse::<SocketAddr>() {
+        if address.port() == 0 {
+            return Err("the listen port must not be 0".to_owned());
+        }
+        return Ok(address);
+    }
+    if let Some((host, port)) = trimmed.rsplit_once(':') {
+        if host.eq_ignore_ascii_case("localhost") {
+            let address = format!("127.0.0.1:{port}")
+                .parse::<SocketAddr>()
+                .map_err(|_| format!("`{raw}` is not a valid listen address"))?;
+            if address.port() == 0 {
+                return Err("the listen port must not be 0".to_owned());
+            }
+            return Ok(address);
+        }
+    }
+    Err(format!("`{raw}` is not a valid listen address"))
+}
+
+fn ensure_table<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    name: &str,
+) -> Result<&'a mut toml_edit::Table, String> {
+    if !document.as_table().contains_key(name) {
+        document
+            .as_table_mut()
+            .insert(name, toml_edit::Item::Table(toml_edit::Table::new()));
+    }
+    document
+        .get_mut(name)
+        .and_then(|item| item.as_table_mut())
+        .ok_or_else(|| format!("`{name}` must be a TOML table in the configuration"))
+}
+
+fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG.to_owned());
+    let mut document = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| format!("cannot edit {}: {err}", path.display()))?;
+
+    let listen = parse_listen(&settings.socks_listen)?;
+
+    {
+        use toml_edit::value;
+
+        let tor = ensure_table(&mut document, "tor")?;
+        tor["lanes"] = value(settings.lanes.clamp(1, 16) as i64);
+        tor["connect_mode"] = value(if settings.connect_mode == "strict" {
+            "strict"
+        } else {
+            "optimistic"
+        });
+        tor["connect_timeout_s"] = value(settings.connect_timeout_s.clamp(3, 300) as i64);
+        tor["connect_attempts"] = value(settings.connect_attempts.clamp(1, 8) as i64);
+        tor["prewarm"] = value(settings.prewarm);
+
+        let socks = ensure_table(&mut document, "socks")?;
+        socks["listen"] = value(listen.to_string());
+        // The desktop UI warns before saving a non-loopback listener.
+        socks["allow_non_loopback"] = value(!listen.ip().is_loopback());
+
+        let log = ensure_table(&mut document, "log")?;
+        log["log_targets"] = value(settings.log_targets);
+
+        let engine = ensure_table(&mut document, "engine")?;
+        engine["backend"] = value(if settings.backend == "aether" {
+            "aether"
+        } else {
+            "tor"
+        });
+        engine["aether_mode"] = value(match settings.aether_mode.as_str() {
+            "aether-tor" => "aether-tor",
+            "tor-aether" => "tor-aether",
+            _ => "aether",
+        });
+        engine["aether_protocol"] = value(match settings.aether_protocol.as_str() {
+            "wg" => "wg",
+            "gool" => "gool",
+            "mim" => "mim",
+            _ => "masque",
+        });
+        engine["aether_scan"] = value(match settings.aether_scan.as_str() {
+            "turbo" => "turbo",
+            "thorough" => "thorough",
+            "verified" => "verified",
+            "ironclad" => "ironclad",
+            _ => "balanced",
+        });
+        engine["aether_ip"] = value(match settings.aether_ip.as_str() {
+            "v6" => "v6",
+            "dual" => "dual",
+            _ => "v4",
+        });
+        engine["aether_noize"] = value(
+            match settings.aether_noize.as_str() {
+                "off" => "off",
+                "light" => "light",
+                "firewall" => "firewall",
+                "balanced" => "balanced",
+                "gfw" => "gfw",
+                "aggressive" => "aggressive",
+                _ => "default",
+            },
+        );
+        engine["aether_h2"] = value(settings.aether_h2);
+        engine["aether_fragment"] = value(settings.aether_fragment);
+        engine["aether_quick_reconnect"] = value(settings.aether_quick_reconnect);
+        let peer = settings
+            .aether_peer
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        match peer {
+            Some(peer) => engine["aether_peer"] = value(peer),
+            None => {
+                engine.remove("aether_peer");
+            }
+        }
+        let exit_loc = settings
+            .aether_exit_loc
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        match exit_loc {
+            Some(loc) => engine["aether_exit_loc"] = value(loc),
+            None => {
+                engine.remove("aether_exit_loc");
+            }
+        }
+
+        let tun = ensure_table(&mut document, "tun")?;
+        tun["enabled"] = value(settings.tun_enabled);
+        tun["kill_switch"] = value(settings.tun_kill_switch);
+
+        let bridge_lines: Vec<String> = settings
+            .bridge_lines
+            .iter()
+            .map(|line| line.trim().to_owned())
+            .filter(|line| !line.is_empty())
+            .collect();
+        let tor = ensure_table(&mut document, "tor")?;
+        if bridge_lines.is_empty() {
+            tor.remove("bridges");
+        } else {
+            let mut array = toml_edit::Array::new();
+            for line in &bridge_lines {
+                array.push(line.as_str());
+            }
+            tor["bridges"] = value(array);
+        }
+
+        let bridges = ensure_table(&mut document, "bridges")?;
+        bridges["enabled"] = value(settings.bridges_enabled);
+        bridges["mode"] = value(if settings.bridges_mode == "manual" {
+            "manual"
+        } else {
+            "auto"
+        });
+        bridges["include_builtin"] = value(settings.bridges_include_builtin);
+        let selected = settings
+            .bridges_selected
+            .as_deref()
+            .map(str::trim)
+            .filter(|line| !line.is_empty());
+        match selected {
+            Some(line) => bridges["selected"] = value(line),
+            None => {
+                bridges.remove("selected");
+            }
+        }
+        bridges["auto_update"] = value(settings.bridges_auto_update);
+        bridges["monitor"] = value(settings.bridges_monitor);
+        bridges["fetch_relays"] = value(settings.bridges_fetch_relays);
+        bridges["update_interval_s"] = value(
+            settings.bridges_update_interval_s.clamp(300, 7 * 86_400) as i64,
+        );
+        bridges["monitor_interval_s"] =
+            value(settings.bridges_monitor_interval_s.clamp(60, 86_400) as i64);
+        bridges["max_fresh"] = value(settings.bridges_max_fresh.clamp(4, 64) as i64);
+        bridges["top_n"] = value(settings.bridges_top_n.clamp(1, 6) as i64);
+        bridges["startup_probe_limit"] =
+            value(settings.bridges_startup_probe_limit.clamp(0, 12) as i64);
+        let country = settings
+            .bridges_fetch_country
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .map(str::to_ascii_uppercase);
+        match country {
+            Some(code) => bridges["fetch_country"] = value(code),
+            None => {
+                bridges.remove("fetch_country");
+            }
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
+    }
+
+    let previous_mode = fs::metadata(path).ok().map(|meta| {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode()
+    });
+
+    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
+    fs::write(&temporary, document.to_string())
+        .map_err(|err| format!("failed to write {}: {err}", temporary.display()))?;
+
+    if let Some(mode) = previous_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(mode));
+    }
+
+    fs::rename(&temporary, path)
+        .map_err(|err| format!("failed to replace {}: {err}", path.display()))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Exit check through the local Tor SOCKS port
+// ---------------------------------------------------------------------------
+
+fn socks_password(root: Option<&toml::Value>) -> Result<Option<String>, String> {
+    let Some(socks) = root.and_then(|value| value.get("socks")) else {
+        return Ok(None);
+    };
+
+    if let Some(file) = socks
+        .get("password_file")
+        .and_then(toml::Value::as_str)
+    {
+        let raw = fs::read_to_string(file)
+            .map_err(|err| format!("cannot read password file {file}: {err}"))?;
+        let password = raw.trim();
+        if password.is_empty() {
+            return Err(format!("password file {file} is empty"));
+        }
+        return Ok(Some(password.to_owned()));
+    }
+
+    Ok(socks
+        .get("password")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned))
+}
+
+fn url_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(*byte, b'-' | b'.' | b'_' | b'~');
+        if keep {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn probe_address(raw: &str) -> Result<String, String> {
+    // A wildcard bind is reachable through loopback, which is more reliable
+    // than connecting to 0.0.0.0 or [::] directly.
+    let declared = parse_listen(raw)?;
+    if declared.ip().is_unspecified() {
+        let loopback = match declared.ip() {
+            IpAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        };
+        return Ok(SocketAddr::new(loopback, declared.port()).to_string());
+    }
+    Ok(declared.to_string())
+}
+
+async fn run_exit_check() -> Result<ExitCheck, String> {
+    let config = load_config_info();
+    let settings = settings_from(config.value.as_ref());
+    let listen = probe_address(&settings.socks_listen)?;
+
+    let username = config
+        .value
+        .as_ref()
+        .and_then(|value| value.get("socks"))
+        .and_then(|socks| socks.get("username"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("torbor");
+
+    let backend_aether = config
+        .value
+        .as_ref()
+        .and_then(|value| value.get("engine"))
+        .and_then(|engine| engine.get("backend"))
+        .and_then(toml::Value::as_str)
+        .is_some_and(|backend| backend.eq_ignore_ascii_case("aether"));
+
+    let proxy_url = if backend_aether {
+        // Aether's local SOCKS5 listener has no authentication.
+        format!("socks5h://{listen}")
+    } else {
+        match socks_password(config.value.as_ref())? {
+            Some(password) => format!(
+                "socks5h://{}:{}@{}",
+                url_encode(username),
+                url_encode(&password),
+                listen
+            ),
+            None => format!("socks5h://{listen}"),
+        }
+    };
+
+    let proxy = reqwest::Proxy::all(proxy_url.as_str())
+        .map_err(|err| format!("invalid SOCKS proxy {listen}: {err}"))?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(35))
+        .build()
+        .map_err(|err| format!("failed to create the HTTP client: {err}"))?;
+
+    let started = Instant::now();
+    let response = client
+        .get(CHECK_URL)
+        .send()
+        .await
+        .map_err(|err| {
+            format!(
+                "could not reach Tor through {listen}: {}",
+                err.without_url()
+            )
+        })?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "check.torproject.org answered with HTTP {}",
+            response.status().as_u16()
+        ));
+    }
+
+    let answer: TorProjectAnswer = response
+        .json()
+        .await
+        .map_err(|err| format!("unexpected answer from check.torproject.org: {err}"))?;
+
+    Ok(ExitCheck {
+        ip: answer.ip,
+        is_tor: answer.is_tor,
+        latency_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Timestamps for UI log lines (compact ISO-8601, UTC)
+// ---------------------------------------------------------------------------
+
+fn iso_now() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let days = (seconds / 86_400) as i64;
+    let rest = seconds % 86_400;
+    let (hour, minute, second) = (rest / 3_600, (rest % 3_600) / 60, rest % 60);
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    // Howard Hinnant's days → civil date algorithm.
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = (z - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let mp = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+// ---------------------------------------------------------------------------
+// Tauri commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command(async)]
+fn get_state(state: State<'_, AppState>) -> Result<UiState, String> {
+    build_state(&state.inner)
+}
+
+#[tauri::command]
+async fn start_engine(state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::start_engine(&state.inner)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let inner = state.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || start_impl(&inner))
+            .await
+            .map_err(|err| format!("start task failed: {err}"))?
+    }
+}
+
+#[tauri::command]
+async fn stop_engine(state: State<'_, AppState>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::stop_engine(&state.inner).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let inner = state.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || stop_impl(&inner))
+            .await
+            .map_err(|err| format!("stop task failed: {err}"))?
+    }
+}
+
+#[tauri::command(async)]
+fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    let path = resolve_config()?;
+    write_settings(&path, &settings)?;
+    log_line(
+        &state.inner,
+        format!("settings saved to {}", path.display()),
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn exit_check() -> Result<ExitCheck, String> {
+    run_exit_check().await
+}
+
+#[tauri::command(async)]
+fn clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+    lock(&state.inner).log.clear();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn open_config() -> Result<(), String> {
+    let path = resolve_config()?;
+    #[cfg(target_os = "android")]
+    {
+        let _ = path;
+        return Err(
+            "the configuration file is not exposed by Android; edit settings in the app".to_owned(),
+        );
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Command::new("xdg-open")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("failed to open {}: {err}", path.display()))?;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+async fn bridges_report() -> Result<serde_json::Value, String> {
+    bridges_json(false, false).await
+}
+
+#[tauri::command]
+async fn bridges_probe() -> Result<serde_json::Value, String> {
+    bridges_json(true, false).await
+}
+
+#[tauri::command]
+async fn bridges_update() -> Result<serde_json::Value, String> {
+    bridges_json(false, true).await
+}
+
+async fn bridges_json(probe: bool, update: bool) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let path = resolve_config()?;
+        let cfg = torbor::config::Config::load(&path)
+            .map_err(|err| format!("invalid configuration: {err:#}"))?;
+        let report = torbor::engine::bridges::report_with(&cfg, probe, update)
+            .await
+            .map_err(|err| format!("bridge ranking failed: {err:#}"))?;
+        serde_json::to_value(report)
+            .map_err(|err| format!("cannot serialize the bridge report: {err}"))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        tauri::async_runtime::spawn_blocking(move || run_bridges_command(probe, update))
+            .await
+            .map_err(|err| format!("bridges task failed: {err}"))?
+    }
+}
+
+#[tauri::command]
+async fn vpn_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let status = mobile::vpn::start(&app).await?;
+        serde_json::to_value(status).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("the Android VPN is not available on this platform".to_owned())
+    }
+}
+
+#[tauri::command]
+async fn vpn_stop(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let status = mobile::vpn::stop(&app).await?;
+        serde_json::to_value(status).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("the Android VPN is not available on this platform".to_owned())
+    }
+}
+
+#[tauri::command]
+async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let status = mobile::vpn::status(&app).await?;
+        serde_json::to_value(status).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("the Android VPN is not available on this platform".to_owned())
+    }
+}
+
+/// Run `torbor bridges [--probe] --json --config <path>` and return its JSON.
+fn run_bridges_command(probe: bool, update: bool) -> Result<serde_json::Value, String> {
+    let binary = find_binary().ok_or_else(|| "the torbor binary was not found".to_owned())?;
+    let path = resolve_config()?;
+    let mut command = Command::new(&binary);
+    command
+        .arg("bridges")
+        .arg("--json")
+        .arg("--config")
+        .arg(&path);
+    if probe {
+        command.arg("--probe");
+    }
+    if update {
+        command.arg("--update");
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = command
+        .output()
+        .map_err(|err| format!("failed to run {}: {err}", binary.display()))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if detail.is_empty() {
+            "torbor bridges failed".to_owned()
+        } else {
+            detail
+        });
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|err| format!("unexpected output from torbor bridges: {err}"))
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // WebKitGTK's DMA-BUF renderer can leave uninitialized GPU memory on
+    // screen (colored horizontal stripes across cards) on some drivers, e.g.
+    // Intel Haswell with Mesa on Wayland. The UI is lightweight, so default
+    // to the shared-memory renderer; users can still override the variable.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    let inner = Arc::new(Mutex::new(Inner::default()));
+
+    #[allow(unused_mut)]
+    let mut builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(mobile::vpn::plugin());
+    }
+    let setup_inner = inner.clone();
+
+    builder
+        .manage(AppState { inner })
+        .setup(move |app| {
+            #[cfg(target_os = "android")]
+            mobile::setup(app, setup_inner.clone())?;
+            #[cfg(not(target_os = "android"))]
+            let _ = (app, &setup_inner);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            start_engine,
+            stop_engine,
+            save_settings,
+            exit_check,
+            clear_logs,
+            open_config,
+            bridges_report,
+            bridges_probe,
+            bridges_update,
+            vpn_start,
+            vpn_stop,
+            vpn_status
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Torbor");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn civil_dates_are_correct() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+    }
+
+    #[test]
+    fn listen_parsing_accepts_ip_and_localhost() {
+        assert_eq!(
+            parse_listen("127.0.0.1:19050").unwrap().to_string(),
+            "127.0.0.1:19050"
+        );
+        assert_eq!(
+            parse_listen("localhost:9050").unwrap().to_string(),
+            "127.0.0.1:9050"
+        );
+        assert!(parse_listen("example.com:9050").is_err());
+        assert!(parse_listen("127.0.0.1:0").is_err());
+    }
+
+    #[test]
+    fn probe_address_maps_wildcards_to_loopback() {
+        assert_eq!(probe_address("0.0.0.0:19050").unwrap(), "127.0.0.1:19050");
+        assert_eq!(probe_address("[::]:19050").unwrap(), "[::1]:19050");
+        assert_eq!(
+            probe_address("192.168.1.5:9050").unwrap(),
+            "192.168.1.5:9050"
+        );
+        assert_eq!(
+            probe_address("localhost:9050").unwrap(),
+            "127.0.0.1:9050"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a running torbor core on the configured SOCKS port"]
+    fn live_exit_check_reaches_tor() {
+        let result = tauri::async_runtime::block_on(run_exit_check()).expect("exit check");
+        assert!(!result.ip.is_empty(), "exit IP should not be empty");
+    }
+
+    #[test]
+    fn settings_round_trip_preserves_comments() {
+        let dir = std::env::temp_dir().join(format!("torbor-ui-test-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            "# keep me\n[tor]\nlanes = 1\n\n[socks]\nlisten = \"127.0.0.1:19050\"\n",
+        )
+        .unwrap();
+
+        let settings = Settings {
+            lanes: 4,
+            connect_mode: "strict".to_owned(),
+            connect_timeout_s: 25,
+            connect_attempts: 3,
+            prewarm: false,
+            socks_listen: "0.0.0.0:19050".to_owned(),
+            log_targets: true,
+            tun_enabled: true,
+            tun_kill_switch: false,
+            bridges_enabled: true,
+            bridges_mode: "manual".to_owned(),
+            bridges_selected: Some(
+                "Bridge 192.0.2.10:443 1111111111111111111111111111111111111111".to_owned(),
+            ),
+            bridges_include_builtin: true,
+            bridge_lines: vec![
+                "Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=abc iat-mode=0".to_owned(),
+            ],
+            bridges_auto_update: true,
+            bridges_monitor: false,
+            bridges_fetch_relays: true,
+            bridges_update_interval_s: 3600,
+            bridges_monitor_interval_s: 600,
+            bridges_max_fresh: 16,
+            bridges_top_n: 4,
+            bridges_startup_probe_limit: 2,
+            bridges_fetch_country: Some("ir".to_owned()),
+            backend: "aether".to_owned(),
+            aether_mode: "aether-tor".to_owned(),
+            aether_protocol: "wg".to_owned(),
+            aether_scan: "thorough".to_owned(),
+            aether_ip: "dual".to_owned(),
+            aether_noize: "gfw".to_owned(),
+            aether_h2: true,
+            aether_fragment: true,
+            aether_quick_reconnect: false,
+            aether_peer: Some("162.159.192.1:2408".to_owned()),
+            aether_exit_loc: Some("!IR,RU".to_owned()),
+        };
+
+        write_settings(&path, &settings).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("# keep me"));
+
+        let parsed: toml::Value = toml::from_str(&raw).unwrap();
+        let read = settings_from(Some(&parsed));
+        assert_eq!(read.lanes, 4);
+        assert_eq!(read.connect_mode, "strict");
+        assert_eq!(read.connect_timeout_s, 25);
+        assert_eq!(read.connect_attempts, 3);
+        assert!(!read.prewarm);
+        assert_eq!(read.socks_listen, "0.0.0.0:19050");
+        assert!(read.log_targets);
+        assert!(read.tun_enabled);
+        assert!(!read.tun_kill_switch);
+        assert_eq!(parsed["socks"]["allow_non_loopback"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["enabled"].as_bool(), Some(true));
+        assert_eq!(parsed["tun"]["kill_switch"].as_bool(), Some(false));
+        assert!(read.bridges_enabled);
+        assert_eq!(read.bridges_mode, "manual");
+        assert_eq!(
+            read.bridges_selected.as_deref(),
+            Some("Bridge 192.0.2.10:443 1111111111111111111111111111111111111111")
+        );
+        assert_eq!(
+            read.bridge_lines,
+            vec!["Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=abc iat-mode=0".to_owned()]
+        );
+        assert_eq!(read.backend, "aether");
+        assert_eq!(read.aether_mode, "aether-tor");
+        assert_eq!(read.aether_protocol, "wg");
+        assert_eq!(read.aether_scan, "thorough");
+        assert_eq!(read.aether_ip, "dual");
+        assert_eq!(read.aether_noize, "gfw");
+        assert!(read.aether_h2);
+        assert!(read.aether_fragment);
+        assert!(!read.aether_quick_reconnect);
+        assert_eq!(read.aether_peer.as_deref(), Some("162.159.192.1:2408"));
+        assert_eq!(read.aether_exit_loc.as_deref(), Some("!IR,RU"));
+
+        // Saving with no custom lines or selection removes those keys.
+        let mut cleared = read.clone();
+        cleared.bridge_lines.clear();
+        cleared.bridges_selected = None;
+        write_settings(&path, &cleared).unwrap();
+        let parsed: toml::Value =
+            toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(parsed["tor"].get("bridges").is_none());
+        assert!(parsed["bridges"].get("selected").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
