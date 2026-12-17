@@ -23,7 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev libgtk-3-dev \
+            build-essential pkg-config clang libclang-dev cmake perl \
+            libssl-dev libgtk-3-dev libsqlite3-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
             libarchive-tools zstd
@@ -134,6 +135,10 @@ jobs:
         run: |
           (cd ui && npm ci)
           (cd ui && npx tauri android init --ci)
+          # CI builds from the official Google/Maven Central repositories.
+          sed -i '/maven\.aliyun\.com/d' \
+            ui/src-tauri/gen/android/build.gradle.kts \
+            ui/src-tauri/gen/android/buildSrc/build.gradle.kts
 
       - name: Build signed Android release
         env:
