@@ -103,7 +103,11 @@ mkdir -p "$OUT"
 
 (
   cd "$OUT"
-  sha256sum torbor-*.pkg.tar.zst torbor-*.apk 2>/dev/null | sort -k2 > SHA256SUMS
+  shopt -s nullglob
+  files=(torbor-*.pkg.tar.zst torbor-*.apk)
+  if (( ${#files[@]} > 0 )); then
+    sha256sum "${files[@]}" | sort -k2 > SHA256SUMS
+  fi
 )
 
 echo "built $PKGFILE ($(du -h "$PKGFILE" | cut -f1))"
