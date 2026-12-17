@@ -306,6 +306,10 @@ mod tests {
         cfg.bridges.enabled = true;
         cfg.bridges.include_builtin = false;
         cfg.bridges.monitor_interval_s = 60;
+        // Make the test independent of whether a PT client is installed.
+        cfg.bridges
+            .pt_paths
+            .insert("obfs4".to_owned(), "/nonexistent/torbor-test-lyrebird".into());
         let raw = bridges::BUILTIN_LINES[0]
             .strip_prefix("Bridge ")
             .unwrap();

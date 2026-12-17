@@ -1180,6 +1180,10 @@ mod tests {
 
         let mut cfg = direct_cfg(&[]);
         cfg.bridges.top_n = 2;
+        // Make the test independent of whether a PT client is installed.
+        cfg.bridges
+            .pt_paths
+            .insert("obfs4".to_owned(), "/nonexistent/torbor-test-lyrebird".into());
         let mut state = ProbeState::default();
         state.fresh.push(FreshBridge {
             line: line.clone(),
