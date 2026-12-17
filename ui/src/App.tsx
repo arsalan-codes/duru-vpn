@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { backend } from "./bridge";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
 import { MobileNav } from "./components/MobileNav";
 import { Titlebar } from "./components/Titlebar";
 import { Spinner, Toast } from "./components/ui";
-import { engineInfo, errorText, stateLabel } from "./format";
+import { engineInfo, errorText, parseListen, stateLabel } from "./format";
 import { Icon } from "./icons";
-import { initialLang, makeT } from "./i18n";
-import type { Key, Lang } from "./i18n";
+import { translate as t } from "./i18n";
+import type { Key } from "./i18n";
 import { Dashboard } from "./pages/Dashboard";
 import { LogsPage } from "./pages/Logs";
 import { SettingsPage } from "./pages/Settings";
@@ -21,18 +21,14 @@ const titles: Record<Page, [Key, Key]> = {
 };
 
 export default function App() {
-  const [lang, setLang] = useState<Lang>(() => {
-    const param = new URLSearchParams(window.location.search).get("lang");
-    return param === "en" || param === "fa" ? param : initialLang();
-  });
-  const t = useMemo(() => makeT(lang), [lang]);
-
   const [data, setData] = useState<UiState | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(() => {
     const hash = window.location.hash.replace("#", "");
     return hash === "settings" || hash === "logs" ? hash : "dashboard";
   });
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const [busy, setBusy] = useState<Busy>(null);
   const [toast, setToast] = useState<{
     kind: ToastKind;
@@ -44,17 +40,25 @@ export default function App() {
   const [draft, setDraft] = useState<Settings | null>(null);
   const [dirty, setDirty] = useState(false);
 
+  const [editingText, setEditingText] = useState(false);
+  const [closePending, setClosePending] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const draftRevision = useRef(0);
   const dirtyRef = useRef(false);
+  const busyRef = useRef<Busy>(null);
+  const stateEpoch = useRef(0);
+  const dataRef = useRef<UiState | null>(null);
+  const saveRef = useRef(false);
+
+  const updateBusy = useCallback((value: Busy) => {
+    busyRef.current = value;
+    setBusy(value);
+  }, []);
   const toastTimer = useRef<number | undefined>(undefined);
   const actionSeq = useRef(0);
 
   useEffect(() => {
-    document.documentElement.lang = lang;
-    document.documentElement.dir = lang === "fa" ? "rtl" : "ltr";
-    localStorage.setItem("torbor.lang", lang);
-  }, [lang]);
-
-  useEffect(() => {
+    setEditingText(false);
     const suffix = `${window.location.search}#${page}`;
     try {
       window.history.replaceState(
@@ -78,6 +82,7 @@ export default function App() {
   }, []);
 
   const applyState = useCallback((next: UiState) => {
+    dataRef.current = next;
     setData(next);
     setFatal(null);
     setDraft((current) =>
@@ -87,7 +92,9 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      applyState(await backend.getState());
+      const epoch = stateEpoch.current;
+      const next = await backend.getState(pageRef.current !== "dashboard");
+      if (epoch === stateEpoch.current) applyState(next);
     } catch (error) {
       setFatal(errorText(error));
     }
@@ -99,8 +106,9 @@ export default function App() {
 
     const tick = async () => {
       try {
-        const next = await backend.getState();
-        if (alive) applyState(next);
+        const epoch = stateEpoch.current;
+        const next = await backend.getState(pageRef.current !== "dashboard");
+        if (alive && epoch === stateEpoch.current) applyState(next);
       } catch (error) {
         if (alive) setFatal(errorText(error));
       } finally {
@@ -147,44 +155,44 @@ export default function App() {
   );
 
   const start = useCallback(async () => {
+    if (busyRef.current || dirtyRef.current) return;
     const seq = ++actionSeq.current;
-    setBusy("start");
+    stateEpoch.current++;
+    updateBusy("start");
+    setExit(null);
+    setExitError(null);
     try {
       await backend.startEngine();
-      if (actionSeq.current !== seq) return;
-      showToast("ok", t("toast.started"));
-      await refresh();
+      if (actionSeq.current === seq) await refresh();
     } catch (error) {
       if (actionSeq.current === seq) showToast("error", errorText(error));
     } finally {
-      setBusy((current) =>
-        current === "start" && actionSeq.current === seq ? null : current,
-      );
+      if (actionSeq.current === seq) updateBusy(null);
     }
-  }, [refresh, showToast, t]);
+  }, [refresh, showToast, updateBusy]);
 
   const stop = useCallback(async () => {
+    if (busyRef.current === "stop" || busyRef.current === "save") return;
     const seq = ++actionSeq.current;
-    setBusy("stop");
+    stateEpoch.current++;
+    updateBusy("stop");
     try {
       await backend.stopEngine();
       if (actionSeq.current !== seq) return;
       setExit(null);
       setExitError(null);
-      showToast("ok", t("toast.stopped"));
       await refresh();
     } catch (error) {
       if (actionSeq.current === seq) showToast("error", errorText(error));
     } finally {
-      setBusy((current) =>
-        current === "stop" && actionSeq.current === seq ? null : current,
-      );
+      if (actionSeq.current === seq) updateBusy(null);
     }
-  }, [refresh, showToast, t]);
+  }, [refresh, showToast, updateBusy]);
 
   const test = useCallback(async () => {
     const seq = ++actionSeq.current;
-    setBusy("test");
+    if (busyRef.current) return;
+    updateBusy("test");
     setExitError(null);
     try {
       const result = await backend.exitCheck();
@@ -209,60 +217,119 @@ export default function App() {
       setExitError(errorText(error));
       showToast("error", t("exit.failed"));
     } finally {
-      setBusy((current) =>
-        current === "test" && actionSeq.current === seq ? null : current,
-      );
+      if (actionSeq.current === seq) updateBusy(null);
     }
-  }, [data, showToast, t]);
+  }, [data, showToast, updateBusy]);
 
   const patch = useCallback((value: Partial<Settings>) => {
+    if (busyRef.current === "test") {
+      actionSeq.current++;
+      updateBusy(null);
+    }
+    draftRevision.current++;
+    dirtyRef.current = true;
     setDraft((current) => (current ? { ...current, ...value } : current));
     setDirty(true);
-    dirtyRef.current = true;
+    setSaveError(null);
+  }, [updateBusy]);
+
+  const discard = useCallback(() => {
+    if (saveRef.current || !dataRef.current) return;
+    draftRevision.current++;
+    dirtyRef.current = false;
+    setDraft(dataRef.current.settings);
+    setDirty(false);
+    setSaveError(null);
   }, []);
 
-  const reset = useCallback(() => {
-    if (!data) return;
-    setDraft(data.settings);
-    setDirty(false);
-    dirtyRef.current = false;
-  }, [data]);
+  const listen = draft && parseListen(draft.socks_listen);
+  const validation = listen && (
+    !listen.ok
+      ? "Enter a valid listening address and port."
+      : (draft?.backend === "aether" && !listen.loopback)
+        ? "Aether requires a loopback listening address."
+        : null
+  );
 
-  const save = useCallback(async () => {
-    if (!draft) return;
-    // Invalidate any in-flight start/stop/test continuation before taking
-    // over the engine for a save/restart.
-    actionSeq.current += 1;
-    setBusy("save");
-    try {
-      await backend.saveSettings(draft);
-      dirtyRef.current = false;
-      setDirty(false);
-      if (data && engineInfo(data).active) {
-        try {
-          await backend.stopEngine();
-          await backend.startEngine();
-        } catch (error) {
-          showToast(
-            "error",
-            `${t("toast.restartFailed")} — ${errorText(error)}`,
-          );
-          await refresh();
-          return;
+  useEffect(() => {
+    if (!draft || !dirty || editingText || validation || saveError || busy) return;
+    const revision = draftRevision.current;
+    const timer = window.setTimeout(async () => {
+      if (busyRef.current || saveRef.current || draftRevision.current !== revision) return;
+      saveRef.current = true;
+      stateEpoch.current++;
+      const current = dataRef.current;
+      const restart = current?.managed && engineInfo(current).active;
+      updateBusy("save");
+
+      try {
+        await backend.saveSettings(draft);
+        stateEpoch.current++;
+        // Keep this revision as the baseline even when a later edit is pending.
+        if (dataRef.current) {
+          dataRef.current = { ...dataRef.current, settings: draft };
         }
-        setExit(null);
-        setExitError(null);
-        showToast("ok", t("toast.restarted"));
-      } else {
-        showToast("ok", t("toast.saved"));
+        if (draftRevision.current === revision) {
+          dirtyRef.current = false;
+          setDirty(false);
+        }
+        if (restart) {
+          setExit(null);
+          setExitError(null);
+          try {
+            await backend.stopEngine();
+            await backend.startEngine();
+          } catch (error) {
+            showToast("error", `Settings saved. Reconnect failed. ${errorText(error)}`);
+          }
+        } else if (current?.engine === "external") {
+          showToast("info", "Settings saved. Restart the external engine to apply them.");
+        }
+        stateEpoch.current++;
+        await refresh();
+      } catch (error) {
+        if (draftRevision.current === revision) setSaveError(errorText(error));
+      } finally {
+        saveRef.current = false;
+        updateBusy(null);
       }
-      await refresh();
-    } catch (error) {
-      showToast("error", errorText(error));
-    } finally {
-      setBusy((current) => (current === "save" ? null : current));
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [busy, dirty, draft, editingText, refresh, saveError, showToast, updateBusy, validation]);
+
+  const nativeDesktop = isTauri && data?.mobile === false;
+  useEffect(() => {
+    if (!nativeDesktop) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void deferWindowClose(() => {
+      if (!active || (!dirtyRef.current && !saveRef.current)) return false;
+      setClosePending(true);
+      setEditingText(false);
+      return true;
+    }).then((cleanup) => {
+      if (active) unlisten = cleanup;
+      else cleanup();
+    }).catch((error) => showToast("error", errorText(error)));
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [nativeDesktop, showToast]);
+
+  useEffect(() => {
+    if (!closePending) return;
+    if (saveError || validation) {
+      setClosePending(false);
+      setPage("settings");
+      return;
     }
-  }, [data, draft, refresh, showToast, t]);
+    if (!dirty && busy !== "save") {
+      setClosePending(false);
+      void closeWindow().catch((error) => showToast("error", errorText(error)));
+    }
+  }, [busy, closePending, dirty, saveError, showToast, validation]);
 
   const clearLogs = useCallback(async () => {
     try {
@@ -334,20 +401,20 @@ export default function App() {
 
       <div className="app-body">
         <main className="main">
-          <header className="page-head">
-            <div className="page-head-copy">
-              <h1>{t(title)}</h1>
-              <p>{t(subtitle)}</p>
-            </div>
-            <div className="page-head-actions">
-              {page !== "dashboard" && (
+          {page !== "dashboard" && (
+            <header className="page-head">
+              <div className="page-head-copy">
+                <h1>{t(title)}</h1>
+                <p>{t(subtitle)}</p>
+              </div>
+              <div className="page-head-actions">
                 <span className="head-state" data-state={info.state}>
                   <span className="live-dot" data-state={info.state} />
                   {stateLabel(t, info.state)}
                 </span>
-              )}
-            </div>
-          </header>
+              </div>
+            </header>
+          )}
 
           <div
             className={`page-body${page === "logs" ? " page-body-logs" : ""}`}
@@ -357,6 +424,8 @@ export default function App() {
                 t={t}
                 data={data}
                 busy={busy}
+                settingsPending={dirty}
+                onMode={(mode) => patch({ backend: mode })}
                 exit={exit}
                 exitError={exitError}
                 onStart={() => void start()}
@@ -375,8 +444,9 @@ export default function App() {
                 dirty={dirty}
                 busy={busy}
                 onPatch={patch}
-                onSave={() => void save()}
-                onReset={reset}
+                onEditText={setEditingText}
+                saveError={saveError || validation || null}
+                onDiscard={discard}
                 onOpenConfig={() => void openConfig()}
                 onCopied={handleCopied}
               />
@@ -395,10 +465,8 @@ export default function App() {
 
       <MobileNav
         t={t}
-        lang={lang}
         page={page}
         onNavigate={setPage}
-        onLang={setLang}
       />
 
       {toast && (

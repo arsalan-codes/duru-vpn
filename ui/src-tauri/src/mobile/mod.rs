@@ -251,8 +251,19 @@ fn finalize_engine(state: &'static EngineState, generation: u64) {
     life.task = None;
     state.running.store(false, Ordering::SeqCst);
     let _ = state.active_tx.send_replace(false);
-    drop(life);
     let _ = state.settled_tx.send_replace(generation);
+}
+
+pub(super) fn validate_proxy(config: &torbor::config::Config) -> Result<(), String> {
+    if config.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST {
+        return Err("Android VPN requires the SOCKS listener on 127.0.0.1".to_owned());
+    }
+    if config.engine.backend != torbor::config::BackendKind::Aether
+        && (config.socks.password.is_some() || config.socks.password_file.is_some())
+    {
+        return Err("Android VPN requires a local SOCKS listener without password authentication".to_owned());
+    }
+    Ok(())
 }
 
 pub fn start_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
@@ -268,6 +279,7 @@ pub fn start_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     let config = resolve_config()?;
     let cfg = torbor::config::Config::load(&config)
         .map_err(|err| format!("invalid configuration: {err:#}"))?;
+    validate_proxy(&cfg)?;
     let status = status_file_path();
     let _ = fs::remove_file(&status);
 
@@ -357,8 +369,9 @@ pub async fn stop_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     // A concurrent stop only waits for the owner of this generation; it must
     // never finalize while the engine task may still be unwinding.
     if already_stopping {
-        let _ = tokio::time::timeout(Duration::from_secs(6), wait_settled).await;
-        return Ok(());
+        return tokio::time::timeout(Duration::from_secs(6), wait_settled)
+            .await
+            .map_err(|_| "the engine is still stopping".to_owned());
     }
 
     // Give the engine's cooperative shutdown a short window first; long
@@ -406,7 +419,9 @@ pub async fn stop_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
             // Most aborts unwind in milliseconds. Wait briefly so the common
             // case returns with a fully settled engine, but never finalize
             // early on timeout.
-            let _ = tokio::time::timeout(Duration::from_secs(2), wait_settled).await;
+            tokio::time::timeout(Duration::from_secs(2), wait_settled)
+                .await
+                .map_err(|_| "the engine is still stopping".to_owned())?;
             if log_stop {
                 log_line(inner, "engine stopped");
             }
@@ -421,7 +436,7 @@ pub async fn stop_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn build_state(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
+pub fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiState, String> {
     let config = super::load_config_info();
     let mut error = config.error.clone();
     let settings = settings_from(config.value.as_ref());
@@ -453,9 +468,11 @@ pub fn build_state(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
         error = engine_error;
     }
 
-    let logs = {
+    let logs = if include_logs {
         let guard = lock(inner);
-        guard.log.iter().cloned().collect::<Vec<_>>()
+        guard.log.iter().cloned().collect()
+    } else {
+        Vec::new()
     };
 
     Ok(UiState {

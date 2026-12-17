@@ -36,6 +36,7 @@ pub struct Config {
 pub enum BackendKind {
     #[default]
     Tor,
+    Auto,
     Aether,
 }
 
@@ -43,6 +44,7 @@ impl BackendKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Tor => "tor",
+            Self::Auto => "auto",
             Self::Aether => "aether",
         }
     }
@@ -613,6 +615,20 @@ impl Config {
     }
 
     pub fn validate(&mut self) -> Result<()> {
+        self.validate_settings()?;
+        std::fs::create_dir_all(&self.paths.data_dir)
+            .with_context(|| format!("failed to create {}", self.paths.data_dir.display()))?;
+        std::fs::create_dir_all(&self.paths.cache_dir)
+            .with_context(|| format!("failed to create {}", self.paths.cache_dir.display()))?;
+        if let Some(parent) = self.status.path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Check edits before writing them, without creating runtime directories.
+    pub fn validate_settings(&mut self) -> Result<()> {
         self.tor.lanes = self.tor.lanes.clamp(1, 16);
         self.tor.connect_timeout_s = self.tor.connect_timeout_s.clamp(3, 300);
         self.tor.connect_attempts = self.tor.connect_attempts.clamp(1, 8);
@@ -688,14 +704,6 @@ impl Config {
         let selected = self.bridges.selected.take().map(|line| line.trim().to_owned());
         self.bridges.selected = selected.filter(|line| !line.is_empty());
 
-        std::fs::create_dir_all(&self.paths.data_dir)
-            .with_context(|| format!("failed to create {}", self.paths.data_dir.display()))?;
-        std::fs::create_dir_all(&self.paths.cache_dir)
-            .with_context(|| format!("failed to create {}", self.paths.cache_dir.display()))?;
-        if let Some(parent) = self.status.path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create {}", parent.display()))?;
-        }
         Ok(())
     }
 }

@@ -157,11 +157,6 @@
   text-wrap: balance;
 }
 
-html[lang="fa"] .hero-title {
-  font-size: 25px;
-  line-height: 1.5;
-  letter-spacing: 0;
-}
 
 .hero-sub {
   margin-top: 9px;
@@ -171,9 +166,6 @@ html[lang="fa"] .hero-title {
   color: var(--text-dim);
 }
 
-html[lang="fa"] .hero-sub {
-  line-height: 1.85;
-}
 
 .hero-actions {
   display: flex;
@@ -1580,10 +1572,6 @@ html[lang="fa"] .hero-sub {
   letter-spacing: -0.03em;
 }
 
-html[lang="fa"] .app-compact .hero-title {
-  font-size: 23px;
-  line-height: 1.45;
-}
 
 .app-compact .hero-sub {
   max-width: 36ch;
@@ -1592,9 +1580,6 @@ html[lang="fa"] .app-compact .hero-title {
   line-height: 1.65;
 }
 
-html[lang="fa"] .app-compact .hero-sub {
-  line-height: 1.8;
-}
 
 .app-compact .hero-warn {
   margin-top: 10px;
@@ -1747,9 +1732,6 @@ html[lang="fa"] .app-compact .hero-sub {
   color: var(--text-faint);
 }
 
-html[lang="fa"] .app-compact .details-card .kv dt {
-  letter-spacing: 0;
-}
 
 .app-compact .details-card .kv dd {
   width: 100%;

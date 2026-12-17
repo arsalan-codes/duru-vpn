@@ -21,6 +21,8 @@ pub struct VpnStatus {
     #[serde(default)]
     pub running: bool,
     #[serde(default)]
+    pub stopping: bool,
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -255,13 +257,11 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_stop(
         .active
         .as_ref()
         .is_some_and(|tunnel| tunnel.generation <= generation);
-    let tunnel = if matches { registry.active.take() } else { None };
-    drop(registry);
-    match tunnel {
-        Some(tunnel) => {
+    if matches {
+        if let Some(tunnel) = &registry.active {
             tunnel.token.cancel();
-            0
         }
-        None => -1,
+        return 0;
     }
+    -1
 }

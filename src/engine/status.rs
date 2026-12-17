@@ -111,38 +111,58 @@ pub struct TunStatus {
     pub dns: String,
 }
 
-/// Owns the background status writer task and removes its status file when the
-/// engine future ends, including when the engine task is dropped or aborted.
+/// Stops publishing before removing the file, even if a writer is in the
+/// middle of an atomic rename on another runtime thread.
 pub(crate) struct WriterGuard {
     task: tokio::task::JoinHandle<()>,
+    writer: Publisher,
+}
+
+#[derive(Clone)]
+pub(crate) struct Publisher {
     path: std::path::PathBuf,
+    closed: Arc<Mutex<bool>>,
 }
 
 impl WriterGuard {
-    pub(crate) fn new(
-        task: tokio::task::JoinHandle<()>,
-        path: impl Into<std::path::PathBuf>,
-    ) -> Self {
-        Self {
-            task,
-            path: path.into(),
-        }
+    pub(crate) fn spawn<F, Fut>(path: impl Into<std::path::PathBuf>, writer: F) -> Self
+    where
+        F: FnOnce(Publisher) -> Fut,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let publisher = Publisher { path: path.into(), closed: Arc::default() };
+        let task = tokio::spawn(writer(publisher.clone()));
+        Self { task, writer: publisher }
     }
 }
 
 impl Drop for WriterGuard {
     fn drop(&mut self) {
         self.task.abort();
-        let _ = std::fs::remove_file(&self.path);
+        let mut closed = self.writer.closed.lock().unwrap_or_else(|err| err.into_inner());
+        *closed = true;
+        let _ = std::fs::remove_file(&self.writer.path);
     }
 }
 
-pub async fn writer(
-    client: Arc<TorClient<EngineRuntime>>,
+impl Publisher {
+    pub(crate) fn write(&self, snapshot: &Snapshot) -> Result<()> {
+        let closed = self.closed.lock().unwrap_or_else(|err| err.into_inner());
+        if *closed {
+            return Ok(());
+        }
+        write_atomic(&self.path, snapshot)
+    }
+}
+
+pub(super) type ActiveRoute = (Arc<TorClient<EngineRuntime>>, Arc<Mutex<BridgesStatus>>);
+
+pub(super) async fn writer(
+    publisher: Publisher,
+    route: tokio::sync::watch::Receiver<Option<ActiveRoute>>,
     cfg: Arc<Config>,
     ready: Arc<AtomicBool>,
     tun_active: Arc<AtomicBool>,
-    bridges: Arc<Mutex<BridgesStatus>>,
     started_at: u64,
 ) {
     let interval = Duration::from_secs(cfg.status.interval_s.clamp(1, 60));
@@ -153,9 +173,10 @@ pub async fn writer(
     loop {
         ticker.tick().await;
 
-        let bootstrap = client.bootstrap_status();
-        let is_ready = ready.load(Ordering::Relaxed);
-        let blockage = bootstrap.blocked();
+        let active = route.borrow().clone();
+        let bootstrap = active.as_ref().map(|(client, _)| client.bootstrap_status());
+        let is_ready = ready.load(Ordering::Acquire);
+        let blockage = bootstrap.as_ref().and_then(|progress| progress.blocked());
         let blocked = sustained_blockage(
             !is_ready && blockage.is_some(),
             &mut blocked_since,
@@ -177,9 +198,9 @@ pub async fn writer(
 
         let tun_enabled = cfg.tun.enabled;
         let tun_is_active = tun_enabled && tun_active.load(Ordering::Relaxed);
-        let bridges_now = bridges
-            .lock()
-            .map(|guard| guard.clone())
+        let bridges_now = active
+            .as_ref()
+            .and_then(|(_, bridges)| bridges.lock().ok().map(|guard| guard.clone()))
             .unwrap_or_default();
         let snapshot = Snapshot {
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -188,8 +209,8 @@ pub async fn writer(
             state: state.to_owned(),
             started_at,
             updated_at: super::unix_now(),
-            bootstrap_fraction: bootstrap.as_frac(),
-            bootstrap_ready: bootstrap.ready_for_traffic(),
+            bootstrap_fraction: bootstrap.as_ref().map_or(0.0, |progress| progress.as_frac()),
+            bootstrap_ready: is_ready,
             blocked,
             blocked_reason,
             mode: cfg.tor.connect_mode,
@@ -215,7 +236,7 @@ pub async fn writer(
             bridges: bridges_now,
         };
 
-        if let Err(err) = write_atomic(&cfg.status.path, &snapshot) {
+        if let Err(err) = publisher.write(&snapshot) {
             warn!(error = %err, "failed to write the status file");
         }
     }
@@ -344,8 +365,7 @@ mod tests {
         let path = dir.join("status.json");
         std::fs::write(&path, b"{}").unwrap();
 
-        let task = tokio::spawn(std::future::pending::<()>());
-        let guard = WriterGuard::new(task, &path);
+        let guard = WriterGuard::spawn(&path, |_| std::future::pending::<()>());
         drop(guard);
         assert!(!path.exists(), "status file must disappear with its writer");
         let _ = std::fs::remove_dir_all(&dir);

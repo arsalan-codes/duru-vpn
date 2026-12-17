@@ -13,7 +13,7 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [x] Circuit lanes with eTLD+1 affinity and failover
 - [x] Optimistic connect mode (reply first, connect through Tor in parallel)
 - [x] Lane prewarming and status file
-- [x] Tauri desktop app (bilingual, live logs, exit check, settings editor)
+- [x] Tauri desktop app (live logs, exit check, autosaved settings)
 - [x] Android app: the same Arti engine runs in-process behind a `VpnService` + tun2proxy tunnel that routes every app through Tor
 - [x] TUN mode: tun2proxy forwarder, policy routing, fake-IP DNS, IPv6 fail-fast and an nftables kill switch
 - [x] `torbor recover` to clear leftover TUN state after a crash
@@ -62,20 +62,26 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 (cd ui/src-tauri && cargo build --release --features custom-protocol)
 ```
 
-- **Dashboard:** power orb with live bootstrap progress, start/stop, exit-IP check through `check.torproject.org`, SOCKS details and recent activity.
-- **Settings:** tunnel engine (Tor/Arti or Aether with WARP, `Aether → Tor` and `Tor → Aether` routes), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Saving restarts a running engine; comments in the TOML file are preserved.
+- **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
+- **Settings:** tunnel engine (Auto, Tor/Arti, or Aether with WARP and optional Tor chaining), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
-- **Bilingual:** English and Persian with full RTL mirroring, bundled Inter/Vazirmatn fonts, `1`/`2`/`3` page shortcuts.
+- **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
-The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, single-column cards, touch-sized controls and the same bottom navigation (Dashboard, Settings, Logs, language). Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `TORBOR_CONFIG` and `TORBOR_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
+The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, single-column cards, touch-sized controls and the same bottom navigation (Connection, Settings, Logs). Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `TORBOR_CONFIG` and `TORBOR_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
 
-A blockage reported by Arti is shown only if it persists for 20 seconds, so a normal startup never looks like censorship. When the network really is filtered, the dashboard shows Arti's reason and points at bridges as the next step.
+The app shows a slow-connection message when Arti reports a persistent blockage. The Logs tab shows the connection attempts.
 
 The desktop app defaults to WebKitGTK's shared-memory renderer (`WEBKIT_DISABLE_DMABUF_RENDERER=1`) because the DMA-BUF renderer can paint uninitialized GPU memory — colored horizontal stripes across cards — on drivers such as Intel Haswell with Mesa on Wayland. Set the variable yourself before launching to choose a different renderer.
 
+## Automatic route selection
+
+Choose **Auto** on the Connection screen or in **Settings → Tunnel engine**. Torbor tries direct Tor and up to three available bridges in parallel. It chooses the first route that bootstraps and opens a TCP stream to `example.com:443` through Tor. Cached bridge results inform which bridges are tried. A manually pinned bridge is respected. Auto uses only routes that exit through Tor. Aether remains available as a manual engine.
+
+For CLI use, set `backend = "auto"` in `[engine]`. On mobile and desktop the selected route appears after the connection starts serving traffic.
+
 ## Bridges
 
-Bridges keep Tor reachable when direct connections to Tor relays are blocked, and disguise the traffic as obfuscated (obfs4), HTTPS (WebTunnel) or WebRTC/domain-fronted (Snowflake) connections. Bridges are off by default; enable them in the app (**Settings → Bridges**: use bridges, automatic or manual, probe now, select a row, add custom lines) or in the configuration:
+Bridges keep Tor reachable when direct connections to Tor relays are blocked, and disguise the traffic as obfuscated (obfs4), HTTPS (WebTunnel) or WebRTC/domain-fronted (Snowflake) connections. Manual Tor uses direct connections by default. To require bridges, select Tor and enable **Use bridges** in **Settings → Bridges**. The app can rank bridges automatically or use a manual selection. You can also configure bridges in TOML:
 
 ```toml
 [bridges]
@@ -142,7 +148,7 @@ probing 9 bridge candidate(s), timeout 90s each...
 
 ## TUN mode
 
-TUN mode covers every app on the machine, not only SOCKS-aware ones. It is off by default; enable it in the app (**Settings → TUN mode** and **Kill switch**, then save and restart) or in the configuration:
+TUN mode covers every app on the machine, not only SOCKS-aware ones. It is off by default; enable it in the app (**Settings → TUN mode** and **Kill switch**) or in the configuration:
 
 ```toml
 [tun]
@@ -219,18 +225,15 @@ The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/ae
 
 ## Android
 
-The Android release is `release/torbor-0.1.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices):
-
-- SHA-256: `2a615d5548ca77aef103938f874cc8d156c66372f0217c494d2b2534223d2b4e`
-- Signing certificate SHA-256: `ea950e5d09e3ff18648bae1669703b79e693af697e8fddb4b4aa600988132c7b`
+The Android release is `torbor-0.2.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.1.0-arm64-v8a.apk
+adb install -r release/torbor-0.2.0-arm64-v8a.apk
 ```
 
-Open Torbor and press **Start**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Stop** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
+Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Disconnect** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
 
 How it works on Android:
 
@@ -265,12 +268,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 
 ```sh
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.1.0-9-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
-The current `0.1.0-9` package includes the Aether engine at `/usr/lib/torbor/aether` and its licence texts. Pass a new revision when rebuilding, e.g. `PKGREL=10 packaging/arch/build-release.sh`.
+The package includes the Aether engine at `/usr/lib/torbor/aether` and its license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether engine, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds `libaether.so`, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.1.0-10`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether engine, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds `libaether.so`, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.2.0-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 

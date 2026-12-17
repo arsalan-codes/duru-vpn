@@ -26,16 +26,17 @@ import app.tauri.plugin.Plugin
     ],
 )
 class VpnPlugin(private val activity: Activity) : Plugin(activity) {
-    private var pendingPort = 19050
+    private var pendingStart: Invoke? = null
 
     @Command
+    @Synchronized
     fun start(invoke: Invoke) {
-        val port = invoke.getArgs().getInteger("socks_port", 19050)
         if (TorborVpnService.isRunning()) {
             invoke.resolve(statusObject())
             return
         }
-        pendingPort = port
+        pendingStart?.reject("VPN start was replaced")
+        pendingStart = invoke
         if (
             Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
@@ -48,7 +49,9 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @PermissionCallback
+    @Synchronized
     private fun notificationPermission(invoke: Invoke) {
+        if (pendingStart !== invoke) return
         // The tunnel works without the notification permission; Android just
         // hides the ongoing notification.
         begin(invoke)
@@ -64,29 +67,42 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @ActivityCallback
+    @Synchronized
     private fun vpnPermission(invoke: Invoke, result: ActivityResult) {
+        if (pendingStart !== invoke) return
         if (result.resultCode == Activity.RESULT_OK) {
             launch(invoke)
         } else {
+            pendingStart = null
             invoke.reject("VPN permission was denied")
         }
     }
 
     private fun launch(invoke: Invoke) {
+        if (pendingStart !== invoke) return
+        pendingStart = null
+        val port = invoke.getArgs().getInteger("socks_port", 19050)
+        val request = TorborVpnService.newStartRequest()
         try {
             val intent = Intent(activity, TorborVpnService::class.java).apply {
                 action = TorborVpnService.ACTION_START
-                putExtra(TorborVpnService.EXTRA_SOCKS_PORT, pendingPort)
+                putExtra(TorborVpnService.EXTRA_SOCKS_PORT, port)
+                putExtra(TorborVpnService.EXTRA_REQUEST, request)
             }
             ContextCompat.startForegroundService(activity, intent)
-            invoke.resolve(statusObject())
+            invoke.resolve(JSObject().apply { put("running", false) })
         } catch (err: Exception) {
             invoke.reject("cannot start the VPN service: ${err.message}", err)
         }
     }
 
     @Command
+    @Synchronized
     fun stop(invoke: Invoke) {
+        val pending = pendingStart
+        pendingStart = null
+        pending?.reject("VPN start was cancelled")
+        TorborVpnService.cancelStartRequests()
         try {
             activity.stopService(Intent(activity, TorborVpnService::class.java))
             invoke.resolve(statusObject())
@@ -103,6 +119,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private fun statusObject(): JSObject {
         val result = JSObject()
         result.put("running", TorborVpnService.isRunning())
+        result.put("stopping", TorborVpnService.isStopping())
         TorborVpnService.lastError?.let { result.put("error", it) }
         return result
     }

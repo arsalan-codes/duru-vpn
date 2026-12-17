@@ -57,8 +57,23 @@ const CAP_NET_ADMIN: u32 = 12;
 pub struct TunHandle {
     pub name: String,
     cancel: CancellationToken,
-    pub(crate) task: tokio::task::JoinHandle<std::io::Result<usize>>,
+    task: Option<tokio::task::JoinHandle<std::io::Result<usize>>>,
     network_cleaned: bool,
+}
+
+impl TunHandle {
+    pub(crate) async fn wait_for_exit(&mut self) -> std::result::Result<usize, String> {
+        let Some(task) = self.task.as_mut() else {
+            return std::future::pending().await;
+        };
+        let result = task.await;
+        self.task = None;
+        match result {
+            Ok(Ok(sessions)) => Ok(sessions),
+            Ok(Err(err)) => Err(err.to_string()),
+            Err(err) => Err(format!("the forwarder task failed: {err}")),
+        }
+    }
 }
 
 impl Drop for TunHandle {
@@ -67,7 +82,9 @@ impl Drop for TunHandle {
         // routing/nftables rules behind (Android aborts the engine task if it
         // does not stop cooperatively).
         self.cancel.cancel();
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
         if !self.network_cleaned && tokio::runtime::Handle::try_current().is_ok() {
             self.network_cleaned = true;
             tokio::spawn(async {
@@ -700,7 +717,7 @@ pub async fn start(
     Ok(TunHandle {
         name: cfg.tun.name.clone(),
         cancel,
-        task: task.take(),
+        task: Some(task.take()),
         network_cleaned: false,
     })
 }
@@ -709,20 +726,23 @@ pub async fn start(
 pub async fn stop(mut handle: TunHandle) {
     let name = handle.name.clone();
     handle.cancel.cancel();
-    match tokio::time::timeout(Duration::from_secs(4), &mut handle.task).await {
-        Ok(Ok(Ok(sessions))) => debug!(sessions, "TUN forwarder stopped"),
-        Ok(Ok(Err(err))) => warn!(error = %err, "TUN forwarder exited with an error"),
-        Ok(Err(err)) => warn!(error = %err, "TUN forwarder task failed"),
-        Err(_) => {
-            warn!("timed out waiting for the TUN forwarder to stop");
-            handle.task.abort();
+    if let Some(task) = handle.task.as_mut() {
+        match tokio::time::timeout(Duration::from_secs(4), &mut *task).await {
+            Ok(Ok(Ok(sessions))) => debug!(sessions, "TUN forwarder stopped"),
+            Ok(Ok(Err(err))) => warn!(error = %err, "TUN forwarder exited with an error"),
+            Ok(Err(err)) => warn!(error = %err, "TUN forwarder task failed"),
+            Err(_) => {
+                warn!("timed out waiting for the TUN forwarder to stop");
+                task.abort();
+            }
         }
+        handle.task = None;
     }
-    handle.network_cleaned = true;
     match cleanup().await {
         Ok(()) => info!(tun = %name, "TUN network state removed"),
         Err(err) => warn!(error = %err, "failed to remove TUN network state"),
     }
+    handle.network_cleaned = true;
 }
 
 #[cfg(test)]
@@ -737,6 +757,18 @@ mod tests {
         cfg.tun.enabled = true;
         cfg.tun.name = "torbor-test0".to_owned();
         cfg
+    }
+
+    #[tokio::test]
+    async fn forwarder_exit_consumes_the_task_before_cleanup() {
+        let mut handle = TunHandle {
+            name: "test".to_owned(),
+            cancel: CancellationToken::new(),
+            task: Some(tokio::spawn(async { Ok(3) })),
+            network_cleaned: true,
+        };
+        assert_eq!(handle.wait_for_exit().await, Ok(3));
+        assert!(handle.task.is_none());
     }
 
     #[test]

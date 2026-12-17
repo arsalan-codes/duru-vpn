@@ -46,7 +46,7 @@ export function Titlebar({
       >
         <span className="live-dot" data-state={state} />
       </span>
-      <div className="window-controls">
+      {!demo && <div className="window-controls">
         <button
           type="button"
           className="window-btn"
@@ -74,7 +74,7 @@ export function Titlebar({
         >
           <Icon name="x" size={14} />
         </button>
-      </div>
+      </div>}
     </header>
   );
 }

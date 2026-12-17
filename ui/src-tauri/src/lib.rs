@@ -49,8 +49,8 @@ prewarm = true
 prewarm_target = "example.com:443"
 
 [engine]
-# "tor": built-in Arti engine (default). "aether": Aether WARP engine.
-backend = "tor"
+# "auto" selects a working Tor route, "tor" and "aether" select a manual engine.
+backend = "auto"
 # Aether route: "aether" (WARP), "aether-tor" (WARP -> Tor), "tor-aether" (Tor -> WARP)
 aether_mode = "aether"
 # masque, wg, gool or mim
@@ -116,6 +116,9 @@ struct Inner {
 
 struct AppState {
     inner: Arc<Mutex<Inner>>,
+    writes: Mutex<()>,
+    #[cfg(not(target_os = "android"))]
+    lifecycle: Arc<Mutex<()>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -558,7 +561,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["tor", "aether"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether"], "tor");
         settings.aether_mode = pick(
             "aether_mode",
             &["aether", "aether-tor", "tor-aether"],
@@ -910,98 +913,104 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
-    let status_path = current_status_path();
-
-    let (managed_pid, external_pid) = {
+    let path = current_status_path();
+    let managed_pid = {
         let mut guard = lock(inner);
-        guard.stopping = true;
         guard.error = None;
-        let managed = guard.child.as_ref().map(|child| child.id());
-        let external = if managed.is_none() {
-            read_snapshot(&status_path)
-                .filter(|snapshot| {
-                    pid_alive(snapshot.pid)
-                        && snapshot.pid != std::process::id()
-                        && pid_is_torbor(snapshot.pid)
-                })
-                .map(|snapshot| snapshot.pid)
-        } else {
-            None
-        };
-        (managed, external)
+        guard.stopping = true;
+        guard.child.as_ref().map(Child::id)
     };
+    let pid = managed_pid.or_else(|| {
+        read_snapshot(&path)
+            .filter(|snapshot| snapshot.pid != std::process::id() && pid_is_torbor(snapshot.pid))
+            .map(|snapshot| snapshot.pid)
+    });
 
-    let pid = managed_pid.or(external_pid);
-    let Some(pid) = pid else {
-        lock(inner).stopping = false;
-        log_line(inner, "engine is already stopped");
-        return Ok(());
-    };
-
-    unsafe {
-        libc::kill(pid as i32, libc::SIGTERM);
-    }
-
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        let exited = {
-            let mut guard = lock(inner);
-            match guard.child.as_mut() {
-                Some(child) => match child.try_wait() {
-                    Ok(Some(_)) | Err(_) => true,
-                    Ok(None) => false,
-                },
-                None => !pid_alive(pid),
+    let result = (|| {
+        let Some(pid) = pid else { return Ok(()); };
+        signal_engine(pid, libc::SIGTERM)?;
+        if !wait_for_exit(inner, managed_pid, pid, Duration::from_secs(7))? {
+            if managed_pid.is_none() {
+                return Err("the external engine did not stop after SIGTERM".to_owned());
             }
-        };
-        if exited || Instant::now() >= deadline {
-            break;
+            // Only force-stop a child owned by this app.
+            signal_engine(pid, libc::SIGKILL)?;
+            if !wait_for_exit(inner, managed_pid, pid, Duration::from_secs(2))? {
+                return Err("the engine did not exit after SIGKILL".to_owned());
+            }
         }
-        std::thread::sleep(Duration::from_millis(120));
-    }
-
-    if pid_alive(pid) {
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
+        if read_snapshot(&path).is_some_and(|snapshot| snapshot.pid == pid) {
+            let _ = fs::remove_file(&path);
         }
-        std::thread::sleep(Duration::from_millis(150));
-    }
+        log_line(inner, format!("engine stopped pid={pid}"));
+        Ok(())
+    })();
+    lock(inner).stopping = false;
+    result
+}
 
-    {
-        let mut guard = lock(inner);
-        if let Some(mut child) = guard.child.take() {
-            let _ = child.wait();
+#[cfg(not(target_os = "android"))]
+fn signal_engine(pid: u32, signal: libc::c_int) -> Result<(), String> {
+    if unsafe { libc::kill(pid as i32, signal) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    Err(format!("could not stop engine process {pid}: {error}"))
+}
+
+#[cfg(not(target_os = "android"))]
+fn wait_for_exit(
+    inner: &Arc<Mutex<Inner>>,
+    managed_pid: Option<u32>,
+    pid: u32,
+    timeout: Duration,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if managed_pid.is_some() {
+            let mut guard = lock(inner);
+            let Some(child) = guard.child.as_mut() else { return Ok(true); };
+            if child.try_wait().map_err(|err| format!("failed to check process {pid}: {err}"))?.is_some() {
+                guard.child = None;
+                return Ok(true);
+            }
+        } else if !pid_alive(pid) || !pid_is_torbor(pid) {
+            return Ok(true);
         }
-        guard.stopping = false;
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-
-    let _ = fs::remove_file(&status_path);
-    log_line(inner, format!("engine stopped pid={pid}"));
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // State snapshot for the web view
 // ---------------------------------------------------------------------------
 
-fn build_state(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
+fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiState, String> {
     #[cfg(target_os = "android")]
     {
-        mobile::build_state(inner)
+        mobile::build_state(inner, include_logs)
     }
     #[cfg(not(target_os = "android"))]
     {
-        build_state_desktop(inner)
+        build_state_desktop(inner, include_logs)
     }
 }
 
-fn build_state_desktop(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
+fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiState, String> {
     // Reap a managed child that exited between polls.
     {
         let mut guard = lock(inner);
         let mut exited = None;
-        if let Some(child) = guard.child.as_mut() {
+        let stopping = guard.stopping;
+        if let Some(child) = guard.child.as_mut().filter(|_| !stopping) {
             match child.try_wait() {
                 Ok(Some(status)) => exited = Some(status),
                 Ok(None) => {}
@@ -1086,9 +1095,11 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>) -> Result<UiState, String> {
         }
     }
 
-    let logs = {
+    let logs = if include_logs {
         let guard = lock(inner);
-        guard.log.iter().cloned().collect::<Vec<_>>()
+        guard.log.iter().cloned().collect()
+    } else {
+        Vec::new()
     };
 
     Ok(UiState {
@@ -1148,7 +1159,11 @@ fn ensure_table<'a>(
 }
 
 fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
-    let raw = fs::read_to_string(path).unwrap_or_else(|_| DEFAULT_CONFIG.to_owned());
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG.to_owned(),
+        Err(err) => return Err(format!("cannot read {}: {err}", path.display())),
+    };
     let mut document = raw
         .parse::<toml_edit::DocumentMut>()
         .map_err(|err| format!("cannot edit {}: {err}", path.display()))?;
@@ -1171,17 +1186,17 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
 
         let socks = ensure_table(&mut document, "socks")?;
         socks["listen"] = value(listen.to_string());
-        // The desktop UI warns before saving a non-loopback listener.
+        // An explicitly configured non-loopback address opts in to LAN access.
         socks["allow_non_loopback"] = value(!listen.ip().is_loopback());
 
         let log = ensure_table(&mut document, "log")?;
         log["log_targets"] = value(settings.log_targets);
 
         let engine = ensure_table(&mut document, "engine")?;
-        engine["backend"] = value(if settings.backend == "aether" {
-            "aether"
-        } else {
-            "tor"
+        engine["backend"] = value(match settings.backend.as_str() {
+            "auto" => "auto",
+            "aether" => "aether",
+            _ => "tor",
         });
         engine["aether_mode"] = value(match settings.aether_mode.as_str() {
             "aether-tor" => "aether-tor",
@@ -1309,27 +1324,39 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         }
     }
 
+    let serialized = document.to_string();
+    let mut config: torbor::config::Config = toml::from_str(&serialized)
+        .map_err(|err| format!("invalid configuration: {err}"))?;
+    config.validate_settings().map_err(|err| err.to_string())?;
+    #[cfg(target_os = "android")]
+    mobile::validate_proxy(&config)?;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
     }
 
-    let previous_mode = fs::metadata(path).ok().map(|meta| {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode()
-    });
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&temporary, document.to_string())
-        .map_err(|err| format!("failed to write {}: {err}", temporary.display()))?;
+    let temporary = path.with_extension(format!("tmp.{}.{}", std::process::id(), SystemTime::now()
+        .duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .open(&temporary)
+        .map_err(|err| format!("failed to open {}: {err}", temporary.display()))?;
 
-    if let Some(mode) = previous_mode {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(mode));
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(serialized.as_bytes())?;
+        if let Ok(metadata) = fs::metadata(path) {
+            file.set_permissions(fs::Permissions::from_mode(metadata.permissions().mode()))?;
+        }
+        file.sync_all()?;
+        fs::rename(&temporary, path)
+    })();
+    if let Err(err) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("failed to replace {}: {err}", path.display()));
     }
-
-    fs::rename(&temporary, path)
-        .map_err(|err| format!("failed to replace {}: {err}", path.display()))?;
     Ok(())
 }
 
@@ -1500,21 +1527,31 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 // Tauri commands
 // ---------------------------------------------------------------------------
 
-#[tauri::command(async)]
-fn get_state(state: State<'_, AppState>) -> Result<UiState, String> {
-    build_state(&state.inner)
+#[tauri::command]
+async fn get_state(state: State<'_, AppState>, include_logs: Option<bool>) -> Result<UiState, String> {
+    let inner = state.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || build_state(&inner, include_logs.unwrap_or(false)))
+        .await
+        .map_err(|err| format!("state task failed: {err}"))?
 }
 
 #[tauri::command]
 async fn start_engine(state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(target_os = "android")]
     {
-        mobile::start_engine(&state.inner)
+        let inner = state.inner.clone();
+        tauri::async_runtime::spawn_blocking(move || mobile::start_engine(&inner))
+            .await
+            .map_err(|err| format!("start task failed: {err}"))?
     }
     #[cfg(not(target_os = "android"))]
     {
         let inner = state.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || start_impl(&inner))
+        let lifecycle = state.lifecycle.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _operation = lock(&lifecycle);
+            start_impl(&inner)
+        })
             .await
             .map_err(|err| format!("start task failed: {err}"))?
     }
@@ -1529,7 +1566,11 @@ async fn stop_engine(state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         let inner = state.inner.clone();
-        tauri::async_runtime::spawn_blocking(move || stop_impl(&inner))
+        let lifecycle = state.lifecycle.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let _operation = lock(&lifecycle);
+            stop_impl(&inner)
+        })
             .await
             .map_err(|err| format!("stop task failed: {err}"))?
     }
@@ -1537,6 +1578,7 @@ async fn stop_engine(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command(async)]
 fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    let _write = lock(&state.writes);
     let path = resolve_config()?;
     write_settings(&path, &settings)?;
     log_line(
@@ -1717,7 +1759,12 @@ pub fn run() {
     let setup_inner = inner.clone();
 
     builder
-        .manage(AppState { inner })
+        .manage(AppState {
+            inner,
+            writes: Mutex::new(()),
+            #[cfg(not(target_os = "android"))]
+            lifecycle: Arc::new(Mutex::new(())),
+        })
         .setup(move |app| {
             #[cfg(target_os = "android")]
             mobile::setup(app, setup_inner.clone())?;
@@ -1806,7 +1853,7 @@ mod tests {
             connect_timeout_s: 25,
             connect_attempts: 3,
             prewarm: false,
-            socks_listen: "0.0.0.0:19050".to_owned(),
+            socks_listen: "127.0.0.1:19050".to_owned(),
             log_targets: true,
             tun_enabled: true,
             tun_kill_switch: false,
@@ -1852,11 +1899,11 @@ mod tests {
         assert_eq!(read.connect_timeout_s, 25);
         assert_eq!(read.connect_attempts, 3);
         assert!(!read.prewarm);
-        assert_eq!(read.socks_listen, "0.0.0.0:19050");
+        assert_eq!(read.socks_listen, "127.0.0.1:19050");
         assert!(read.log_targets);
         assert!(read.tun_enabled);
         assert!(!read.tun_kill_switch);
-        assert_eq!(parsed["socks"]["allow_non_loopback"].as_bool(), Some(true));
+        assert_eq!(parsed["socks"]["allow_non_loopback"].as_bool(), Some(false));
         assert_eq!(parsed["tun"]["enabled"].as_bool(), Some(true));
         assert_eq!(parsed["tun"]["kill_switch"].as_bool(), Some(false));
         assert!(read.bridges_enabled);
@@ -1890,6 +1937,18 @@ mod tests {
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(parsed["tor"].get("bridges").is_none());
         assert!(parsed["bridges"].get("selected").is_none());
+
+        let valid = fs::read_to_string(&path).unwrap();
+        cleared.socks_listen = "0.0.0.0:19050".to_owned();
+        assert!(write_settings(&path, &cleared).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), valid);
+
+        cleared.backend = "auto".to_owned();
+        write_settings(&path, &cleared).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let config: toml::Value = toml::from_str(&raw).unwrap();
+        assert_eq!(settings_from(Some(&config)).backend, "auto");
+        assert_eq!(config["socks"]["allow_non_loopback"].as_bool(), Some(true));
 
         let _ = fs::remove_dir_all(&dir);
     }

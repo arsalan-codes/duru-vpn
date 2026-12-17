@@ -1,4 +1,5 @@
 pub mod aether;
+mod auto;
 pub mod bridge_feed;
 pub mod bridge_monitor;
 pub mod bridges;
@@ -19,7 +20,7 @@ use arti_client::{BootstrapBehavior, TorClient, TorClientConfig};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 
-use crate::config::Config;
+use crate::config::{BackendKind, Config};
 
 pub async fn run(cfg: Config) -> Result<()> {
     run_until(cfg, shutdown_signal()).await
@@ -47,16 +48,43 @@ where
         .resolve_password()
         .context("failed to load the SOCKS password")?;
 
+    let ready = Arc::new(AtomicBool::new(false));
+    let tun_active = Arc::new(AtomicBool::new(false));
+    let (route_tx, route_rx) = tokio::sync::watch::channel(None);
+    let status_guard = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
+        status::writer(
+            publisher,
+            route_rx,
+            Arc::new(cfg.clone()),
+            ready.clone(),
+            tun_active.clone(),
+            unix_now(),
+        )
+    });
+
     let mut probe_state = bridges::ProbeState::load(&cfg);
     // Feed fetches and startup probes can take a while; keep the stop signal
     // responsive during them so disconnect never has to wait for a probe.
-    let (bridge_status, bridge_lines) = tokio::select! {
-        _ = &mut shutdown => return Ok(()),
-        prepared = prepare_bridges(&cfg, &mut probe_state) => prepared?,
+    let automatic = cfg.engine.backend == BackendKind::Auto;
+    let (client, bridge_status, bridge_lines) = if automatic {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            route = auto::select(&cfg, &probe_state) => route?,
+        }
+    } else {
+        let (bridge_status, bridge_lines) = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            prepared = prepare_bridges(&cfg, &mut probe_state) => prepared?,
+        };
+        let client = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            client = create_client(&cfg, &bridge_lines) => client?,
+        };
+        (client, bridge_status, bridge_lines)
     };
-    // PT helpers (lyrebird etc.) open sockets of their own that carry no
-    // engine mark; bypass the literal bridge endpoints while TUN is on so
-    // they can reach the bridge and are not dropped by the kill switch.
     if cfg.tun.enabled {
         for cidr in bridges::bypass_cidrs(&bridge_lines) {
             if !cfg.tun.bypass.contains(&cidr) {
@@ -65,54 +93,24 @@ where
         }
     }
     let cfg = Arc::new(cfg);
-    let tor_config = build_tor_config(&cfg, &probe_state)?;
-    // In TUN mode the engine's own Tor connections must bypass the tunnel,
-    // so tag them with the firewall mark that the policy rules send via the
-    // normal routing table.
-    let mark = cfg.tun.enabled.then_some(runtime::ENGINE_MARK);
-    let engine_runtime = runtime::create(mark).context("failed to prepare the engine runtime")?;
-    let builder = TorClient::with_runtime(engine_runtime)
-        .config(tor_config)
-        .bootstrap_behavior(BootstrapBehavior::Manual);
-    let creating = builder.create_unbootstrapped_async();
-    let client = tokio::select! {
-        biased;
-        _ = &mut shutdown => {
-            info!("shutdown requested while creating the Tor client");
-            return Ok(());
-        }
-        client = creating => client.context("failed to create the Tor client")?,
-    };
 
-    let ready = Arc::new(AtomicBool::new(false));
-    let tun_active = Arc::new(AtomicBool::new(false));
-    let status_path = cfg.status.path.clone();
-    let status_task = tokio::spawn(status::writer(
-        client.clone(),
-        cfg.clone(),
-        ready.clone(),
-        tun_active.clone(),
-        bridge_status.clone(),
-        unix_now(),
-    ));
-    // Every exit path after this point must stop the status writer and remove
-    // its file. On Android the engine runs inside the app process, so an
-    // aborted task or a failed bootstrap must not leave a live-looking status.
-    let status_guard = status::WriterGuard::new(status_task, status_path);
+    route_tx.send_replace(Some((client.clone(), bridge_status.clone())));
 
     let outcome = async move {
-        info!("bootstrapping Tor (this can take a while)");
-        tokio::select! {
-            _ = &mut shutdown => {
-                info!("shutdown requested during bootstrap");
-                return Ok(());
-            }
-            result = client.bootstrap() => {
-                result.context("Tor bootstrap failed; check bridges, connectivity and the clock")?;
+        if !automatic {
+            info!("bootstrapping Tor (this can take a while)");
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => {
+                    info!("shutdown requested during bootstrap");
+                    return Ok(());
+                }
+                result = tokio::time::timeout(Duration::from_secs(180), client.bootstrap()) => {
+                    result.context("Tor bootstrap timed out; check connectivity or try Auto")?
+                        .context("Tor bootstrap failed; check bridges, connectivity and the clock")?;
+                }
             }
         }
-        ready.store(true, Ordering::SeqCst);
-        info!("Tor is ready");
 
         let lanes = Arc::new(lanes::LaneSet::new(cfg.tor.lanes));
         let _prewarm_guard = if cfg.tor.prewarm {
@@ -168,6 +166,8 @@ where
             }
         }
 
+        ready.store(true, Ordering::Release);
+
         // Background bridge monitoring starts once the tunnel is up: it
         // refreshes fresh bridges, re-probes the selected ones and scores new
         // candidates for the next connection in auto mode.
@@ -189,13 +189,20 @@ where
             }
         };
 
-        if let Some(monitor) = monitor {
-            monitor.stop().await;
-        }
+        ready.store(false, Ordering::Release);
         tun_active.store(false, Ordering::Relaxed);
-        if let Some(handle) = tun_handle.take() {
-            tun::stop(handle).await;
-        }
+        tokio::join!(
+            async {
+                if let Some(monitor) = monitor {
+                    monitor.stop().await;
+                }
+            },
+            async {
+                if let Some(handle) = tun_handle.take() {
+                    tun::stop(handle).await;
+                }
+            },
+        );
         result
     }
     .await;
@@ -377,19 +384,27 @@ pub(crate) async fn wait_tun_exit(
     handle: &mut Option<tun::TunHandle>,
 ) -> std::result::Result<usize, String> {
     match handle {
-        Some(handle) => match (&mut handle.task).await {
-            Ok(Ok(sessions)) => Ok(sessions),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(err) => Err(format!("the forwarder task failed: {err}")),
-        },
+        Some(handle) => handle.wait_for_exit().await,
         None => std::future::pending().await,
     }
 }
 
-fn build_tor_config(
+async fn create_client(
     cfg: &Config,
-    probe_state: &bridges::ProbeState,
-) -> Result<TorClientConfig> {
+    lines: &[String],
+) -> Result<Arc<TorClient<runtime::EngineRuntime>>> {
+    let tor_config = build_tor_config(cfg, lines)?;
+    let mark = cfg.tun.enabled.then_some(runtime::ENGINE_MARK);
+    let engine_runtime = runtime::create(mark).context("failed to prepare the engine runtime")?;
+    TorClient::with_runtime(engine_runtime)
+        .config(tor_config)
+        .bootstrap_behavior(BootstrapBehavior::Manual)
+        .create_unbootstrapped_async()
+        .await
+        .context("failed to create the Tor client")
+}
+
+fn build_tor_config(cfg: &Config, lines: &[String]) -> Result<TorClientConfig> {
     let state_dir = cfg.paths.data_dir.join("arti-state");
     let cache_dir = cfg.paths.cache_dir.join("arti-cache");
     std::fs::create_dir_all(&state_dir)
@@ -417,14 +432,8 @@ fn build_tor_config(
         .min_exit_circs_for_port(2)
         .set_initial_predicted_ports(vec![80, 443]);
 
-    let lines = bridges::selection(cfg, probe_state)
-        .context("failed to select bridges")?;
     if !lines.is_empty() {
-        info!(
-            bridges = %bridges::selection_summary(cfg, probe_state),
-            "using bridges"
-        );
-        bridges::apply_to_builder(&mut builder, cfg, &lines)
+        bridges::apply_to_builder(&mut builder, cfg, lines)
             .context("invalid bridge configuration")?;
     }
 

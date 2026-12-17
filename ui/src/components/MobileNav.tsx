@@ -1,6 +1,6 @@
 import { Icon } from "../icons";
 import type { IconName } from "../icons";
-import type { Key, Lang, Translate } from "../i18n";
+import type { Key, Translate } from "../i18n";
 import type { Page } from "../types";
 
 const items: Array<{ page: Page; icon: IconName; label: Key }> = [
@@ -11,16 +11,12 @@ const items: Array<{ page: Page; icon: IconName; label: Key }> = [
 
 export function MobileNav({
   t,
-  lang,
   page,
   onNavigate,
-  onLang,
 }: {
   t: Translate;
-  lang: Lang;
   page: Page;
   onNavigate: (page: Page) => void;
-  onLang: (lang: Lang) => void;
 }) {
   return (
     <nav className="mobile-nav" aria-label={t("nav.section")}>
@@ -40,18 +36,6 @@ export function MobileNav({
           <span className="mobile-nav-label">{t(item.label)}</span>
         </button>
       ))}
-      <button
-        type="button"
-        className="mobile-nav-item mobile-nav-lang"
-        title={lang === "fa" ? "English" : "فارسی"}
-        onClick={() => onLang(lang === "fa" ? "en" : "fa")}
-        aria-label={lang === "fa" ? "English" : "فارسی"}
-      >
-        <span className="mobile-nav-icon">
-          <Icon name="globe" size={20} />
-        </span>
-        <span className="mobile-nav-label">{lang === "fa" ? "EN" : "فا"}</span>
-      </button>
     </nav>
   );
 }

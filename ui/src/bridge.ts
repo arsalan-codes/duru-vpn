@@ -13,7 +13,7 @@ import type {
  * reviewed without a running daemon.
  */
 export interface Backend {
-  getState(): Promise<UiState>;
+  getState(includeLogs?: boolean): Promise<UiState>;
   startEngine(): Promise<void>;
   stopEngine(): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
@@ -54,6 +54,13 @@ export async function closeWindow(): Promise<void> {
   await getCurrentWindow().close();
 }
 
+export async function deferWindowClose(shouldDefer: () => boolean): Promise<() => void> {
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  return getCurrentWindow().onCloseRequested((event) => {
+    if (shouldDefer()) event.preventDefault();
+  });
+}
+
 let mobileKnown = false;
 let mobileAttachError: string | null = null;
 /// Incremented by every start/stop so stale readiness/VPN attach tasks exit.
@@ -61,19 +68,34 @@ let attachEpoch = 0;
 /// Epoch of the latest start request, or 0 after an explicit stop. Lets a
 /// stale attach tell a user stop apart from being superseded by a newer start.
 let latestStartEpoch = 0;
+let attachedEpoch = 0;
 /// In-flight `start_engine` call; stop waits for it so command order is safe.
 let pendingEngineStart: Promise<void> | null = null;
 
 const tauriBackend: Backend = {
-  async getState() {
-    const state = await call<UiState>("get_state");
+  async getState(includeLogs = false) {
+    const epoch = attachEpoch;
+    const state = await call<UiState>("get_state", { includeLogs });
     mobileKnown = state.mobile;
     if (!state.mobile) return state;
     const vpn = await vpnStatus().catch(() => null);
-    if (vpn?.running && state.engine !== "running") {
+    if (epoch === attachEpoch && vpn?.running && (state.engine === "stopped" || state.engine === "error")) {
       // The engine died or was stopped while the tunnel was still up. Remove
       // the tunnel instead of black-holing every app's traffic.
-      await call<VpnStatus>("vpn_stop").catch(() => undefined);
+      void call<VpnStatus>("vpn_stop").catch(() => undefined);
+    }
+    if (
+      epoch === attachEpoch && epoch !== 0 && attachedEpoch === epoch &&
+      vpn && !vpn.running && state.engine === "running"
+    ) {
+      attachedEpoch = 0;
+      mobileAttachError = vpn.error || "Android disconnected the VPN";
+      void stopSystemVpn()
+        .catch(() => undefined)
+        .then(async () => {
+          if (epoch === attachEpoch) await call<void>("stop_engine");
+        })
+        .catch(() => undefined);
     }
     if (state.snapshot) {
       const active = Boolean(vpn?.running) && state.snapshot.state === "ready";
@@ -89,6 +111,7 @@ const tauriBackend: Backend = {
         },
       };
     }
+    if (state.engine === "running" && !vpn?.running) state.engine = "starting";
     if (!state.error) {
       if (mobileAttachError) state.error = mobileAttachError;
       else if (vpn?.error) state.error = vpn.error;
@@ -106,9 +129,7 @@ const tauriBackend: Backend = {
     } finally {
       if (pendingEngineStart === starting) pendingEngineStart = null;
     }
-    const state = await call<UiState>("get_state");
-    mobileKnown = state.mobile;
-    if (!state.mobile) return;
+    if (!mobileKnown) return;
     if (epoch !== attachEpoch || latestStartEpoch === 0) return;
     // Never hold the UI's start action behind Tor bootstrap or the Android
     // permission dialog: attach the VPN in a cancellable background task.
@@ -120,15 +141,7 @@ const tauriBackend: Backend = {
     mobileAttachError = null;
     const starting = pendingEngineStart;
     if (starting) await starting.catch(() => undefined);
-    let mobile = mobileKnown;
-    try {
-      const state = await call<UiState>("get_state");
-      mobileKnown = state.mobile;
-      mobile = state.mobile;
-    } catch {
-      // Fall back to the last known platform flag.
-    }
-    if (mobile) {
+    if (mobileKnown) {
       // Tear down the system tunnel and the engine concurrently so a slow
       // engine shutdown never leaves the VPN up (and vice versa).
       const [vpnResult, engineResult] = await Promise.allSettled([
@@ -152,6 +165,7 @@ const tauriBackend: Backend = {
 
 interface VpnStatus {
   running: boolean;
+  stopping?: boolean;
   error?: string | null;
 }
 
@@ -211,25 +225,13 @@ async function startSystemVpn(epoch: number): Promise<void> {
 }
 
 async function stopSystemVpn(): Promise<void> {
-  try {
-    await call<VpnStatus>("vpn_stop");
-  } catch {
-    return;
+  let status = await call<VpnStatus>("vpn_stop");
+  const deadline = Date.now() + 4_000;
+  while (status.running || status.stopping) {
+    if (Date.now() >= deadline) throw new Error("Android VPN is still stopping");
+    await sleep(100);
+    status = await vpnStatus();
   }
-  const deadline = Date.now() + 3_000;
-  let reissued = false;
-  while (Date.now() < deadline) {
-    const status = await vpnStatus().catch(() => null);
-    if (!status || !status.running) return;
-    if (!reissued && Date.now() > deadline - 1_500) {
-      // A racing vpn_start may have landed after our first stop command;
-      // issue another stop and keep waiting briefly.
-      reissued = true;
-      await call<VpnStatus>("vpn_stop").catch(() => undefined);
-    }
-    await sleep(150);
-  }
-  await call<VpnStatus>("vpn_stop").catch(() => undefined);
 }
 
 /** Background, epoch-tracked Tor readiness + Android VPN attachment. */
@@ -239,19 +241,12 @@ async function attachSystemVpn(epoch: number): Promise<void> {
     await waitForTor(epoch);
     if (stale()) throw new Error("cancelled");
     await startSystemVpn(epoch);
-    if (stale()) {
-      // A stop or newer start superseded us. Only tear the tunnel down when
-      // no newer start owns it.
-      if (latestStartEpoch === 0) await stopSystemVpn();
-    }
+    if (!stale()) attachedEpoch = epoch;
   } catch (error) {
-    if (stale()) {
-      if (latestStartEpoch === 0) await stopSystemVpn();
-      return;
-    }
+    if (stale()) return;
     // Never leave Tor running when the system tunnel could not be built.
     mobileAttachError = errorMessage(error);
-    await stopSystemVpn();
+    await stopSystemVpn().catch(() => undefined);
     // A stop or newer start may have happened while the tunnel was torn
     // down; only stop the engine if this failed start still owns it.
     if (epoch === attachEpoch) {
@@ -288,7 +283,7 @@ const defaultSettings: Settings = {
   bridges_top_n: 3,
   bridges_startup_probe_limit: 0,
   bridges_fetch_country: null,
-  backend: "tor",
+  backend: "auto",
   aether_mode: "aether",
   aether_protocol: "masque",
   aether_scan: "balanced",
@@ -313,24 +308,12 @@ let mockProbed = false;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const iso = (epoch: number) => new Date(epoch * 1000).toISOString();
 
-function seedLogs(): string[] {
-  const base = nowSec() - 4300;
-  return [
-    `${iso(base)}  INFO torbor: bootstrapping Tor (this can take a while)`,
-    `${iso(base + 2)}  INFO torbor: Tor is ready fraction=1.0`,
-    `${iso(base + 2)}  INFO torbor: SOCKS5 listener ready listen=127.0.0.1:19050 lanes=4 mode=Optimistic`,
-    `${iso(base + 4)}  INFO torbor: lane prewarmed lane=0`,
-    `${iso(base + 5)}  INFO torbor: lane prewarmed lane=1`,
-    `${iso(base + 372)}  INFO torbor: lane prewarmed lane=0`,
-  ];
-}
-
 let mockSettings: Settings = { ...defaultSettings };
-let mockRunning = true;
+let mockRunning = false;
 let mockBooting = false;
 let mockBootAt: number | null = null;
-let mockStartedAt = nowSec() - 4247;
-let mockLogs = seedLogs();
+let mockStartedAt = 0;
+let mockLogs: string[] = [];
 let mockPid = 4242;
 
 function mockBridgeReport(): BridgeReport {
@@ -416,7 +399,7 @@ function mockSnapshot(): Snapshot | null {
   if (!mockRunning) return null;
   const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
   return {
-    version: "0.1.0",
+    version: "0.2.0",
     pid: mockPid,
     running: true,
     state: mockBooting ? "bootstrapping" : "ready",
@@ -427,6 +410,8 @@ function mockSnapshot(): Snapshot | null {
     blocked: false,
     blocked_reason: null,
     mode: mockSettings.connect_mode,
+    backend: mockSettings.backend === "auto" ? "tor" : mockSettings.backend,
+    aether_mode: mockSettings.backend === "aether" ? mockSettings.aether_mode : null,
     lanes: mockSettings.lanes,
     socks: mockSettings.socks_listen,
     tun: {
@@ -484,7 +469,7 @@ function mockState(): UiState {
     config_path: "examples/torbor.toml",
     settings: { ...mockSettings },
     error: null,
-    version: "0.1.0",
+    version: "0.2.0",
     binary_path: "target/debug/torbor",
     demo: true,
     mobile: false,
@@ -536,7 +521,7 @@ const mockBackend: Backend = {
   },
   async exitCheck() {
     await wait(1100);
-    if (!mockRunning) throw new Error("the engine is not ready yet");
+    if (!mockRunning || mockBooting) throw new Error("the engine is not ready yet");
     return { ip: "185.220.101.34", is_tor: true, latency_ms: 428 };
   },
   async clearLogs() {

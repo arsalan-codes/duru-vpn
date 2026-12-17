@@ -26,12 +26,23 @@ class TorborVpnService : VpnService() {
         const val ACTION_START = "dev.torbor.app.vpn.START"
         const val ACTION_STOP = "dev.torbor.app.vpn.STOP"
         const val EXTRA_SOCKS_PORT = "socks_port"
+        const val EXTRA_REQUEST = "request"
 
         private const val CHANNEL_ID = "torbor-vpn"
         private const val NOTIFICATION_ID = 0x70B0
         private const val MTU = 1500
 
         private val running = AtomicBoolean(false)
+        private val stopping = AtomicBoolean(false)
+        private val tunnelGeneration = AtomicLong(0)
+        private val startRequest = AtomicLong(0)
+
+        fun newStartRequest(): Long {
+            lastError = null
+            return startRequest.incrementAndGet()
+        }
+        fun cancelStartRequests() { startRequest.incrementAndGet() }
+        fun isStopping(): Boolean = stopping.get()
 
         @Volatile
         var lastError: String? = null
@@ -42,18 +53,23 @@ class TorborVpnService : VpnService() {
 
     private var tun: ParcelFileDescriptor? = null
     private var worker: Thread? = null
-    private val stopping = AtomicBoolean(false)
-    private val tunnelGeneration = AtomicLong(0)
-
     @Volatile
     private var activeGeneration = 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopTunnel()
-            ACTION_START -> startTunnel(
-                intent.getIntExtra(EXTRA_SOCKS_PORT, 19050),
-            )
+            ACTION_START -> {
+                // startForegroundService requires a prompt foreground notification,
+                // even if a simultaneous Disconnect invalidated the queued intent.
+                createChannel()
+                startForegroundCompat()
+                if (intent.getLongExtra(EXTRA_REQUEST, -1) == startRequest.get()) {
+                    startTunnel(intent.getIntExtra(EXTRA_SOCKS_PORT, 19050))
+                } else if (activeGeneration == 0L) {
+                    stopSelf(startId)
+                }
+            }
             else -> if (!running.get()) stopSelf()
         }
         return START_NOT_STICKY
@@ -66,8 +82,6 @@ class TorborVpnService : VpnService() {
             stopSelf()
             return
         }
-        createChannel()
-        startForegroundCompat()
         if (running.get()) return
         lastError = null
 
@@ -103,13 +117,13 @@ class TorborVpnService : VpnService() {
                     lastError = "tun2proxy failed to start: ${err.message ?: err}"
                     code = -1
                 }
-                if (running.get()) {
+                if (activeGeneration == generation && running.get()) {
                     if (code != 0) {
                         lastError = "tun2proxy exited with code $code"
                     } else {
                         lastError = "tun2proxy exited unexpectedly"
                     }
-                    stopTunnel()
+                    mainExecutorCompat { stopTunnel(generation) }
                 }
             }, "torbor-tun2proxy").also { it.start() }
         } catch (err: Exception) {
@@ -137,19 +151,21 @@ class TorborVpnService : VpnService() {
         }
     }
 
+    private fun mainExecutorCompat(action: () -> Unit) {
+        android.os.Handler(mainLooper).post { action() }
+    }
+
     @Synchronized
-    private fun stopTunnel() {
-        val wasRunning = running.getAndSet(false)
+    private fun stopTunnel(expectedGeneration: Long = activeGeneration) {
+        val generation = activeGeneration
+        if (generation == 0L || generation != expectedGeneration) return
         if (!stopping.compareAndSet(false, true)) return
+        running.set(false)
+        activeGeneration = 0L
         val thread = worker
         val descriptor = tun
-        val generation = activeGeneration
         worker = null
         tun = null
-        if (!wasRunning && thread == null && descriptor == null) {
-            stopping.set(false)
-            return
-        }
 
         // Remove the foreground notification promptly, then tear the native
         // forwarder down off the main thread: JNI stop only cancels its token.

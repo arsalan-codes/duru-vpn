@@ -84,13 +84,12 @@ export function Segmented<T extends string>({
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="segmented" role="tablist">
+    <div className="segmented" role="group">
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
-          role="tab"
-          aria-selected={value === option.value}
+          aria-pressed={value === option.value}
           data-active={value === option.value}
           className="segmented-item"
           onClick={() => onChange(option.value)}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
-import { engineInfo, parseListen } from "../format";
+import { parseListen } from "../format";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
 import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
@@ -22,8 +22,9 @@ export function SettingsPage({
   dirty,
   busy,
   onPatch,
-  onSave,
-  onReset,
+  onEditText,
+  saveError,
+  onDiscard,
   onOpenConfig,
   onCopied,
 }: {
@@ -33,22 +34,17 @@ export function SettingsPage({
   dirty: boolean;
   busy: Busy;
   onPatch: (patch: Partial<Settings>) => void;
-  onSave: () => void;
-  onReset: () => void;
+  onEditText: (editing: boolean) => void;
+  saveError: string | null;
+  onDiscard: () => void;
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
-  const active = engineInfo(data).active;
   const listen = parseListen(draft.socks_listen);
   const timeoutFill = Math.min(
     100,
     Math.max(0, ((draft.connect_timeout_s - 5) / 55) * 100),
   );
-  const canSave =
-    listen.ok &&
-    (draft.backend !== "aether" || listen.loopback) &&
-    dirty &&
-    busy === null;
   const tunCapError = Boolean(
     data.error?.includes("CAP_NET_ADMIN") ||
       data.logs.some((line) => line.includes("CAP_NET_ADMIN")),
@@ -124,11 +120,26 @@ export function SettingsPage({
   };
 
   return (
-    <div className="settings">
+    <div
+      className="settings"
+      onFocusCapture={(event) => {
+        if (event.target.matches("textarea, input:not([type=range])")) onEditText(true);
+      }}
+      onBlurCapture={(event) => {
+        if (event.target.matches("textarea, input:not([type=range])")) onEditText(false);
+      }}
+    >
       {data.error && (
         <Notice title={t("notice.attention")}>{data.error}</Notice>
       )}
 
+      <div className="settings-status" role="status">
+        <Icon name={saveError ? "alert" : dirty || busy === "save" ? "activity" : "check"} size={16} />
+        <span>{saveError || (busy === "save" ? "Applying settings…" : dirty ? "Applying when you finish editing…" : "Settings are saved automatically")}</span>
+        {saveError && dirty && (
+          <button type="button" className="btn btn-quiet" onClick={onDiscard}>Discard changes</button>
+        )}
+      </div>
       <div className="settings-grid">
         <section className="card form-card engine-card">
           <div className="card-head">
@@ -147,16 +158,18 @@ export function SettingsPage({
               value={draft.backend}
               onChange={(backend) => onPatch({ backend })}
               options={[
+                { value: "auto", label: "Auto" },
                 { value: "tor", label: t("engine.backend.tor") },
                 { value: "aether", label: t("engine.backend.aether") },
               ]}
             />
             <p className="hint">
-              {t(
-                draft.backend === "aether"
+              {draft.backend === "auto"
+                ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
+                : t(draft.backend === "aether"
                   ? "engine.backend.aetherDesc"
-                  : "engine.backend.torDesc",
-              )}
+                  : "engine.backend.torDesc")}
+
             </p>
           </div>
 
@@ -630,7 +643,7 @@ export function SettingsPage({
         </section>
         )}
 
-        {(draft.backend === "tor" || draft.aether_mode === "tor-aether") && (
+        {(draft.backend === "tor" || (draft.backend === "aether" && draft.aether_mode === "tor-aether")) && (
         <section className="card form-card bridges-card">
           <div className="card-head">
             <div>
@@ -892,7 +905,7 @@ export function SettingsPage({
                     type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => void updateList()}
-                    disabled={updating || busy === "save"}
+                    disabled={updating || probing || dirty || busy === "save"}
                   >
                     {updating ? (
                       <>
@@ -910,7 +923,7 @@ export function SettingsPage({
                     type="button"
                     className="btn btn-ghost btn-sm"
                     onClick={() => void runProbe()}
-                    disabled={probing || busy === "save"}
+                    disabled={probing || updating || dirty || busy === "save"}
                   >
                     {probing ? (
                       <>
@@ -1034,10 +1047,7 @@ export function SettingsPage({
                   placeholder="Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"
                   onChange={(event) =>
                     onPatch({
-                      bridge_lines: event.target.value
-                        .split("\n")
-                        .map((line) => line.trim())
-                        .filter((line) => line.length > 0),
+                      bridge_lines: event.target.value.split("\n"),
                     })
                   }
                 />
@@ -1048,47 +1058,6 @@ export function SettingsPage({
         </section>
         )}
       </div>
-
-      {dirty && (
-        <div className="savebar">
-          <div className="savebar-note">
-            <span className="savebar-dot" />
-            <span>{t("save.dirty")}</span>
-            {active && (
-              <span className="savebar-extra">
-                · {t("settings.restartNote")}
-              </span>
-            )}
-          </div>
-          <div className="savebar-actions">
-            <button
-              type="button"
-              className="btn btn-quiet"
-              onClick={onReset}
-              disabled={busy !== null}
-            >
-              {t("action.reset")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={onSave}
-              disabled={!canSave}
-            >
-              {busy === "save" ? (
-                <>
-                  <Spinner size={14} />
-                  {t("action.saving")}
-                </>
-              ) : active ? (
-                t("action.saveRestart")
-              ) : (
-                t("action.save")
-              )}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

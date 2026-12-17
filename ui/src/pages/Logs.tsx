@@ -48,7 +48,7 @@ export function LogsPage({
     if (!follow) return;
     const body = bodyRef.current;
     if (body) body.scrollTop = body.scrollHeight;
-  }, [filtered.length, follow]);
+  }, [filtered.length, filtered.at(-1), follow]);
 
   const clear = () => {
     setQuery("");

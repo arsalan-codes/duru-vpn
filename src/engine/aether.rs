@@ -146,6 +146,9 @@ where
         .with_context(|| format!("failed to create {}", workdir.display()))?;
 
     let target = cfg.socks.listen;
+    // Fail before launching the sidecar if another proxy owns our port.
+    std::net::TcpListener::bind(target)
+        .with_context(|| format!("could not reserve the Aether SOCKS address {target}"))?;
     let mut args: Vec<String> = Vec::new();
 
     // Listeners. `--tor` exposes the final Tor exit on --tor-bind; `--bind` is
@@ -363,53 +366,55 @@ where
     let mut child = AetherChild::new(child);
 
     let ready = Arc::new(AtomicBool::new(false));
+    let listening = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));
     let fatal: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     let target_text = target.to_string();
     if let Some(stdout) = child.take_stdout() {
-        spawn_reader(stdout, ready.clone(), fatal.clone(), target_text.clone());
+        spawn_reader(stdout, listening.clone(), fatal.clone(), target_text.clone());
     }
     if let Some(stderr) = child.take_stderr() {
-        spawn_reader(stderr, ready.clone(), fatal.clone(), target_text);
+        spawn_reader(stderr, listening.clone(), fatal.clone(), target_text);
     }
 
     let started_at = unix_now();
     let status_cfg = Arc::new(cfg.clone());
-    let status_task = {
-        let ready = ready.clone();
-        let tun_active = tun_active.clone();
-        let bridge_status = bridge_status.clone();
-        tokio::spawn(async move {
-            status_writer(status_cfg, started_at, ready, tun_active, bridge_status).await;
-        })
-    };
-    let _status_guard = status::WriterGuard::new(status_task, cfg.status.path.clone());
+    let _status_guard = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
+        status_writer(
+            publisher,
+            status_cfg,
+            started_at,
+            ready.clone(),
+            tun_active.clone(),
+            bridge_status.clone(),
+        )
+    });
 
     let mut tun_handle: Option<tun::TunHandle> = None;
     let mut monitor: Option<super::bridge_monitor::MonitorHandle> = None;
     let outcome = async {
+        let deadline = tokio::time::sleep(Duration::from_secs(180));
+        tokio::pin!(deadline);
         // Wait until the proxy on the configured port is really serving. For
         // `aether-tor` that is the --tor-bind listener, which only starts
         // serving once Tor is bootstrapped inside the WARP tunnel.
-        while !ready.load(Ordering::Relaxed) {
-            tokio::select! {
-                biased;
-                status = child.wait() => {
-                    let status = status.context("failed to wait for the Aether engine")?;
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    let detail = fatal.lock().ok().and_then(|guard| guard.clone());
-                    return Err(anyhow!(
-                        "the Aether engine exited before becoming ready ({status}){}",
-                        detail.map(|line| format!(": {line}")).unwrap_or_default()
-                    ));
-                }
-                _ = &mut shutdown => {
-                    child.stop().await;
-                    return Ok(());
-                }
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        tokio::select! {
+            biased;
+            status = child.wait() => {
+                let status = status.context("failed to wait for the Aether engine")?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let detail = fatal.lock().ok().and_then(|guard| guard.clone());
+                return Err(anyhow!(
+                    "the Aether engine exited before becoming ready ({status}){}",
+                    detail.map(|line| format!(": {line}")).unwrap_or_default()
+                ));
             }
+            _ = &mut shutdown => {
+                return Ok(());
+            }
+            _ = &mut deadline => bail!("Aether timed out waiting for the SOCKS proxy on {target}"),
+            _ = wait_for_socks(target, &listening) => {}
         }
         info!(
             target: "torbor::engine::aether",
@@ -421,7 +426,6 @@ where
             let started = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
-                    child.stop().await;
                     return Ok(());
                 }
                 started = tun::start(&cfg, cfg.socks.listen, None) => started,
@@ -432,12 +436,12 @@ where
                     tun_handle = Some(handle);
                 }
                 Err(err) => {
-                    child.stop().await;
                     return Err(err);
                 }
             }
         }
 
+        ready.store(true, Ordering::Release);
         if mode == AetherMode::TorAether
             && cfg.bridges.enabled
             && (cfg.bridges.monitor || cfg.bridges.auto_update)
@@ -467,12 +471,10 @@ where
                         ),
                         Err(err) => format!("the Aether TUN forwarder failed: {err}"),
                     };
-                    child.stop().await;
                     return Err(anyhow!(message));
                 }
                 _ = &mut shutdown => {
                     info!(target: "torbor::engine::aether", "shutdown requested");
-                    child.stop().await;
                     return Ok(());
                 }
             }
@@ -480,13 +482,21 @@ where
     }
     .await;
 
-    if let Some(monitor) = monitor {
-        monitor.stop().await;
-    }
+    ready.store(false, Ordering::Release);
     tun_active.store(false, Ordering::Relaxed);
-    if let Some(handle) = tun_handle.take() {
-        tun::stop(handle).await;
-    }
+    tokio::join!(
+        child.stop(),
+        async {
+            if let Some(monitor) = monitor {
+                monitor.stop().await;
+            }
+        },
+        async {
+            if let Some(handle) = tun_handle.take() {
+                tun::stop(handle).await;
+            }
+        },
+    );
     outcome
 }
 
@@ -511,9 +521,31 @@ fn free_port(ip: IpAddr) -> Result<u16> {
     Ok(port)
 }
 
+async fn wait_for_socks(target: SocketAddr, listening: &AtomicBool) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        if listening.load(Ordering::Acquire) {
+            let check = async {
+                let mut stream = tokio::net::TcpStream::connect(target).await?;
+                stream.write_all(&[5, 1, 0]).await?;
+                let mut response = [0; 2];
+                stream.read_exact(&mut response).await?;
+                Ok::<_, std::io::Error>(response == [5, 0])
+            };
+            if matches!(
+                tokio::time::timeout(Duration::from_millis(500), check).await,
+                Ok(Ok(true))
+            ) {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn spawn_reader<R>(
     reader: R,
-    ready: Arc<AtomicBool>,
+    listening: Arc<AtomicBool>,
     fatal: Arc<Mutex<Option<String>>>,
     target: String,
 ) where
@@ -529,11 +561,11 @@ fn spawn_reader<R>(
                 continue;
             }
             info!(target: "torbor::engine::aether", "{trimmed}");
-            if (trimmed.contains("socks5 server listening on")
-                || trimmed.contains("socks5 listening on"))
-                && trimmed.contains(&target)
-            {
-                ready.store(true, Ordering::SeqCst);
+            let address = trimmed.split_once("socks5 server listening on ")
+                .or_else(|| trimmed.split_once("socks5 listening on "))
+                .and_then(|(_, tail)| tail.split_whitespace().next());
+            if address == Some(target.as_str()) {
+                listening.store(true, Ordering::Release);
             }
             if trimmed.starts_with("Error:") || trimmed.starts_with("[-] fatal") {
                 if let Ok(mut guard) = fatal.lock() {
@@ -565,6 +597,7 @@ fn strip_ansi(line: &str) -> String {
 }
 
 async fn status_writer(
+    publisher: status::Publisher,
     cfg: Arc<Config>,
     started_at: u64,
     ready: Arc<AtomicBool>,
@@ -576,7 +609,7 @@ async fn status_writer(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        let is_ready = ready.load(Ordering::Relaxed);
+        let is_ready = ready.load(Ordering::Acquire);
         let tun_enabled = cfg.tun.enabled;
         let tun_is_active = tun_enabled && tun_active.load(Ordering::Relaxed);
         let bridges_now = bridge_status
@@ -616,7 +649,7 @@ async fn status_writer(
             },
             bridges: bridges_now,
         };
-        if let Err(err) = status::write_atomic(&cfg.status.path, &snapshot) {
+        if let Err(err) = publisher.write(&snapshot) {
             warn!(target: "torbor::engine::aether", error = %err, "failed to write the status file");
         }
     }
@@ -708,6 +741,29 @@ impl Drop for AetherChild {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn readiness_retries_until_the_listener_speaks_socks5() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for response in [[0, 0], [5, 0]] {
+                let (mut client, _) = listener.accept().await.unwrap();
+                let mut greeting = [0; 3];
+                client.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                client.write_all(&response).await.unwrap();
+            }
+        });
+
+        let listening = AtomicBool::new(true);
+        tokio::time::timeout(Duration::from_secs(2), wait_for_socks(addr, &listening))
+            .await
+            .expect("Aether SOCKS5 handshake");
+        server.await.unwrap();
+    }
 
     #[test]
     fn ansi_sequences_are_stripped_from_engine_lines() {

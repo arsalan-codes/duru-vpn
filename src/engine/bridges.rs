@@ -859,7 +859,7 @@ pub fn apply_to_builder(
     Ok(())
 }
 
-fn fnv1a_hex(text: &str) -> String {
+pub(super) fn fnv1a_hex(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
         hash ^= u64::from(*byte);

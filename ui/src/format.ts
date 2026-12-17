@@ -60,7 +60,7 @@ export function engineInfo(data: UiState): EngineInfo {
       data.engine === "running" ||
       data.engine === "starting" ||
       data.engine === "external",
-    ready: Boolean(data.snapshot?.bootstrap_ready) || data.engine === "running",
+    ready: data.engine === "running" || (data.engine === "external" && data.snapshot?.state === "ready"),
     fraction:
       data.engine === "running"
         ? 1
