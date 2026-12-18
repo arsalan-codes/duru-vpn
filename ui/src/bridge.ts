@@ -1,3 +1,4 @@
+import { version as appVersion } from "../package.json";
 import type {
   BridgeEntry,
   BridgeReport,
@@ -419,7 +420,7 @@ function mockSnapshot(): Snapshot | null {
   if (!mockRunning) return null;
   const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
   return {
-    version: "0.5.0",
+    version: appVersion,
     pid: mockPid,
     running: true,
     state: mockBooting ? "bootstrapping" : "ready",
@@ -494,7 +495,7 @@ function mockState(): UiState {
     config_path: "examples/torbor.toml",
     settings: { ...mockSettings },
     error: null,
-    version: "0.5.0",
+    version: appVersion,
     binary_path: "target/debug/torbor",
     demo: true,
     mobile: false,

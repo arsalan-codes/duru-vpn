@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  PKGREL: "1"
+  PKGREL: "2"
 
 jobs:
   linux:
@@ -157,15 +157,19 @@ jobs:
           go-version: '1.26.10'
           cache: false
 
+      - name: Build Android Aether engine
+        run: packaging/android/ci-build.sh packaging/aether/build-engine.sh android
+
+      - name: Build Android Psiphon engine
+        run: packaging/android/ci-build.sh packaging/psiphon/build-engine.sh android
+
       - name: Build signed Android release
         env:
           TORBOR_KEYSTORE_PASSWORD: ${{ secrets.TORBOR_KEYSTORE_PASSWORD }}
           TORBOR_KEY_ALIAS: ${{ secrets.TORBOR_KEY_ALIAS }}
           TORBOR_KEY_PASSWORD: ${{ secrets.TORBOR_KEY_PASSWORD }}
         run: |
-          packaging/aether/build-engine.sh android
-          packaging/psiphon/build-engine.sh android
-          packaging/android/build-release.sh
+          packaging/android/ci-build.sh packaging/android/build-release.sh
           ls -lh release
 
       - uses: actions/upload-artifact@v7
