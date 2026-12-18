@@ -65,7 +65,7 @@ class TorborVpnService : VpnService() {
                 createChannel()
                 startForegroundCompat()
                 if (intent.getLongExtra(EXTRA_REQUEST, -1) == startRequest.get()) {
-                    startTunnel(intent.getIntExtra(EXTRA_SOCKS_PORT, 19050))
+                    startTunnel(intent.getIntExtra(EXTRA_SOCKS_PORT, 19050), intent.getStringExtra("bypassApps").orEmpty())
                 } else if (activeGeneration == 0L) {
                     stopSelf(startId)
                 }
@@ -76,7 +76,7 @@ class TorborVpnService : VpnService() {
     }
 
     @Synchronized
-    private fun startTunnel(port: Int) {
+    private fun startTunnel(port: Int, bypassApps: String) {
         if (stopping.get()) {
             lastError = "the VPN is still shutting down; try again"
             stopSelf()
@@ -101,6 +101,14 @@ class TorborVpnService : VpnService() {
             // Keep the engine, its SOCKS listener and tun2proxy's own sockets
             // outside the tunnel. Everything else is captured.
             builder.addDisallowedApplication(packageName)
+            for (app in bypassApps.split(',').distinct()) {
+                if (app.isBlank() || app == packageName) continue
+                try {
+                    builder.addDisallowedApplication(app)
+                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                    throw IllegalArgumentException("Unknown bypass package: $app")
+                }
+            }
             val descriptor = builder.establish()
                 ?: throw IllegalStateException("VpnService.establish() returned null")
             tun = descriptor

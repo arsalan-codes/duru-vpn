@@ -47,8 +47,9 @@ fn handle<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PluginHandle<R>, Stri
 
 pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
     let port = socks_port()?;
+    let apps = super::super::load_engine_config()?.tun.bypass_apps.join(",");
     handle(app)?
-        .run_mobile_plugin_async("start", serde_json::json!({ "socks_port": port }))
+        .run_mobile_plugin_async("start", serde_json::json!({ "socks_port": port, "apps": apps }))
         .await
         .map_err(|err| format!("VPN start failed: {err}"))
 }

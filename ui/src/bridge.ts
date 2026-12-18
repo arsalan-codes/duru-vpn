@@ -17,6 +17,8 @@ export interface Backend {
   startEngine(): Promise<void>;
   stopEngine(): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
+  lossCheck(): Promise<boolean[]>;
+  speedCheck(): Promise<number>;
   exitCheck(): Promise<ExitCheck>;
   protonProfileReady(): Promise<boolean>;
   importProtonProfile(profile: string): Promise<void>;
@@ -160,6 +162,8 @@ const tauriBackend: Backend = {
     }
   },
   saveSettings: (settings) => call<void>("save_settings", { settings }),
+  lossCheck: () => call<boolean[]>("loss_check"),
+  speedCheck: () => call<number>("speed_check"),
   exitCheck: () => call<ExitCheck>("exit_check"),
   protonProfileReady: () => call<boolean>("proton_profile_ready"),
   importProtonProfile: profile => call<void>("import_proton_profile", { profile }),
@@ -279,6 +283,9 @@ const defaultSettings: Settings = {
   log_targets: false,
   tun_enabled: false,
   tun_kill_switch: true,
+  bypass_lan: true,
+  bypass: [],
+  bypass_apps: [],
   bridges_enabled: false,
   bridges_mode: "auto",
   bridges_selected: null,
@@ -412,7 +419,7 @@ function mockSnapshot(): Snapshot | null {
   if (!mockRunning) return null;
   const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
   return {
-    version: "0.4.0",
+    version: "0.5.0",
     pid: mockPid,
     running: true,
     state: mockBooting ? "bootstrapping" : "ready",
@@ -478,11 +485,16 @@ function mockState(): UiState {
         : "running",
     managed: true,
     snapshot: mockSnapshot(),
+    streams: mockRunning ? ["demo1","demo2"] : [],
+    network: {
+      name:"wlan0", rx:nowSec()*52170, tx:nowSec()*8250, packets:nowSec()*40,
+      interfaces:[{name:"wlan0",label:"Wi-Fi",primary:true},{name:"rmnet0",label:"Cellular",primary:false,metered:true}],
+    },
     logs: [...mockLogs],
     config_path: "examples/torbor.toml",
     settings: { ...mockSettings },
     error: null,
-    version: "0.4.0",
+    version: "0.5.0",
     binary_path: "target/debug/torbor",
     demo: true,
     mobile: false,
@@ -532,6 +544,8 @@ const mockBackend: Backend = {
     mockSettings = { ...settings };
     pushLog("torbor-ui: settings saved");
   },
+  async lossCheck() { return Array.from({length:10},(_,i)=>i!==4); },
+  async speedCheck() { return 12.4; },
   async exitCheck() {
     await wait(1100);
     if (!mockRunning || mockBooting) throw new Error("the engine is not ready yet");

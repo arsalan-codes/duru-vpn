@@ -478,6 +478,7 @@ pub fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiSt
     Ok(UiState {
         engine: engine.to_owned(),
         managed: running,
+        streams: snapshot.as_ref().and_then(|s| super::network::streams(super::parse_listen(&s.socks).ok()?.port())),
         snapshot,
         logs,
         config_path: config.path.display().to_string(),

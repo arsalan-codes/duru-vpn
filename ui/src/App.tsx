@@ -21,6 +21,7 @@ export default function App() {
     const hash = window.location.hash.replace("#", "");
     return hash === "settings" || hash === "logs" ? hash : "dashboard";
   });
+  const [openBypass,setOpenBypass]=useState(false);
   const pageRef = useRef(page);
   pageRef.current = page;
   const [busy, setBusy] = useState<Busy>(null);
@@ -414,14 +415,16 @@ export default function App() {
                 onStart={() => void start()}
                 onStop={() => void stop()}
                 onTest={() => void test()}
-                onOpenSettings={() => setPage("settings")}
+                onOpenSettings={() => {setOpenBypass(false);setPage("settings");}}
+                onBypass={() => {setOpenBypass(true);setPage("settings");}}
                 onOpenLogs={() => setPage("logs")}
                 onCopied={handleCopied}
               />
             </div>
             {page === "settings" && draft && (
               <SettingsPage
-                onDone={()=>setPage("dashboard")}
+                initialBypass={openBypass}
+                onDone={()=>{setOpenBypass(false);setPage("dashboard");}}
                 onLogs={()=>setPage("logs")}
                 t={t}
                 data={data}

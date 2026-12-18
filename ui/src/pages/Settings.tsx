@@ -15,7 +15,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass"];
 const engines = ["aether","proton","tor","psiphon"];
 const routes: string[][] = [];
 for (const first of engines) {
@@ -31,7 +31,7 @@ for (const first of engines) {
 routes.sort((a,b) => a.length - b.length);
 
 export function SettingsPage({
-  onDone, onLogs,
+  onDone, onLogs, initialBypass,
   t,
   data,
   draft,
@@ -44,6 +44,7 @@ export function SettingsPage({
   onOpenConfig,
   onCopied,
 }: {
+  initialBypass: boolean;
   onDone: () => void;
   onLogs: () => void;
   t: Translate;
@@ -58,7 +59,7 @@ export function SettingsPage({
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
-  const [panel,setPanel] = useState(-1);
+  const [panel,setPanel] = useState(initialBypass ? 7 : -1);
   useEffect(() => {
     document.querySelector(".page-body")?.scrollTo(0,0);
     onEditText(false);
@@ -225,7 +226,7 @@ export function SettingsPage({
       </header>
       {panel < 0 && <nav className="preferences">
         <h3>Connection</h3>
-        {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
+        {[0,1,2,6,3,5,7,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
             {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
@@ -811,6 +812,29 @@ export function SettingsPage({
         </section>
         )}
 
+        {panel === 7 && (
+          <section className="card form-card">
+            <h2>{data.mobile ? "App Bypass" : "Network Bypass"}</h2>
+            <p className="hint">Excluded traffic uses the regular internet connection outside the VPN.</p>
+            {data.mobile ? <div className="form-field">
+              <label htmlFor="apps" className="field-label">Android package IDs · one per line</label>
+              <textarea className="input mono" rows={6} id="apps" placeholder="com.example.app" spellCheck={false}
+                value={draft.bypass_apps.join("\n")} onChange={e=>onPatch({bypass_apps:e.target.value.split("\n")})}
+                onBlur={e=>onPatch({bypass_apps:[...new Set(e.target.value.split("\n").map(v=>v.trim()).filter(Boolean))]})}/>
+              <p className="hint">Torbor is always excluded to prevent routing loops. Use installed package IDs.</p>
+            </div> : <>
+              <div className="form-row"><div className="form-label"><span>Bypass local networks</span><p>Reach printers and routers directly.</p></div>
+                <Switch label="Bypass local networks" checked={draft.bypass_lan} onChange={bypass_lan=>onPatch({bypass_lan})}/></div>
+              <div className="form-field">
+                <label htmlFor="cidrs" className="field-label">IP addresses or CIDRs · one per line</label>
+                <textarea className="input mono" rows={6} id="cidrs" placeholder="192.168.10.0/24" spellCheck={false}
+                  value={draft.bypass.join("\n")} onChange={e=>onPatch({bypass:e.target.value.split("\n")})}
+                  onBlur={e=>onPatch({bypass:[...new Set(e.target.value.split("\n").map(v=>v.trim()).filter(Boolean))]})}/>
+                <p className="hint">Applies when System Tunnel is enabled.</p>
+              </div>
+            </>}
+          </section>
+        )}
         {panel === 6 && (
         <section className="card form-card bridges-card">
           <div className="card-head">

@@ -101,6 +101,9 @@ export interface Settings {
   log_targets: boolean;
   tun_enabled: boolean;
   tun_kill_switch: boolean;
+  bypass: string[];
+  bypass_apps: string[];
+  bypass_lan: boolean;
   bridges_enabled: boolean;
   bridges_mode: "auto" | "manual";
   bridges_selected: string | null;
@@ -136,6 +139,9 @@ export interface Settings {
   aether_exit_loc: string | null;
 }
 
+export type Counters = { name: string; rx: number; tx: number; packets: number; dropped?: number };
+export type LinkInfo = Partial<Counters> & {name: string; label: string; primary:boolean; metered?:boolean; validated?:boolean};
+
 export interface UiState {
   engine: EngineState;
   managed: boolean;
@@ -148,7 +154,8 @@ export interface UiState {
   binary_path: string | null;
   demo: boolean;
   mobile: boolean;
-  network?: { name: string; rx: number; tx: number; packets: number } | null;
+  network?: (Counters & {interfaces?: LinkInfo[]}) | null;
+  streams?: string[] | null;
 }
 
 export interface ExitCheck {

@@ -1,6 +1,8 @@
 import type { ReactNode, SVGProps } from "react";
 
 const paths = {
+  wifi: <><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0"/><circle cx="12" cy="19" r="1"/></>,
+  signal: <path strokeWidth="3" d="M4 20v-3m5 3v-7m5 7V9m5 11V5"/> ,
   menu: <path d="M3 6h18M3 12h18M3 18h18"/>,
   power: (
     <>

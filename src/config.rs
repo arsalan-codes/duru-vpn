@@ -439,6 +439,7 @@ pub struct TunConfig {
     pub virtual_dns_pool: String,
     /// Extra destinations (IP or CIDR) that bypass the tunnel.
     pub bypass: Vec<String>,
+    pub bypass_apps: Vec<String>,
     /// Route private networks directly and allow DHCP (routers, printers, NAS).
     pub bypass_lan: bool,
     /// Fail-closed nftables kill switch.
@@ -459,6 +460,7 @@ impl Default for TunConfig {
             dns_addr: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
             virtual_dns_pool: "198.18.0.0/15".to_owned(),
             bypass: Vec::new(),
+            bypass_apps: Vec::new(),
             bypass_lan: true,
             kill_switch: true,
             max_sessions: 200,
@@ -589,6 +591,11 @@ impl Config {
             bail!("tun.name must be 1-15 characters of ASCII letters, digits, '-', '_' or '.'");
         }
 
+        for name in &tun.bypass_apps {
+            if name.len()>255 || !name.contains('.') || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'.'|b'_')) {
+                bail!("Enter Android package IDs such as com.example.app");
+            }
+        }
         let user_bypass = tun.parsed_bypass()?;
         let pool = tun.parsed_pool()?;
         if !matches!(pool, IpCidr::V4(_)) {

@@ -1,73 +1,515 @@
 import { useEffect, useRef, useState } from "react";
-import type { Busy, ExitCheck, UiState } from "../types";
+import type { Busy, ExitCheck, UiState, Counters, LinkInfo } from "../types";
 import { Icon } from "../icons";
+import { backend } from "../bridge";
+import {
+  day,
+  delta,
+  empty,
+  initial,
+  period,
+  size,
+  sum,
+  updateStreams,
+} from "../traffic";
+import type { History, Reading } from "../traffic";
 
-type Sample = { at: number; down: number; up: number; packets: number };
-type Counter = NonNullable<UiState["network"]> & {at:number};
-
-function size(value:number) {
-  const scale = Math.min(3, Math.floor(Math.log(Math.max(1,value))/Math.log(1024)));
-  return (value/1024**scale).toFixed(scale ? 1 : 0)+" "+["B","KB","MB","GB"][scale];
+function readHistory(key: string): History {
+  try {
+    const data = JSON.parse(localStorage.getItem(key) || "{}");
+    if (
+      data &&
+      Object.values(data).every(
+        (v) =>
+          v &&
+          typeof v === "object" &&
+          ["rx", "tx", "packets", "dropped"].every((k) =>
+            Number.isFinite(Reflect.get(v, k)),
+          ),
+      )
+    )
+      return data;
+  } catch {
+    /* Storage may be disabled in the webview. */
+  }
+  return {};
 }
 
-export function Traffic({data,connected,exit,busy,onTest,route}:{
-  data: UiState; connected:boolean; exit:ExitCheck|null; busy:Busy; onTest:()=>void; route:string;
+function Tabs({
+  names,
+  value,
+  select,
+}: {
+  names: string[];
+  value: string;
+  select: (value: string) => void;
 }) {
-  const [tab,setTab] = useState("Usage");
-  const [range,setRange] = useState("Session");
-  const [expanded,setExpanded] = useState(false);
-  const [points,setPoints] = useState<Sample[]>([]);
-  const [latency,setLatency] = useState<number[]>([]);
-  const [total,setTotal] = useState(0);
-  const previous = useRef<Counter|null>(null);
-  const session = connected ? data.snapshot?.started_at : null;
-  useEffect(()=>{
-    previous.current=null;
-    setPoints([]);
-    setTotal(0);
-    setLatency([]);
-  },[session]);
-  useEffect(()=>{
-    if (connected && exit) setLatency(list=>[...list.slice(-39),exit.latency_ms]);
-  },[exit,connected]);
-  useEffect(()=>{
-    const next = data.network;
-    const prev = previous.current;
-    const at = Date.now();
-    previous.current = next && connected ? {...next,at} : null;
-    if (!connected || !next || !prev || next.name !== prev.name || next.rx < prev.rx ||
-        next.tx < prev.tx || next.packets < prev.packets || at <= prev.at) return;
-    const sample = { at,down:next.rx-prev.rx,up:next.tx-prev.tx,packets:next.packets-prev.packets };
-    setPoints(list=>[...list.filter(p=>p.at>at-300000),sample]);
-    setTotal(value=>value+sample.down+sample.up);
-  },[data,connected]);
-  const current = points.at(-1);
-  const values = tab==="Latency" ? latency : points.slice(-48).map(p=>tab==="Packets" ? p.packets : p.down+p.up);
-  const max = Math.max(1,...values);
-  const recent = points.filter(p=>Date.now()-p.at<300000).reduce((sum,p)=>sum+p.down+p.up,0);
-  const measured = !!data.network && connected && !!current;
-  return <>
-    <div className="tabs">{["Usage","Latency","Packets","Route"].map(name=>
-      <button key={name} aria-pressed={tab===name} onClick={()=>setTab(name)}>{name}</button>)}</div>
-    <div className="graph">
-      {tab==="Route" ? <strong>{route}</strong> : tab==="Latency" && !latency.length ? "Run an exit check to measure latency" :
-        !values.length || (tab!=="Latency" && !measured) ? (connected ? "Waiting for interface counters" : "Connect to see live statistics") :
-        <>{values.map((v,i)=><b key={i} style={{height:Math.max(1,80*v/max)+"%"}}/>)}
-          <small>{tab==="Usage" ? size(values.at(-1)!) : values.at(-1)+(tab==="Latency" ? " ms" : " packets")}</small></>}
+  return (
+    <div className="tabs">
+      {names.map((name) => (
+        <button
+          key={name}
+          aria-pressed={name === value}
+          onClick={() => select(name)}
+        >
+          {name}
+        </button>
+      ))}
     </div>
-    <button className="line" onClick={()=>setExpanded(!expanded)} aria-expanded={expanded}>
-      <i className="round"><Icon name="activity" size={22}/></i>
-      <div><strong>Interface traffic</strong><small>{data.network?.name ?? "Counters unavailable"}</small></div>
-      <span>{measured ? "↓ "+size(current.down)+"  ↑ "+size(current.up) : "—"}</span>
-    </button>
-    {expanded && <p className="hint">Bytes and packets per update include all traffic on the displayed interface. Statistics start when Torbor observes a connected session.</p>}
-    <button className="line" onClick={onTest} disabled={!connected || busy!==null}>
-      <i className="round"><Icon name="globe" size={21}/></i>
-      <div><strong>Check exit latency</strong><small>{connected && exit ? exit.ip : "IP address and response time"}</small></div>
-      <span>{busy==="test" ? "Testing…" : connected && exit ? exit.latency_ms+" ms" : "—"}</span>
-    </button>
-    <h2>Statistics</h2>
-    <div className="tabs">{["5 min","Session"].map(r=><button key={r} aria-pressed={r===range} onClick={()=>setRange(r)}>{r}</button>)}</div>
-    <div className="line"><i><Icon name="activity" size={19}/></i>Data transferred<span>{measured ? size(range==="Session" ? total : recent) : "—"}</span></div>
-  </>;
+  );
+}
+
+function Streams({ data, session }: { data: UiState; session: string }) {
+  const [log, setLog] = useState(initial);
+  const [tab, setTab] = useState("Active");
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    setLog(initial);
+    setOpen(false);
+  }, [session]);
+  useEffect(() => {
+    if (session && data.streams) {
+      const now = Date.now();
+      setLog((old) => updateStreams(old, data.streams!, now));
+    }
+  }, [session, data.streams]);
+  const rows = tab === "Active" ? log.active : log.completed;
+  return (
+    <>
+      <h2>Streams</h2>
+      <div className="tabs">
+        {["Active", "Completed"].map((name) => (
+          <button
+            key={name}
+            aria-pressed={name === tab}
+            onClick={() => {
+              setOpen(false);
+              setTab(name);
+            }}
+          >
+            {name === "Active" ? log.active.length : log.count} {name}
+          </button>
+        ))}
+      </div>
+      {!rows.length && (
+        <div className="line">
+          <i>
+            <Icon name="activity" size={18} />
+          </i>
+          <div>
+            <strong>
+              {session && !data.streams
+                ? "Stream counters unavailable"
+                : "No " + tab.toLowerCase() + " streams"}
+            </strong>
+            <small>Sampled local proxy connections</small>
+          </div>
+        </div>
+      )}
+      {rows.slice(0, open ? 32 : 2).map((item) => (
+        <div className="line" key={item.id + "-" + item.start}>
+          <i className="stream">
+            <Icon name="activity" size={18} />
+          </i>
+          <div>
+            <strong>{new Date(item.start).toLocaleTimeString("en-GB")}</strong>
+            <small>SOCKS5 · {item.end ? "Completed" : "Active"}</small>
+          </div>
+          <span>
+            {Math.floor(((item.end ?? Date.now()) - item.start) / 1000)} s
+          </span>
+        </div>
+      ))}
+      {rows.length > 2 && (
+        <button className="line link" onClick={() => setOpen(!open)}>
+          {open ? "Show fewer" : "View recent streams"}
+        </button>
+      )}
+    </>
+  );
+}
+
+function Chart({
+  down,
+  up = [],
+  label,
+}: {
+  down: number[];
+  up?: number[];
+  label: string;
+}) {
+  const peak = Math.max(1, ...down, ...up);
+  const path = (values: number[]) =>
+    values
+      .map((v, i) =>
+        [316 - (values.length - 1 - i) * 6.5, 79 - (75 * v) / peak].join(","),
+      )
+      .join(" ");
+  return (
+    <svg
+      viewBox="0 0 320 84"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label={label}
+    >
+      {up.length > 0 && (
+        <polyline
+          points={path(up)}
+          fill="none"
+          stroke="#06ae93"
+          strokeWidth="1.6"
+        />
+      )}
+      {down.map((v, i) => (
+        <rect
+          key={i}
+          x={314 - (down.length - 1 - i) * 6.5}
+          y={79 - (75 * v) / peak}
+          width="3.5"
+          height={Math.max(1, (75 * v) / peak)}
+          rx="1.5"
+          fill="#14bedb"
+        />
+      ))}
+    </svg>
+  );
+}
+
+function hasStats(link: LinkInfo): link is LinkInfo & Counters {
+  return (
+    link.rx !== undefined && link.tx !== undefined && link.packets !== undefined
+  );
+}
+
+export function Traffic({
+  data,
+  connected,
+  exit,
+  busy,
+  onTest,
+  route,
+  onBypass,
+}: {
+  data: UiState;
+  connected: boolean;
+  exit: ExitCheck | null;
+  busy: Busy;
+  onTest: () => void;
+  route: string;
+  onBypass: () => void;
+}) {
+  const [tab, setTab] = useState("Usage");
+  const [range, setRange] = useState("Today");
+  const [expanded, setExpanded] = useState("");
+  const [monitor, setMonitor] = useState("");
+  const [points, setPoints] = useState<NonNullable<ReturnType<typeof delta>>[]>(
+    [],
+  );
+  const [latency, setLatency] = useState<number[]>([]);
+  const [loss, setLoss] = useState<boolean[]>([]);
+  const [speed, setSpeed] = useState<number | null>(null);
+  const [testing, setTesting] = useState("");
+  const [error, setError] = useState("");
+  const [total, setTotal] = useState(empty);
+  const [showTotals, setShowTotals] = useState(false);
+  const storageKey = data.demo ? "torbor.demo.v1" : "torbor.history.v1";
+  const [history, setHistory] = useState<History>(() =>
+    readHistory(storageKey),
+  );
+  const previous = useRef<Reading | null>(null);
+  const generation = useRef(0);
+  const session = connected
+    ? data.snapshot?.pid + "/" + data.snapshot?.started_at
+    : "";
+  const links = data.network?.interfaces ?? [];
+  const preferred = links.find((item) => item.name === monitor);
+  const network = preferred && hasStats(preferred) ? preferred : data.network;
+  const exitEngine =
+    data.settings.backend === "chain"
+      ? data.settings.chain.at(-1)
+      : data.settings.backend;
+  const udp =
+    exitEngine === "proton" ||
+    (exitEngine === "aether" && data.settings.aether_mode !== "aether-tor");
+  useEffect(() => {
+    previous.current = null;
+    setPoints([]);
+    setTotal(empty);
+    setLatency([]);
+    setLoss([]);
+    setSpeed(null);
+    setTesting("");
+    setError("");
+    generation.current++;
+  }, [session]);
+  useEffect(() => {
+    if (connected && exit)
+      setLatency((list) => [...list.slice(-39), exit.latency_ms]);
+  }, [exit, connected]);
+  useEffect(() => {
+    const next = network && session ? { ...network, at: Date.now() } : null;
+    const prev = previous.current;
+    previous.current = next;
+    if (!next || prev?.name !== next.name) {
+      setPoints([]);
+      return;
+    }
+    const sample = delta(prev, next);
+    if (!sample) return;
+    setPoints((list) => [
+      ...list.filter((p) => p.at > sample.at - 300000).slice(-299),
+      sample,
+    ]);
+    setTotal((value) => sum(value, sample));
+    const key = day(new Date(next.at));
+    if (sample.rx || sample.tx || sample.packets || sample.dropped) {
+      setHistory((old) => ({ ...old, [key]: sum(old[key] ?? empty, sample) }));
+    }
+  }, [network, session]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(history));
+    } catch {
+      /* Keep live totals. */
+    }
+  }, [storageKey, history]);
+  async function run(test: string) {
+    const epoch = generation.current;
+    setTesting(test);
+    setError("");
+    try {
+      if (test === "Loss") {
+        const result = await backend.lossCheck();
+        if (generation.current === epoch) setLoss(result);
+      } else {
+        const result = await backend.speedCheck();
+        if (generation.current === epoch) setSpeed(result);
+      }
+    } catch (e) {
+      if (generation.current === epoch) setError(String(e));
+    } finally {
+      if (generation.current === epoch) setTesting("");
+    }
+  }
+  const current = points.at(-1);
+  const recent = points.slice(-48);
+  const down =
+    tab === "Latency"
+      ? latency
+      : tab === "Loss"
+        ? loss.map((ok) => (ok ? 0 : 1))
+        : recent.map((p) => (tab === "Packets" ? p.packets : p.down));
+  const up = tab === "Usage" ? recent.map((p) => p.up) : [];
+  const label =
+    tab === "Latency"
+      ? latency.at(-1) + " ms"
+      : tab === "Loss"
+        ? ((100 * loss.filter((ok) => !ok).length) / loss.length).toFixed(0) +
+          "% missed"
+        : tab === "Packets"
+          ? current?.packets + " packets"
+          : current
+            ? "↓ " + size(current.down) + "/s   ↑ " + size(current.up) + "/s"
+            : "";
+  const disabled = !connected || busy !== null || !!testing;
+  const bypass = data.mobile ? data.settings.bypass_apps : data.settings.bypass;
+  const stats =
+    range === "Session"
+      ? total
+      : range === "5 min"
+        ? points.reduce(sum, empty)
+        : period(history, range, new Date());
+  return (
+    <>
+      <Tabs
+        names={["Usage", "Latency", "Loss", "Packets", "Bypass"]}
+        value={tab}
+        select={setTab}
+      />
+      <div className="graph">
+        {tab === "Bypass" ? (
+          <button className="manage" onClick={onBypass}>
+            Manage exclusions ({bypass.length}) ›
+          </button>
+        ) : down.length ? (
+          <>
+            <Chart down={down} up={up} label={label} />
+            <small>{label}</small>
+          </>
+        ) : !connected ? (
+          "Connect to see live statistics"
+        ) : tab === "Latency" ? (
+          "Check exit latency below"
+        ) : tab === "Loss" ? (
+          udp ? (
+            "Run a UDP loss test below"
+          ) : (
+            "UDP testing requires an Aether or Proton exit"
+          )
+        ) : (
+          "Waiting for interface counters"
+        )}
+      </div>
+      {tab === "Loss" && udp && (
+        <button
+          className="line"
+          disabled={disabled}
+          onClick={() => void run("Loss")}
+        >
+          <i>
+            <Icon name="activity" size={18} />
+          </i>
+          <div>
+            <strong>{testing === "Loss" ? "Testing…" : "Test UDP loss"}</strong>
+            <small>10 DNS probes via the tunnel to 1.1.1.1</small>
+          </div>
+          <span>{loss.length ? label : "Run"}</span>
+        </button>
+      )}
+      {links.map((link) => (
+        <div key={link.name}>
+          <button
+            className="line"
+            onClick={() => setExpanded(expanded === link.name ? "" : link.name)}
+            aria-expanded={expanded === link.name}
+          >
+            <i className={"round " + (link.primary ? "primary" : "secondary")}>
+              <Icon
+                name={link.label === "Wi-Fi" ? "wifi" : "signal"}
+                size={22}
+              />
+            </i>
+            <div>
+              <strong>{link.label}</strong>
+              <small>
+                {link.primary ? "Primary" : "Secondary"} · {link.name}
+              </small>
+            </div>
+            <span>
+              {network?.name === link.name && current
+                ? size(current.down) + "/s"
+                : link.metered
+                  ? "Metered"
+                  : link.validated === false
+                    ? "Unverified"
+                    : "Details"}
+            </span>
+            <Icon name="chevronRight" size={15} />
+          </button>
+          {expanded === link.name && (
+            <div className="link-detail">
+              {hasStats(link) ? (
+                <>
+                  <p>
+                    Since interface start · ↓ {size(link.rx)} · ↑{" "}
+                    {size(link.tx)} · {link.dropped ?? 0} dropped
+                  </p>
+                  <button
+                    className="manage"
+                    onClick={() =>
+                      setMonitor(monitor === link.name ? "" : link.name)
+                    }
+                  >
+                    {monitor === link.name
+                      ? "Monitor default interface"
+                      : "Monitor " + link.name}
+                  </button>
+                </>
+              ) : (
+                <p>
+                  {link.metered ? "Metered" : "Unmetered"} ·{" "}
+                  {link.validated
+                    ? "Internet validated"
+                    : "Validation unavailable"}
+                  . Android reports device totals.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      ))}
+      <button className="line" onClick={onTest} disabled={disabled}>
+        <i>
+          <Icon name="globe" size={19} />
+        </i>
+        <div>
+          <strong>Check exit latency</strong>
+          <small>{connected && exit ? exit.ip : route}</small>
+        </div>
+        <span>
+          {busy === "test"
+            ? "Testing…"
+            : connected && exit
+              ? exit.latency_ms + " ms"
+              : "—"}
+        </span>
+      </button>
+      <Streams session={session} data={data} />
+      <button
+        className="line"
+        disabled={disabled}
+        onClick={() => void run("Speed")}
+      >
+        <i>
+          <Icon name="zap" size={18} />
+        </i>
+        <div>
+          <strong>
+            {testing === "Speed" ? "Testing download…" : "Test download speed"}
+          </strong>
+          <small>1 MB via the tunnel from Cloudflare</small>
+        </div>
+        <span>{speed ? speed.toFixed(2) + " Mbps" : "—"}</span>
+      </button>
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
+      <h2>Statistics</h2>
+      <Tabs
+        names={["Today", "Week", "Month", "All time"]}
+        value={range}
+        select={setRange}
+      />
+      <button
+        className="line"
+        onClick={() => setShowTotals(!showTotals)}
+        aria-expanded={showTotals}
+      >
+        <i>
+          <Icon name="activity" size={19} />
+        </i>
+        <div>
+          <strong>Interface traffic</strong>
+          <small>
+            {network?.name ?? "Counters unavailable"} · observed while connected
+          </small>
+        </div>
+        <span>{size(stats.rx + stats.tx)}</span>
+        <Icon name="chevronRight" size={15} />
+      </button>
+      {showTotals && (
+        <div className="link-detail">
+          <Tabs names={["5 min", "Session"]} value={range} select={setRange} />
+          <p>
+            ↓ {size(stats.rx)} · ↑ {size(stats.tx)} · {stats.packets} packets
+          </p>
+          <p>
+            Includes all traffic on the monitored interface. History contains
+            daily totals only.
+          </p>
+          <button
+            className="manage"
+            onClick={() => {
+              if (window.confirm("Clear daily traffic history?"))
+                setHistory({});
+            }}
+          >
+            Clear history
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

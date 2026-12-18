@@ -213,6 +213,12 @@ struct Settings {
     tun_enabled: bool,
     tun_kill_switch: bool,
     #[serde(default)]
+    bypass: Vec<String>,
+    #[serde(default)]
+    bypass_apps: Vec<String>,
+    #[serde(default)]
+    bypass_lan: bool,
+    #[serde(default)]
     bridges_enabled: bool,
     #[serde(default)]
     bridges_mode: String,
@@ -316,6 +322,9 @@ impl Default for Settings {
             log_targets: false,
             tun_enabled: false,
             tun_kill_switch: true,
+            bypass: Vec::new(),
+            bypass_apps: Vec::new(),
+            bypass_lan: true,
             bridges_enabled: false,
             bridges_mode: "auto".to_owned(),
             bridges_selected: None,
@@ -346,22 +355,15 @@ impl Default for Settings {
     }
 }
 
-#[cfg(not(target_os = "android"))]
-fn network_stats() -> Option<serde_json::Value> {
-    let routes = fs::read_to_string("/proc/net/route").ok()?;
-    let name = routes.lines().filter_map(|line| {
-        let mut fields = line.split_whitespace();
-        let name = fields.next()?;
-        if fields.next()? != "00000000" { return None; }
-        let metric = fields.nth(4)?.parse::<u64>().ok()?;
-        Some((metric, name))
-    }).min()?.1;
-    let devices = fs::read_to_string("/proc/net/dev").ok()?;
-    let row = devices.lines().filter_map(|line| line.split_once(':'))
-        .find(|(device, _)| device.trim() == name)?.1;
-    let fields = row.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().ok()?;
-    if fields.len() < 10 {return None;}
-    Some(serde_json::json!({"name": name, "rx": fields[0], "tx": fields[8], "packets":fields[1]+fields[9]}))
+mod network;
+
+#[tauri::command]
+async fn loss_check() -> Result<Vec<bool>, String> {
+    let cfg = load_engine_config()?;
+    tauri::async_runtime::spawn_blocking(move || network::loss(cfg.socks.listen))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Serialize)]
@@ -378,6 +380,7 @@ struct UiState {
     demo: bool,
     mobile: bool,
     network: Option<serde_json::Value>,
+    streams: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -638,6 +641,11 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
     }
 
     if let Some(tun) = root.get("tun") {
+        let list = |key: &str| tun.get(key).and_then(toml::Value::as_array).into_iter().flatten()
+            .filter_map(toml::Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        settings.bypass = list("bypass");
+        settings.bypass_apps = list("bypass_apps");
+        settings.bypass_lan = tun.get("bypass_lan").and_then(toml::Value::as_bool).unwrap_or(true);
         if let Some(enabled) = tun.get("enabled").and_then(toml::Value::as_bool) {
             settings.tun_enabled = enabled;
         }
@@ -1131,6 +1139,7 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
     Ok(UiState {
         engine: engine.to_owned(),
         managed,
+        streams: snapshot.as_ref().and_then(|s| network::streams(parse_listen(&s.socks).ok()?.port())),
         snapshot,
         logs,
         config_path: config.path.display().to_string(),
@@ -1140,7 +1149,7 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         binary_path: find_binary().map(|path| path.display().to_string()),
         demo: false,
         mobile: cfg!(target_os = "android"),
-        network: network_stats(),
+        network: network::interfaces(),
     })
 }
 
@@ -1293,6 +1302,9 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         let tun = ensure_table(&mut document, "tun")?;
         tun["enabled"] = value(settings.tun_enabled);
         tun["kill_switch"] = value(settings.tun_kill_switch);
+        tun["bypass_lan"] = value(settings.bypass_lan);
+        tun["bypass"] = value(settings.bypass.iter().map(String::as_str).collect::<toml_edit::Array>());
+        tun["bypass_apps"] = value(settings.bypass_apps.iter().map(String::as_str).collect::<toml_edit::Array>());
 
         let bridge_lines: Vec<String> = settings
             .bridge_lines
@@ -1448,7 +1460,7 @@ fn probe_address(raw: &str) -> Result<String, String> {
     Ok(declared.to_string())
 }
 
-async fn run_exit_check() -> Result<ExitCheck, String> {
+fn proxy_client() -> Result<(reqwest::Client,String), String> {
     let config = load_config_info();
     let settings = settings_from(config.value.as_ref());
     let listen = probe_address(&settings.socks_listen)?;
@@ -1485,6 +1497,23 @@ async fn run_exit_check() -> Result<ExitCheck, String> {
         .build()
         .map_err(|err| format!("failed to create the HTTP client: {err}"))?;
 
+    Ok((client,listen))
+}
+
+#[tauri::command]
+async fn speed_check() -> Result<f64,String> {
+    let (client,_) = proxy_client()?;
+    let started = Instant::now();
+    let response = client.get("https://speed.cloudflare.com/__down?bytes=1000000")
+        .send().await.map_err(|_| "Download test failed")?;
+    if !response.status().is_success() {return Err("Speed test unavailable".into());}
+    let bytes = response.bytes().await.map_err(|_| "Download interrupted")?;
+    if bytes.len()!=1_000_000 {return Err("Incomplete download".into());}
+    Ok(8.0 / started.elapsed().as_secs_f64().max(0.001))
+}
+
+async fn run_exit_check() -> Result<ExitCheck,String> {
+    let (client,listen)=proxy_client()?;
     let started = Instant::now();
     let response = client
         .get(CHECK_URL)
@@ -1858,6 +1887,8 @@ pub fn run() {
             stop_engine,
             save_settings,
             exit_check,
+            loss_check,
+            speed_check,
             clear_logs,
             open_config,
             bridges_report,
@@ -1941,6 +1972,9 @@ mod tests {
             log_targets: true,
             tun_enabled: true,
             tun_kill_switch: false,
+            bypass: Vec::new(),
+            bypass_apps: Vec::new(),
+            bypass_lan: true,
             bridges_enabled: true,
             bridges_mode: "manual".to_owned(),
             bridges_selected: Some(
