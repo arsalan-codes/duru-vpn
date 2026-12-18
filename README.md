@@ -237,12 +237,12 @@ To schedule maintenance on a headless machine, run `torbor bridges --daily --con
 
 ## Android
 
-The Android release is `torbor-0.3.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android release is `torbor-0.4.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.3.0-arm64-v8a.apk
+adb install -r release/torbor-0.4.0-arm64-v8a.apk
 ```
 
 Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Disconnect** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -282,12 +282,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.3.0-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.4.0-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -363,3 +363,23 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 - Many sites block Tor exits.
 - An open TCP stream cannot migrate to a new circuit if its circuit dies.
 - Bridges are chosen by probing through the current network, with a fresh Moat/BridgeDB feed and a background monitor keeping scores up to date. A bridge that worked may stop working later; it is re-checked by the monitor or on demand (`--probe`, or **Probe bridges** in the UI). WebTunnel lines fetched from Moat are used automatically; Snowflake bridges depend on available volunteer proxies and may take longer than obfs4 to bootstrap.
+
+## Custom chains and Proton VPN
+
+Open **Settings → Connection Mode → Chain**. Select two or three distinct engines in entry-to-exit order. For WARP followed by Proton VPN, choose **Aether → Proton VPN**. Generate a full-tunnel WireGuard profile for the desired server under Downloads in your [Proton VPN account](https://account.protonvpn.com/). Import the .conf file in Settings. Torbor applies the route once the required profiles are present. For a single hop select **Proton VPN**.
+
+This implementation uses the exported WireGuard key. Torbor stores the imported file with mode 0600 under the data directory as proton.conf or replaces the file at the configured path. The private key reaches the bundled Aether executable through stdin. Use a trusted executable and keep the exported file private. To switch servers, import another profile. The importer accepts one peer, a numeric endpoint, IPv4 /32, an optional IPv6 /128, IPv4 DNS and a default IPv4 route. Shell hooks and split routes are rejected.
+
+For CLI use, build the matching sidecar with packaging/aether/build-engine.sh host and set the profile and binary paths.
+
+```toml
+[engine]
+backend = "chain"
+chain = ["aether", "proton"]
+aether_mode = "aether"
+aether_protocol = "masque"
+proton_profile = "/absolute/path/to/proton.conf"
+aether_binary = "/absolute/path/to/target/aether/release/aether"
+```
+
+WireGuard needs UDP. Place Proton first or immediately after Aether. The carrier uses SOCKS5 UDP ASSOCIATE. A failed association stops the chain. Downstream Aether requires MASQUE over HTTP/2. Place Tor first for bridge support. Psiphon requires its own provider profile. Linux supports system tunneling for standalone Proton and Aether → Proton. Other custom chains expose a loopback SOCKS proxy on Linux. Android attaches the VPN service after startup. Dashboard counters include all traffic on the reported interface or device.

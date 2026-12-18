@@ -142,11 +142,7 @@ fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
         Some(config) => config.take(),
         None => value,
     };
-    let mut profile = Profile::new(&config.to_string(), server_list)?;
-    if let Some(proxy) = cfg.upstream {
-        profile.config["UpstreamProxyUrl"] = Value::String(format!("socks5://{proxy}"));
-    }
-    profile.encode()
+    Profile::new(&config.to_string(), server_list)?.encode()
 }
 
 fn find_binary(cfg: &Config) -> Result<PathBuf> {
@@ -213,6 +209,9 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         .arg(listen.port().to_string())
         .arg("-data")
         .arg(cfg.paths.data_dir.join("psiphon"));
+    if let Some(proxy) = cfg.upstream {
+        command.arg("-upstream-port").arg(proxy.port().to_string());
+    }
     #[cfg(target_os = "linux")]
     if cfg.tun.enabled {
         command.arg("-mark").arg(runtime::ENGINE_MARK.to_string());

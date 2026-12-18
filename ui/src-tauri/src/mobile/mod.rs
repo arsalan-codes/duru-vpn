@@ -487,6 +487,7 @@ pub fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiSt
         binary_path: None,
         demo: false,
         mobile: true,
+        network: None,
     })
 }
 

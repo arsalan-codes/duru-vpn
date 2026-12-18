@@ -15,7 +15,23 @@ import {
   Switch,
 } from "../components/ui";
 
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges"];
+const engines = ["aether","proton","tor","psiphon"];
+const routes: string[][] = [];
+for (const first of engines) {
+  for (const second of engines) {
+    if (second === first || (second === "proton" && first !== "aether")) continue;
+    routes.push([first,second]);
+    for (const third of engines) {
+      if (third === first || third === second || (third === "proton" && second !== "aether")) continue;
+      routes.push([first,second,third]);
+    }
+  }
+}
+routes.sort((a,b) => a.length - b.length);
+
 export function SettingsPage({
+  onDone, onLogs,
   t,
   data,
   draft,
@@ -28,6 +44,8 @@ export function SettingsPage({
   onOpenConfig,
   onCopied,
 }: {
+  onDone: () => void;
+  onLogs: () => void;
   t: Translate;
   data: UiState;
   draft: Settings;
@@ -40,6 +58,11 @@ export function SettingsPage({
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
+  const [panel,setPanel] = useState(-1);
+  useEffect(() => {
+    document.querySelector(".page-body")?.scrollTo(0,0);
+    onEditText(false);
+  },[panel,onEditText]);
   const listen = parseListen(draft.socks_listen);
   const timeoutFill = Math.min(
     100,
@@ -56,6 +79,11 @@ export function SettingsPage({
   const [probeDone, setProbeDone] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
+  const [pending,setPending] = useState<{backend: Settings["backend"]; chain: string[]} | null>(null);
+  const selected = pending?.backend ?? draft.backend;
+  const order = pending?.chain ?? draft.chain;
+  const includes = (name:string) => selected === name || (selected === "chain" && order.includes(name));
+  const [protonReady,setProtonReady] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [profileSetup, setProfileSetup] = useState(false);
   const [providerConfig, setProviderConfig] = useState("");
@@ -63,8 +91,41 @@ export function SettingsPage({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   useEffect(() => {
+    void backend.protonProfileReady().then(setProtonReady).catch(() => undefined);
     void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
   }, []);
+
+  function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string) {
+    setProfileError(null);
+    setProfileSetup(false);
+    const hops = engine === "chain" ? chain : [engine];
+    if (!hops.length || (hops.includes("proton") && !protonReady && imported !== "proton")
+        || (hops.includes("psiphon") && !profileReady && imported !== "psiphon")) {
+      setPending({backend:engine,chain});
+      return;
+    }
+    setPending(null);
+    const patch: Partial<Settings> = {backend:engine};
+    if (engine === "chain") {
+      patch.chain = chain;
+      if (chain.includes("aether")) patch.aether_mode = "aether";
+      if (chain.indexOf("aether") > 0) patch.aether_protocol = "masque";
+    }
+    onPatch(patch);
+  }
+
+  async function importProton(file:File) {
+    setImporting(true);
+    setProfileError(null);
+    try {
+      if (file.size > 32768) throw new Error("The profile exceeds 32 KiB.");
+      await backend.importProtonProfile(await file.text());
+      setProtonReady(true);
+      selectRoute(selected,order,"proton");
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : String(error));
+    } finally { setImporting(false); }
+  }
 
   const importProfile = async () => {
     setImporting(true);
@@ -75,7 +136,7 @@ export function SettingsPage({
       setServerList("");
       setProfileReady(true);
       setProfileSetup(false);
-      onPatch({ backend: "psiphon" });
+      selectRoute(selected,order,"psiphon");
     } catch (error) {
       setProfileError(String(error instanceof Error ? error.message : error));
     } finally {
@@ -152,12 +213,27 @@ export function SettingsPage({
     <div
       className="settings"
       onFocusCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range])")) onEditText(true);
+        if (event.target.matches("textarea, input:not([type=range]):not([type=file])")) onEditText(true);
       }}
       onBlurCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range])")) onEditText(false);
+        if (event.target.matches("textarea, input:not([type=range]):not([type=file])")) onEditText(false);
       }}
     >
+      <header className="bar">
+        <button disabled={importing} onClick={() => panel < 0 ? onDone() : setPanel(-1)}>{panel < 0 ? "Done" : "‹ Back"}</button>
+        <strong>{panels[panel] ?? "Settings"}</strong>
+      </header>
+      {panel < 0 && <nav className="preferences">
+        <h3>Connection</h3>
+        {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
+          <button key={i} className="line" onClick={()=>setPanel(i)}>
+            {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
+            <Icon name="chevronRight" size={17}/>
+          </button>)}
+        <h3>Diagnostics</h3>
+        <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
+        <p>Torbor {data.version}{data.demo && " · Browser preview"}</p>
+      </nav>}
       {data.error && (
         <Notice title={t("notice.attention")}>{data.error}</Notice>
       )}
@@ -170,6 +246,7 @@ export function SettingsPage({
         )}
       </div>
       <div className="settings-grid">
+        {panel === 0 && (
         <section className="card form-card engine-card">
           <div className="card-head">
             <div>
@@ -184,35 +261,58 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <Segmented
-              value={draft.backend}
-              onChange={(engine) => {
-                if (engine === "psiphon" && !profileReady) {
-                  setProfileSetup(true);
-                  return;
-                }
-                setProfileSetup(false);
-                onPatch({ backend: engine });
+              value={selected}
+              onChange={engine => {
+                if (!importing && engine !== selected) selectRoute(engine);
               }}
               options={[
                 { value: "auto", label: "Auto" },
                 { value: "tor", label: t("engine.backend.tor") },
                 { value: "aether", label: t("engine.backend.aether") },
                 { value: "psiphon", label: "Psiphon" },
+                { value: "proton", label: "Proton VPN" },
+                { value: "chain", label: "Chain" },
               ]}
             />
             <p className="hint">
-              {draft.backend === "auto"
+              {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
+                : selected === "proton" ? "Use a WireGuard profile from your Proton account."
+                : selected === "auto"
                 ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
-                : draft.backend === "psiphon"
+                : selected === "psiphon"
                   ? "Uses your trusted Psiphon provider profile."
-                  : t(draft.backend === "aether"
+                  : t(selected === "aether"
                   ? "engine.backend.aetherDesc"
                   : "engine.backend.torDesc")}
 
             </p>
           </div>
 
-          {(profileSetup || draft.backend === "psiphon") && (
+          {selected === "chain" && <div className="form-field">
+            <label htmlFor="chain-hops" className="field-label">Engine order</label>
+            <select id="chain-hops" className="input" value={order.join(", ")} disabled={importing}
+              onChange={e=>selectRoute("chain",e.target.value.split(", "))}>
+              <option value="" disabled>Choose a route</option>
+              {routes.map(hops => <option key={hops.join()} value={hops.join(", ")}
+                disabled={(!data.mobile && draft.tun_enabled && hops.join() !== "aether,proton") || (draft.bridges_enabled && hops.indexOf("tor") > 0)}>
+                {hops.map(name=>name === "proton" ? "Proton VPN" : name[0].toUpperCase()+name.slice(1)).join(" → ")}
+              </option>)}
+            </select>
+            <p className="hint">Proton VPN needs UDP. Place it first or directly after Aether. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
+            {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
+            {!data.mobile && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
+          </div>}
+          {includes("proton") && <div className="form-field">
+            <label htmlFor="proton-profile" className="field-label">{protonReady ? "Replace Proton VPN profile" : "Proton VPN profile"}</label>
+            {protonReady && <p className="hint">Profile installed. Import another file to change servers.</p>}
+            <p className="hint">In your Proton VPN account, open Downloads → WireGuard configuration. Generate a full-tunnel profile and choose its .conf file here.</p>
+            <input id="proton-profile" type="file" accept=".conf,text/plain,application/octet-stream" disabled={importing}
+              onChange={e=>{const file=e.target.files?.[0]; e.target.value=""; if(file) void importProton(file);}}/>
+            <p className="hint">Your private key stays in a local file.</p>
+            {selected === "proton" && <button className="btn btn-quiet" disabled={importing} onClick={()=>selectRoute("chain",["aether","proton"])}>Use Aether → Proton VPN</button>}
+          </div>}
+          {profileError && <p className="field-error" role="alert">{profileError}</p>}
+          {includes("psiphon") && (
             <div className="form-field">
               {profileReady && !profileSetup ? (
                 <button type="button" className="btn btn-quiet" onClick={() => setProfileSetup(true)}>
@@ -221,6 +321,8 @@ export function SettingsPage({
               ) : (
                 <>
                   <label className="field-label" htmlFor="psiphon-profile">Provider profile (JSON)</label>
+                  <input type="file" accept=".json,application/json" aria-label="Choose a provider JSON file"
+                    onChange={async e=>{const file=e.target.files?.[0]; if(file && file.size<=2097152) setProviderConfig(await file.text());}}/>
                   <textarea id="psiphon-profile" className="input mono" rows={4} spellCheck={false}
                     autoComplete="off" value={providerConfig} onChange={(event) => setProviderConfig(event.target.value)} />
                   <label className="field-label" htmlFor="psiphon-servers">Embedded server list (optional)</label>
@@ -229,15 +331,15 @@ export function SettingsPage({
                   <p className="hint">Use configuration and server entries from a provider you trust. They are stored on this device.</p>
                   <button type="button" className="btn btn-primary" disabled={importing || !providerConfig.trim()}
                     onClick={() => void importProfile()}>
-                    {importing ? "Importing…" : "Import and use Psiphon"}
+                    {importing ? "Importing…" : selected === "chain" ? "Import Psiphon profile" : "Import and use Psiphon"}
                   </button>
-                  {profileError && <p className="field-error" role="alert">{profileError}</p>}
+
                 </>
               )}
             </div>
           )}
 
-          {draft.backend === "aether" && (
+          {selected === "aether" && (
             <>
               <div className="form-field">
                 <span className="field-label">{t("engine.mode")}</span>
@@ -440,8 +542,8 @@ export function SettingsPage({
           )}
         </section>
 
-        {draft.backend === "tor" && (
-          <>
+        )}
+        {panel === 1 && (
         <section className="card form-card">
           <div className="card-head">
             <div>
@@ -485,7 +587,8 @@ export function SettingsPage({
             </p>
           </div>
         </section>
-
+        )}
+        {panel === 2 && (
         <section className="card form-card">
           <div className="card-head">
             <div>
@@ -546,9 +649,8 @@ export function SettingsPage({
             />
           </div>
         </section>
-          </>
         )}
-
+        {panel === 3 && (
         <section className="card form-card">
           <div className="card-head">
             <div>
@@ -609,7 +711,8 @@ export function SettingsPage({
             {t("settings.passwordNote")}
           </p>
         </section>
-
+        )}
+        {panel === 4 && (
         <section className="card form-card">
           <div className="card-head">
             <div>
@@ -659,7 +762,8 @@ export function SettingsPage({
           )}
         </section>
 
-        {!data.mobile && (
+        )}
+        {panel === 5 && !data.mobile && (
         <section className="card form-card tun-card">
           <div className="card-head">
             <div>
@@ -707,6 +811,7 @@ export function SettingsPage({
         </section>
         )}
 
+        {panel === 6 && (
         <section className="card form-card bridges-card">
           <div className="card-head">
             <div>
@@ -1116,6 +1221,7 @@ export function SettingsPage({
                 <p className="hint">{t("bridges.customLines.desc")}</p>
               </div>
         </section>
+        )}
       </div>
     </div>
   );

@@ -18,6 +18,8 @@ export interface Backend {
   stopEngine(): Promise<void>;
   saveSettings(settings: Settings): Promise<void>;
   exitCheck(): Promise<ExitCheck>;
+  protonProfileReady(): Promise<boolean>;
+  importProtonProfile(profile: string): Promise<void>;
   psiphonProfileReady(): Promise<boolean>;
   importPsiphonProfile(profile: string, serverList: string): Promise<void>;
   clearLogs(): Promise<void>;
@@ -81,6 +83,7 @@ const tauriBackend: Backend = {
     mobileKnown = state.mobile;
     if (!state.mobile) return state;
     const vpn = await vpnStatus().catch(() => null);
+    state.network = vpn?.network;
     if (epoch === attachEpoch && vpn?.running && (state.engine === "stopped" || state.engine === "error")) {
       // The engine died or was stopped while the tunnel was still up. Remove
       // the tunnel instead of black-holing every app's traffic.
@@ -158,6 +161,8 @@ const tauriBackend: Backend = {
   },
   saveSettings: (settings) => call<void>("save_settings", { settings }),
   exitCheck: () => call<ExitCheck>("exit_check"),
+  protonProfileReady: () => call<boolean>("proton_profile_ready"),
+  importProtonProfile: profile => call<void>("import_proton_profile", { profile }),
   psiphonProfileReady: () => call<boolean>("psiphon_profile_ready"),
   importPsiphonProfile: (profile, serverList) => call<void>("import_psiphon_profile", { profile, serverList }),
   clearLogs: () => call<void>("clear_logs"),
@@ -168,6 +173,7 @@ const tauriBackend: Backend = {
 };
 
 interface VpnStatus {
+  network?: UiState["network"];
   running: boolean;
   stopping?: boolean;
   error?: string | null;
@@ -288,6 +294,7 @@ const defaultSettings: Settings = {
   bridges_startup_probe_limit: 0,
   bridges_fetch_country: null,
   backend: "auto",
+  chain: [],
   aether_mode: "aether",
   aether_protocol: "masque",
   aether_scan: "balanced",
@@ -308,6 +315,7 @@ const BUILTIN_BRIDGE_LINES = [
 ];
 
 let mockProbed = false;
+let mockProtonProfile = false;
 let mockPsiphonProfile = false;
 
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -404,7 +412,7 @@ function mockSnapshot(): Snapshot | null {
   if (!mockRunning) return null;
   const bridgesActive = mockSettings.bridges_enabled && mockRunning && !mockBooting;
   return {
-    version: "0.3.0",
+    version: "0.4.0",
     pid: mockPid,
     running: true,
     state: mockBooting ? "bootstrapping" : "ready",
@@ -416,7 +424,7 @@ function mockSnapshot(): Snapshot | null {
     blocked_reason: null,
     mode: mockSettings.connect_mode,
     backend: mockSettings.backend === "auto" ? "tor" : mockSettings.backend,
-    aether_mode: mockSettings.backend === "aether" ? mockSettings.aether_mode : null,
+    aether_mode: mockSettings.backend === "aether" ? mockSettings.aether_mode : mockSettings.backend === "chain" ? mockSettings.chain.join(" → ") : null,
     lanes: mockSettings.lanes,
     socks: mockSettings.socks_listen,
     tun: {
@@ -474,7 +482,7 @@ function mockState(): UiState {
     config_path: "examples/torbor.toml",
     settings: { ...mockSettings },
     error: null,
-    version: "0.3.0",
+    version: "0.4.0",
     binary_path: "target/debug/torbor",
     demo: true,
     mobile: false,
@@ -529,9 +537,16 @@ const mockBackend: Backend = {
     if (!mockRunning || mockBooting) throw new Error("the engine is not ready yet");
     return {
       ip: mockSettings.backend === "psiphon" ? "192.0.2.4" : "185.220.101.34",
-      is_tor: mockSettings.backend !== "psiphon",
+      is_tor: mockSettings.backend === "chain" ? mockSettings.chain.at(-1) === "tor" : ["auto","tor"].includes(mockSettings.backend),
       latency_ms: 428,
     };
+  },
+  async protonProfileReady() { return mockProtonProfile; },
+  async importProtonProfile(profile) {
+    if (!profile.includes("[Interface]") || !profile.includes("[Peer]") || !profile.includes("PrivateKey")) {
+      throw new Error("Expected a Proton WireGuard profile");
+    }
+    mockProtonProfile = true;
   },
   async psiphonProfileReady() {
     return mockPsiphonProfile;

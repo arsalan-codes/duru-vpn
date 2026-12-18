@@ -21,6 +21,8 @@ pub struct VpnStatus {
     #[serde(default)]
     pub running: bool,
     #[serde(default)]
+    pub network: Option<serde_json::Value>,
+    #[serde(default)]
     pub stopping: bool,
     #[serde(default)]
     pub error: Option<String>,

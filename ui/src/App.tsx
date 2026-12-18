@@ -1,24 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
-import { MobileNav } from "./components/MobileNav";
+
 import { Titlebar } from "./components/Titlebar";
 import { Spinner, Toast } from "./components/ui";
-import { engineInfo, errorText, parseListen, stateLabel } from "./format";
+import { engineInfo, errorText, parseListen } from "./format";
 import { Icon } from "./icons";
 import { translate as t } from "./i18n";
-import type { Key } from "./i18n";
+
 import { Dashboard } from "./pages/Dashboard";
 import { LogsPage } from "./pages/Logs";
 import { SettingsPage } from "./pages/Settings";
 import type { Busy, ExitCheck, Page, Settings, UiState } from "./types";
 
 type ToastKind = "ok" | "error" | "info";
-
-const titles: Record<Page, [Key, Key]> = {
-  dashboard: ["header.dashboard.title", "header.dashboard.sub"],
-  settings: ["header.settings.title", "header.settings.sub"],
-  logs: ["header.logs.title", "header.logs.sub"],
-};
 
 export default function App() {
   const [data, setData] = useState<UiState | null>(null);
@@ -201,7 +195,7 @@ export default function App() {
       const backendKind = data?.snapshot?.backend || data?.settings.backend;
       const aetherMode =
         data?.snapshot?.aether_mode || data?.settings.aether_mode;
-      const endsInTor = backendKind !== "psiphon" &&
+      const endsInTor = backendKind === "chain" ? aetherMode?.endsWith("tor") : backendKind !== "psiphon" && backendKind !== "proton" &&
         (backendKind !== "aether" || aetherMode === "aether-tor");
       if (endsInTor) {
         showToast(
@@ -209,7 +203,7 @@ export default function App() {
           result.is_tor ? t("toast.exitOk") : t("toast.exitBad"),
         );
       } else {
-        showToast("ok", backendKind === "psiphon" ? "Psiphon exit check passed." : t("toast.exitWarpOk"));
+        showToast("ok", backendKind === "aether" ? t("toast.exitWarpOk") : "Exit check passed.");
       }
     } catch (error) {
       if (actionSeq.current !== seq) return;
@@ -247,8 +241,8 @@ export default function App() {
       ? "Enter a valid listening address and port."
       : (draft?.backend === "aether" && !listen.loopback)
         ? "Aether requires a loopback listening address."
-        : (draft?.backend === "psiphon" && !["127.0.0.1", "localhost"].includes(listen.host))
-          ? "Psiphon requires the SOCKS listener on 127.0.0.1."
+        : (draft && ["proton","chain","psiphon"].includes(draft.backend) && !["127.0.0.1", "localhost"].includes(listen.host))
+          ? "This mode requires the SOCKS listener on 127.0.0.1."
           : null
   );
 
@@ -383,7 +377,7 @@ export default function App() {
   }
 
   const info = engineInfo(data);
-  const [title, subtitle] = titles[page];
+
 
   return (
     <div
@@ -391,7 +385,7 @@ export default function App() {
         data.mobile ? " app-mobile" : " app-desktop"
       }`}
     >
-      {!data.mobile && (
+      {!data.mobile && !data.demo && (
         <Titlebar
           t={t}
           version={data.version}
@@ -402,25 +396,13 @@ export default function App() {
 
       <div className="app-body">
         <main className="main">
-          {page !== "dashboard" && (
-            <header className="page-head">
-              <div className="page-head-copy">
-                <h1>{t(title)}</h1>
-                <p>{t(subtitle)}</p>
-              </div>
-              <div className="page-head-actions">
-                <span className="head-state" data-state={info.state}>
-                  <span className="live-dot" data-state={info.state} />
-                  {stateLabel(t, info.state)}
-                </span>
-              </div>
-            </header>
-          )}
-
+          {page === "logs" && <header className="bar">
+            <button onClick={()=>setPage("dashboard")}>Done</button><strong>Logs</strong>
+          </header>}
           <div
             className={`page-body${page === "logs" ? " page-body-logs" : ""}`}
           >
-            {page === "dashboard" && (
+            <div hidden={page !== "dashboard"}>
               <Dashboard
                 t={t}
                 data={data}
@@ -436,9 +418,11 @@ export default function App() {
                 onOpenLogs={() => setPage("logs")}
                 onCopied={handleCopied}
               />
-            )}
+            </div>
             {page === "settings" && draft && (
               <SettingsPage
+                onDone={()=>setPage("dashboard")}
+                onLogs={()=>setPage("logs")}
                 t={t}
                 data={data}
                 draft={draft}
@@ -463,12 +447,6 @@ export default function App() {
           </div>
         </main>
       </div>
-
-      <MobileNav
-        t={t}
-        page={page}
-        onNavigate={setPage}
-      />
 
       {toast && (
         <div className="toast-wrap" key={toast.id}>

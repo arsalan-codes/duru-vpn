@@ -1,4 +1,6 @@
-import { Badge, CopyButton, Notice, Spinner } from "../components/ui";
+import { useState } from "react";
+import { Traffic } from "../components/Traffic";
+import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo, formatUptime } from "../format";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
@@ -37,103 +39,49 @@ export function Dashboard({
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
   const engine = data.snapshot?.backend ?? data.settings.backend;
   const isAether = engine === "aether";
-  const route = engine === "psiphon" ? "Psiphon" : isAether
+  const route = engine === "chain" ? (data.snapshot?.aether_mode || data.settings.chain.join(" → "))
+    .split(" → ").map(name => name === "proton" ? "Proton VPN" : name.charAt(0).toUpperCase()+name.slice(1)).join(" → ")
+    : engine === "proton" ? "Proton VPN" : engine === "psiphon" ? "Psiphon" : isAether
     ? t(aetherMode === "aether-tor" ? "engine.mode.aether-tor"
       : aetherMode === "tor-aether" ? "engine.mode.tor-aether" : "engine.mode.aether")
     : bridge?.active ? `Tor via ${bridge.transports.join(", ") || "bridge"}` : "Direct Tor";
   const host = data.snapshot?.socks ?? data.settings.socks_listen;
   const status = applying ? "Applying settings" : stopping ? "Disconnecting"
     : connected ? "Connected" : connecting ? "Connecting" : "Disconnected";
-  const proxyDescription = data.snapshot?.tun?.active
-    ? "System tunnel is active"
-    : data.mobile ? "Android VPN is inactive" : "Only apps using the local proxy are routed";
-
-  return (
-    <div className="connection">
-      <section className="connection-hero" data-state={state} aria-label="Connection">
-        <div className="connection-hero-top">
-          <Badge tone={connected ? "good" : connecting ? "warn" : "neutral"}>
-            <span className="connection-dot" />
-            <span>{data.mobile || (data.snapshot?.tun?.enabled ?? data.settings.tun_enabled) ? "System VPN" : "Local proxy"}</span>
-          </Badge>
-        </div>
-
-        <div className="connection-control">
-          <div className="connection-power" aria-hidden="true">
-            {stopping || applying ? <Spinner size={34} /> : <Icon name="power" size={37} />}
-          </div>
-          <h1 aria-live="polite" aria-atomic="true">{connected ? "You're connected" : status}</h1>
-          <p>
-            {applying ? "Updating the connection with your new settings."
-              : stopping ? "Closing the connection."
-              : connected ? proxyDescription
-              : connecting ? info.blocked ? "Connection is taking longer than usual."
-                : automatic ? "Testing routes for a working Tor connection." : "Preparing the selected route."
-              : settingsPending ? "Finish editing settings before connecting."
-              : "Connect to start routing traffic."}
-          </p>
-          {connecting && !automatic && info.fraction > 0 && (
-            <progress aria-label="Connection progress" value={info.fraction} max={1} />
-          )}
-          <button type="button" className="btn connection-action" disabled={!readyForAction}
-            onClick={active ? onStop : onStart}>
-            {applying ? "Applying…" : stopping ? "Disconnecting…" : connecting ? "Cancel" : connected ? "Disconnect" : "Connect"}
-          </button>
-        </div>
-      </section>
-
-      {data.error && <Notice title="Connection needs attention">{data.error}</Notice>}
-      <section className="connection-card" aria-label="Connection route">
-        <div className="connection-row">
-          <span className="connection-row-icon"><Icon name="route" size={19} /></span>
-          <div className="connection-row-main">
-            <h2>Connection mode</h2>
-            <p>{automatic ? "Automatic Tor route selection" : isAether ? "Aether" : engine === "psiphon" ? "Psiphon" : "Manual Tor"}</p>
-          </div>
-          <button type="button" className="btn btn-quiet connection-route-button" onClick={onOpenSettings}>
-            Settings <Icon name="chevronRight" size={14} />
-          </button>
-        </div>
-        {!automatic && (
-          <button type="button" className="connection-auto-button" onClick={() => onMode("auto")} disabled={applying}>
-            <Icon name="zap" size={15} /> Use Auto
-          </button>
-        )}
-      </section>
-
-      <section className="connection-card" aria-label="Connection details">
-        <div className="connection-row">
-          <span className="connection-row-icon"><Icon name="activity" size={19} /></span>
-          <div className="connection-row-main">
-            <h2>{connected ? route : "Connection details"}</h2>
-            <p>{connected ? `Uptime ${formatUptime(t, data.snapshot?.started_at)}` : "Waiting for a connection"}</p>
-          </div>
-          <button type="button" className="btn btn-quiet connection-route-button" onClick={onOpenLogs}>
-            Logs <Icon name="chevronRight" size={14} />
-          </button>
-        </div>
-        <dl className="connection-details">
-          {!data.mobile && (
-            <div>
-              <dt>SOCKS5 proxy</dt>
-              <dd><code>{host}</code><CopyButton value={host} label="Copy proxy address" onResult={onCopied} /></dd>
-            </div>
-          )}
-          <div>
-            <dt>Exit IP</dt>
-            <dd>
-              {connected && exit && <code>{exit.ip}</code>}
-              {(!exit || !connected) && <span>—</span>}
-              <button type="button" className="btn btn-quiet" onClick={onTest}
-                disabled={!connected || busy !== null}>
-                {busy === "test" ? "Checking…" : "Check"}
-              </button>
-            </dd>
-          </div>
-          {connected && exit && <div><dt>Exit check latency</dt><dd>{exit.latency_ms} ms</dd></div>}
-        </dl>
-        {exitError && <p className="connection-error" role="status">{exitError}</p>}
-      </section>
-    </div>
-  );
+  const [details,setDetails] = useState(false);
+  const action = applying ? "Applying…" : stopping ? "Disconnecting…" : connecting ? "Cancel" : connected ? "Disconnect" : "Connect";
+  const toggle = active ? onStop : onStart;
+  const mode = data.mobile || data.settings.tun_enabled ? "System VPN" : "Local proxy";
+  return <div className="connection" data-state={state}>
+    <header className="bar">
+      <button aria-label="Settings" onClick={onOpenSettings}><Icon name="menu" size={24}/></button>
+      <span className="brand">Torbor</span>
+      <button className="toggle" aria-label={action} disabled={!readyForAction} onClick={toggle}>
+        <span>{connecting || stopping || applying ? <Spinner size={16}/> : <Icon name={connected ? "shield" : "chevronRight"} size={17}/>}</span>
+      </button>
+    </header>
+    <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
+      <strong aria-live="polite">{status}</strong>
+      <span>{connected ? route+" · "+formatUptime(t,data.snapshot?.started_at)
+        : connecting ? (info.blocked ? "Taking longer than usual" : automatic ? "Testing routes" : route)+" · Cancel"
+        : settingsPending ? "Applying settings…" : "Tap to connect"}</span>
+    </button>
+    {data.error && <Notice title="Connection needs attention">{data.error}</Notice>}
+    <Traffic data={data} connected={connected} exit={exit} onTest={onTest} busy={busy} route={route}/>
+    {exitError && <p className="field-error" role="alert">{exitError}</p>}
+    <h2>Connection</h2>
+    <button className="line" onClick={onOpenSettings}>
+      <i><Icon name="route" size={20}/></i>
+      <div><strong>{automatic ? "Automatic" : route}</strong><small>{mode} · Connection Mode</small></div>
+      <Icon name="chevronRight" size={17}/>
+    </button>
+    {!automatic && <button className="line link" disabled={applying} onClick={()=>onMode("auto")}>Use Auto</button>}
+    <button className="line" onClick={()=>setDetails(!details)} aria-expanded={details}>
+      <i><Icon name="shield" size={19}/></i>Connection details<span>{exit && connected ? exit.ip : mode}</span>
+      <Icon name={details ? "chevronDown" : "chevronRight"} size={17}/>
+    </button>
+    {details && <div className="line">SOCKS5<span>{host}</span><CopyButton value={host} label="Copy proxy address" onResult={onCopied}/></div>}
+    <button className="line" onClick={onOpenLogs}><i><Icon name="terminal" size={18}/></i>View Logs<span/><Icon name="chevronRight" size={17}/></button>
+    <footer>{data.demo ? "Browser preview" : "Torbor "+data.version} · {mode}</footer>
+  </div>;
 }

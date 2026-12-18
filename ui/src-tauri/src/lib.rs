@@ -242,6 +242,8 @@ struct Settings {
     bridges_fetch_country: Option<String>,
     #[serde(default = "default_backend")]
     backend: String,
+    #[serde(default)]
+    chain: Vec<String>,
     #[serde(default = "default_aether_mode")]
     aether_mode: String,
     #[serde(default = "default_aether_protocol")]
@@ -329,6 +331,7 @@ impl Default for Settings {
             bridges_startup_probe_limit: default_bridge_startup_probe_limit(),
             bridges_fetch_country: None,
             backend: default_backend(),
+            chain: Vec::new(),
             aether_mode: default_aether_mode(),
             aether_protocol: default_aether_protocol(),
             aether_scan: default_aether_scan(),
@@ -341,6 +344,24 @@ impl Default for Settings {
             aether_exit_loc: None,
         }
     }
+}
+
+#[cfg(not(target_os = "android"))]
+fn network_stats() -> Option<serde_json::Value> {
+    let routes = fs::read_to_string("/proc/net/route").ok()?;
+    let name = routes.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let name = fields.next()?;
+        if fields.next()? != "00000000" { return None; }
+        let metric = fields.nth(4)?.parse::<u64>().ok()?;
+        Some((metric, name))
+    }).min()?.1;
+    let devices = fs::read_to_string("/proc/net/dev").ok()?;
+    let row = devices.lines().filter_map(|line| line.split_once(':'))
+        .find(|(device, _)| device.trim() == name)?.1;
+    let fields = row.split_whitespace().map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().ok()?;
+    if fields.len() < 10 {return None;}
+    Some(serde_json::json!({"name": name, "rx": fields[0], "tx": fields[8], "packets":fields[1]+fields[9]}))
 }
 
 #[derive(Serialize)]
@@ -356,6 +377,7 @@ struct UiState {
     binary_path: Option<String>,
     demo: bool,
     mobile: bool,
+    network: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -561,7 +583,10 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "proton", "chain"], "tor");
+        if let Some(hops) = engine.get("chain").and_then(toml::Value::as_array) {
+            settings.chain = hops.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect();
+        }
         settings.aether_mode = pick(
             "aether_mode",
             &["aether", "aether-tor", "tor-aether"],
@@ -1004,6 +1029,7 @@ fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiState,
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiState, String> {
     // Reap a managed child that exited between polls.
     {
@@ -1114,6 +1140,7 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         binary_path: find_binary().map(|path| path.display().to_string()),
         demo: false,
         mobile: cfg!(target_os = "android"),
+        network: network_stats(),
     })
 }
 
@@ -1197,8 +1224,12 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             "auto" => "auto",
             "aether" => "aether",
             "psiphon" => "psiphon",
+            "proton" => "proton",
+            "chain" => "chain",
             _ => "tor",
         });
+        let hops: toml_edit::Array = settings.chain.iter().map(String::as_str).collect();
+        engine["chain"] = value(hops);
         engine["aether_mode"] = value(match settings.aether_mode.as_str() {
             "aether-tor" => "aether-tor",
             "tor-aether" => "tor-aether",
@@ -1430,7 +1461,7 @@ async fn run_exit_check() -> Result<ExitCheck, String> {
         .and_then(toml::Value::as_str)
         .unwrap_or("torbor");
 
-    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon") {
+    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "proton" | "chain") {
         // Both sidecars expose unauthenticated loopback SOCKS.
         format!("socks5h://{listen}")
     } else {
@@ -1736,6 +1767,17 @@ fn load_engine_config() -> Result<torbor::config::Config, String> {
 }
 
 #[tauri::command(async)]
+fn proton_profile_ready() -> Result<bool, String> {
+    Ok(torbor::engine::proton::check_profile(&load_engine_config()?).is_ok())
+}
+
+#[tauri::command(async)]
+fn import_proton_profile(profile: String) -> Result<(), String> {
+    torbor::engine::proton::install_profile(&load_engine_config()?, &profile)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
 fn psiphon_profile_ready() -> Result<bool, String> {
     let config = load_engine_config()?;
     Ok(torbor::engine::psiphon::profile_exists(&config))
@@ -1821,6 +1863,8 @@ pub fn run() {
             bridges_report,
             bridges_probe,
             bridges_update,
+            proton_profile_ready,
+            import_proton_profile,
             psiphon_profile_ready,
             import_psiphon_profile,
             vpn_start,
@@ -1916,6 +1960,7 @@ mod tests {
             bridges_startup_probe_limit: 2,
             bridges_fetch_country: Some("ir".to_owned()),
             backend: "aether".to_owned(),
+            chain: Vec::new(),
             aether_mode: "aether-tor".to_owned(),
             aether_protocol: "wg".to_owned(),
             aether_scan: "thorough".to_owned(),

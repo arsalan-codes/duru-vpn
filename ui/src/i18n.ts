@@ -145,7 +145,7 @@ const en = {
   "logs.note": "Closing the window leaves the engine running in the background.",
 
   "engine.title": "Tunnel engine",
-  "engine.subtitle": "Use built-in Tor (Arti) or the Aether WARP engine.",
+  "engine.subtitle": "Select a single engine or combine routes.",
   "engine.backend": "Engine",
   "engine.backend.tor": "Tor (Arti)",
   "engine.backend.aether": "Aether",

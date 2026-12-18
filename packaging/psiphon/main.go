@@ -66,7 +66,11 @@ func run() error {
 	port := flag.Int("port", 0, "Torbor SOCKS port")
 	data := flag.String("data", "", "private state directory")
 	mark := flag.Int("mark", 0, "Linux socket routing mark")
+	upstream := flag.Int("upstream-port", 0, "local SOCKS5 carrier port")
 	flag.Parse()
+	if *upstream < 0 || *upstream > 65535 {
+		return errors.New("invalid upstream port")
+	}
 	if *port <= 0 || *port > 65535 || *data == "" {
 		return errors.New("invalid SOCKS port or data directory")
 	}
@@ -124,6 +128,10 @@ func run() error {
 	config.DataRootDirectory = filepath.Join(*data, fmt.Sprintf("%x", digest))
 	if err := os.MkdirAll(config.DataRootDirectory, 0700); err != nil {
 		return errors.New("could not initialize the private Psiphon data directory")
+	}
+	// Keep the ephemeral carrier port out of the persistent profile digest.
+	if *upstream > 0 {
+		config.UpstreamProxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", *upstream)
 	}
 	config.ListenInterface = ""
 	config.LocalSocksProxyPort = *port

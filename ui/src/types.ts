@@ -115,7 +115,8 @@ export interface Settings {
   bridges_top_n: number;
   bridges_startup_probe_limit: number;
   bridges_fetch_country: string | null;
-  backend: "auto" | "tor" | "aether" | "psiphon";
+  backend: "auto" | "tor" | "aether" | "psiphon" | "proton" | "chain";
+  chain: string[];
   aether_mode: "aether" | "aether-tor" | "tor-aether";
   aether_protocol: "masque" | "wg" | "gool" | "mim";
   aether_scan: "turbo" | "balanced" | "thorough" | "verified" | "ironclad";
@@ -147,6 +148,7 @@ export interface UiState {
   binary_path: string | null;
   demo: boolean;
   mobile: boolean;
+  network?: { name: string; rx: number; tx: number; packets: number } | null;
 }
 
 export interface ExitCheck {
