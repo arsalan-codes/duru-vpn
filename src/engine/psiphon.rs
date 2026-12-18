@@ -70,7 +70,7 @@ impl Profile {
     }
 }
 
-fn profile_path(cfg: &Config) -> PathBuf {
+pub(super) fn profile_path(cfg: &Config) -> PathBuf {
     cfg.engine
         .psiphon_profile
         .clone()
@@ -79,15 +79,18 @@ fn profile_path(cfg: &Config) -> PathBuf {
 
 /// Used by the app's local profile importer. Credentials stay out of shared TOML.
 pub fn install_profile(cfg: &Config, raw_config: &str, server_list: String) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     if raw_config.len().saturating_add(server_list.len()) > MAX_PROFILE_BYTES {
         bail!("the configuration and server list together must fit within 2 MiB");
     }
     let bytes = Profile::new(raw_config, server_list)?.encode()?;
-    let path = profile_path(cfg);
+    write_private(&profile_path(cfg), &bytes)
+}
+
+pub(super) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = path.with_extension(format!(
         "tmp.{}.{}",
         std::process::id(),
@@ -98,7 +101,7 @@ pub fn install_profile(cfg: &Config, raw_config: &str, server_list: String) -> R
         .create_new(true)
         .mode(0o600)
         .open(&temp)
-        .context("could not create the private Psiphon profile")?;
+        .context("could not create the private provider profile")?;
     let result = (|| -> std::io::Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -107,7 +110,7 @@ pub fn install_profile(cfg: &Config, raw_config: &str, server_list: String) -> R
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    result.context("could not save the private Psiphon profile")
+    result.context("could not save the private provider profile")
 }
 
 pub fn profile_exists(cfg: &Config) -> bool {
@@ -139,7 +142,11 @@ fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
         Some(config) => config.take(),
         None => value,
     };
-    Profile::new(&config.to_string(), server_list)?.encode()
+    let mut profile = Profile::new(&config.to_string(), server_list)?;
+    if let Some(proxy) = cfg.upstream {
+        profile.config["UpstreamProxyUrl"] = Value::String(format!("socks5://{proxy}"));
+    }
+    profile.encode()
 }
 
 fn find_binary(cfg: &Config) -> Result<PathBuf> {
@@ -205,29 +212,44 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         .arg("-port")
         .arg(listen.port().to_string())
         .arg("-data")
-        .arg(cfg.paths.data_dir.join("psiphon"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
+        .arg(cfg.paths.data_dir.join("psiphon"));
     #[cfg(target_os = "linux")]
     if cfg.tun.enabled {
         command.arg("-mark").arg(runtime::ENGINE_MARK.to_string());
         tun::inherit_net_admin(&mut command);
     }
 
-    let mut child = ChildProcess::new(command.spawn().context("could not launch Psiphon")?);
+    supervise(cfg, command, profile, shutdown).await
+}
+
+pub(super) async fn supervise(
+    cfg: Config,
+    mut command: Command,
+    profile: Vec<u8>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    let name = cfg.engine.backend.as_str();
+    let listen = cfg.socks.listen;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    let mut child = ChildProcess::new(
+        command
+            .spawn()
+            .with_context(|| format!("could not launch {name}"))?,
+    );
     let mut stdin = child
         .take_stdin()
-        .context("Psiphon profile pipe is unavailable")?;
+        .context("Provider profile pipe is unavailable")?;
     let stdout = child
         .take_stdout()
-        .context("Psiphon status pipe is unavailable")?;
+        .context("Provider status pipe is unavailable")?;
     let stderr = child
         .take_stderr()
-        .context("Psiphon error pipe is unavailable")?;
+        .context("Provider error pipe is unavailable")?;
     let online = Arc::new(AtomicBool::new(false));
     let ready = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));
@@ -237,7 +259,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.len() <= 160 && line.chars().all(|c| !c.is_control()) {
-                tracing::warn!(target: "torbor::engine::psiphon", "{line}");
+                tracing::warn!(target: "torbor::engine::provider", "{name}: {line}");
             }
         }
     }));
@@ -260,7 +282,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
             stdin
                 .write_all(&profile)
                 .await
-                .context("could not send the provider profile to Psiphon")?;
+                .context("could not send the provider profile to provider")?;
             drop(stdin);
             wait_for_socks(listen, &online).await;
             Ok::<_, anyhow::Error>(())
@@ -268,28 +290,28 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
-            status = child.wait() => bail!("Psiphon stopped during startup ({})", status?),
+            status = child.wait() => bail!("{name} stopped during startup ({})", status?),
             result = tokio::time::timeout(STARTUP_TIMEOUT, startup) => {
-                result.context("Psiphon did not establish a tunnel before the startup deadline")??;
+                result.with_context(|| format!("{name} did not establish a tunnel before the startup deadline"))??;
             }
         }
         if cfg.tun.enabled {
             let handle = tokio::select! {
                 biased;
                 _ = &mut shutdown => return Ok(()),
-                status = child.wait() => bail!("Psiphon stopped during TUN setup ({})", status?),
+                status = child.wait() => bail!("{name} stopped during TUN setup ({})", status?),
                 handle = tun::start(&cfg, listen, None) => handle?,
             };
             tunnel = Some(handle);
             tun_active.store(true, Ordering::Release);
         }
         ready.store(true, Ordering::Release);
-        info!("Psiphon SOCKS proxy ready on {listen}");
+        info!("{name} SOCKS proxy ready on {listen}");
         tokio::select! {
             biased;
             _ = &mut shutdown => Ok(()),
-            status = child.wait() => bail!("Psiphon stopped unexpectedly ({})", status?),
-            exit = wait_tun_exit(&mut tunnel) => bail!("Psiphon TUN forwarding stopped: {exit:?}"),
+            status = child.wait() => bail!("{name} stopped unexpectedly ({})", status?),
+            exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
         }
     }
     .await;
@@ -330,7 +352,7 @@ async fn publish(
             blocked: false,
             blocked_reason: None,
             mode: cfg.tor.connect_mode,
-            backend: "psiphon".to_owned(),
+            backend: cfg.engine.backend.as_str().to_owned(),
             aether_mode: None,
             lanes: 1,
             socks: cfg.socks.listen.to_string(),
@@ -352,7 +374,7 @@ async fn publish(
             },
         };
         if let Err(err) = publisher.write(&snapshot) {
-            tracing::warn!(error = %err, "could not publish Psiphon status");
+            tracing::warn!(error = %err, "could not publish provider status");
         }
     }
 }

@@ -5,6 +5,8 @@ pub mod bridge_monitor;
 pub mod bridges;
 pub mod lanes;
 pub mod psiphon;
+pub mod proton;
+mod chain;
 pub mod runtime;
 mod sidecar;
 pub mod socks;
@@ -34,6 +36,16 @@ pub async fn run_until<F>(mut cfg: Config, shutdown: F) -> Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    if cfg.engine.backend == BackendKind::Chain {
+        cfg.validate_settings()?;
+        return chain::run(cfg, shutdown).await;
+    }
+    run_engine(cfg, shutdown).await
+}
+
+async fn run_engine<F>(mut cfg: Config, shutdown: F) -> Result<()>
+where F: Future<Output = ()> + Send + 'static,
+{
     install_crypto_provider();
     warn_unsupported(&cfg);
     if cfg.tun.enabled && !tun::has_net_admin() {
@@ -44,6 +56,8 @@ where
     let mut shutdown = Box::pin(shutdown);
     match cfg.engine.backend {
         BackendKind::Aether => return aether::run_until(cfg, shutdown).await,
+        BackendKind::Chain => anyhow::bail!("Nested chains are unsupported"),
+        BackendKind::Proton => return proton::run_until(cfg, shutdown).await,
         BackendKind::Psiphon => return psiphon::run_until(cfg, shutdown).await,
         BackendKind::Tor | BackendKind::Auto => {}
     }
@@ -410,7 +424,7 @@ async fn create_client(
 ) -> Result<Arc<TorClient<runtime::EngineRuntime>>> {
     let tor_config = build_tor_config(cfg, lines)?;
     let mark = cfg.tun.enabled.then_some(runtime::ENGINE_MARK);
-    let engine_runtime = runtime::create(mark).context("failed to prepare the engine runtime")?;
+    let engine_runtime = runtime::create_with_proxy(mark, cfg.upstream).context("failed to prepare the engine runtime")?;
     TorClient::with_runtime(engine_runtime)
         .config(tor_config)
         .bootstrap_behavior(BootstrapBehavior::Manual)

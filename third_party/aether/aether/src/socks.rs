@@ -579,6 +579,9 @@ enum DnsAnswer {
 }
 
 pub(crate) fn resolver_addresses() -> Vec<SocketAddr> {
+    if let Some(ip) = crate::proton::DNS.get() {
+        return vec![SocketAddr::new(IpAddr::V4(*ip),53)];
+    }
     let configured = std::env::var("AETHER_DNS").unwrap_or_default();
     let mut servers: Vec<SocketAddr> = Vec::new();
 

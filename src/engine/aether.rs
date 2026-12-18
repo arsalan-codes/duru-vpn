@@ -163,6 +163,9 @@ where
         }
         AetherMode::Aether | AetherMode::TorAether => target,
     };
+    if let Some(proxy) = cfg.upstream {
+        args.extend(["--upstream".to_owned(),format!("socks5://{proxy}")]);
+    }
     args.push("--bind".to_owned());
     args.push(bind_addr.to_string());
     match mode {
@@ -240,7 +243,7 @@ where
         args.push("--exit-loc".to_owned());
         args.push(exit_loc.to_owned());
     }
-    if cfg.tun.enabled && cfg!(target_os = "linux") {
+    if (cfg.tun.enabled || cfg.mark_chain_entry) && cfg!(target_os = "linux") {
         // Let Aether's own sockets bypass the nftables kill switch.
         args.push("--mark".to_owned());
         args.push(format!("0x{:x}", super::runtime::ENGINE_MARK));
@@ -253,6 +256,9 @@ where
     args.push("info".to_owned());
 
     let mut command = Command::new(&binary);
+    if !cfg.engine.chain.is_empty() {
+        command.env_remove("AETHER_ROUTE_DIRECT").env_remove("AETHER_ROUTES_FILE").env_remove("AETHER_UPSTREAM");
+    }
     command
         .args(&args)
         .current_dir(&workdir)
@@ -351,7 +357,7 @@ where
     }
 
     #[cfg(target_os = "linux")]
-    if cfg.tun.enabled {
+    if cfg.tun.enabled || cfg.mark_chain_entry {
         // Aether needs CAP_NET_ADMIN to set SO_MARK on its sockets.
         tun::inherit_net_admin(&mut command);
     }
@@ -733,6 +739,11 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
         candidates.push(PathBuf::from(fixed));
     }
 
+    // Never pass a private key to an executable found via PATH or the working directory.
+    if cfg.engine.backend == crate::config::BackendKind::Proton {
+        return candidates.into_iter().find(|p| is_executable(p))
+            .context("Install the bundled Aether engine or set engine.aether_binary");
+    }
     if let Ok(cwd) = std::env::current_dir() {
         for ancestor in cwd.ancestors() {
             for relative in [

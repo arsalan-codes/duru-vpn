@@ -26,6 +26,10 @@ pub struct Config {
     pub tun: TunConfig,
     pub bridges: BridgesConfig,
     pub engine: EngineConfig,
+    #[serde(skip)]
+    pub(crate) upstream: Option<SocketAddr>,
+    #[serde(skip)]
+    pub(crate) mark_chain_entry: bool,
 }
 
 /// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
@@ -39,6 +43,8 @@ pub enum BackendKind {
     Auto,
     Aether,
     Psiphon,
+    Proton,
+    Chain,
 }
 
 impl BackendKind {
@@ -48,6 +54,8 @@ impl BackendKind {
             Self::Auto => "auto",
             Self::Aether => "aether",
             Self::Psiphon => "psiphon",
+            Self::Proton => "proton",
+            Self::Chain => "chain",
         }
     }
 }
@@ -174,6 +182,8 @@ impl AetherNoize {
 #[serde(default, deny_unknown_fields)]
 pub struct EngineConfig {
     pub backend: BackendKind,
+    pub chain: Vec<BackendKind>,
+    pub proton_profile: Option<PathBuf>,
     pub aether_mode: AetherMode,
     pub aether_protocol: AetherProtocol,
     pub aether_scan: AetherScan,
@@ -201,6 +211,8 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             backend: BackendKind::Tor,
+            chain: Vec::new(),
+            proton_profile: None,
             aether_mode: AetherMode::Aether,
             aether_protocol: AetherProtocol::Masque,
             aether_scan: AetherScan::Balanced,
@@ -668,15 +680,39 @@ impl Config {
                 );
             }
         }
-        if self.engine.backend == BackendKind::Psiphon {
+        if self.engine.backend == BackendKind::Chain {
+            use BackendKind::*;
+            let hops = &self.engine.chain;
+            if !(2..=3).contains(&hops.len()) || hops.iter().enumerate().any(|(i, h)| {
+                matches!(h, Chain | Auto) || hops[..i].contains(h)
+            }) {
+                bail!("Choose two or three distinct engines in entry-to-exit order");
+            }
+            if hops.windows(2).any(|p| p[1] == Proton && p[0] != Aether) {
+                bail!("Proton needs UDP. Place it first or directly after Aether");
+            }
+            if self.tun.enabled && hops.as_slice() != [Aether, Proton] {
+                bail!("Linux system tunneling supports Aether → Proton. Other chains require local proxy mode");
+            }
+            if hops[1..].contains(&Tor) && self.bridges.enabled {
+                bail!("Place Tor first to use bridges or turn off bridges");
+            }
+            if hops.contains(&Aether) && self.engine.aether_mode != AetherMode::Aether {
+                bail!("Select standalone Aether for a custom chain");
+            }
+            if hops[1..].contains(&Aether) && self.engine.aether_protocol != AetherProtocol::Masque {
+                bail!("Aether after another engine requires MASQUE");
+            }
+        }
+        if matches!(self.engine.backend, BackendKind::Psiphon | BackendKind::Proton | BackendKind::Chain) {
             if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
                 || self.socks.listen.port() == 0
                 || self.socks.allow_non_loopback
             {
-                bail!("Psiphon requires socks.listen on 127.0.0.1 with a fixed, nonzero port");
+                bail!("This mode requires socks.listen on 127.0.0.1 with a fixed, nonzero port");
             }
             if self.socks.password.is_some() || self.socks.password_file.is_some() {
-                bail!("the Psiphon SOCKS listener does not support local password authentication");
+                bail!("This SOCKS listener does not support local password authentication");
             }
         }
         self.engine.aether_peer = clean_opt(self.engine.aether_peer.take());

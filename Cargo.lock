@@ -5847,6 +5847,7 @@ dependencies = [
  "anyhow",
  "arti-client",
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "libc",
  "psl",

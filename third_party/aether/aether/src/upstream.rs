@@ -357,6 +357,9 @@ impl Upstream {
             let bound = read_reply(&mut control).await?;
 
             let relay = relay_address(bound, &self.host, self.port).await?;
+            if crate::proton::DNS.get().is_some() && !relay.ip().is_loopback() {
+                return Err(AetherError::Other("Expected a local UDP relay".into()));
+            }
             let local = if relay.is_ipv4() {
                 "0.0.0.0:0"
             } else {
@@ -602,7 +605,7 @@ async fn attach_detour_via(
     socket: &UdpSocket,
     peer: SocketAddr,
 ) -> Result<DetourGuard> {
-    if crate::routing::is_private(peer.ip()) {
+    if crate::proton::DNS.get().is_none() && crate::routing::is_private(peer.ip()) {
         log::debug!("[*] {peer} is local, reaching it without the upstream proxy");
         return Ok(DetourGuard::default());
     }
@@ -635,7 +638,17 @@ async fn attach_detour_via(
     );
 
     let task = tokio::spawn(async move {
-        if let Err(error) = pump(shim, client, peer, relay).await {
+        let proton = crate::proton::DNS.get().is_some();
+        let mut byte = [0; 1];
+        // RFC 1928 ends UDP forwarding when the TCP association closes.
+        let result = tokio::select! {
+            result = pump(shim, client, peer, &relay) => result,
+            result = relay._control.peek(&mut byte), if proton => result.map(|_| ()),
+        };
+        if proton {
+            crate::proton::CARRIER_LOST.notify_one();
+        }
+        if let Err(error) = result {
             log::warn!("[-] the upstream udp relay for {peer} stopped: {error}");
         }
         forget_detour(client, id);
@@ -760,6 +773,11 @@ pub async fn bind_via_upstream(peer: SocketAddr) -> Result<(UdpSocket, SocketAdd
 
     let local = socket.local_addr()?;
     let target = relay_target(local, peer);
+    if crate::proton::DNS.get().is_some() && configured().is_some()
+        && (target == peer || !target.ip().is_loopback())
+    {
+        return Err(AetherError::Other("Proton requires a local UDP relay".into()));
+    }
     socket.connect(target).await?;
 
     Ok((socket, target, detour))
@@ -775,7 +793,7 @@ async fn pump(
     shim: UdpSocket,
     client: SocketAddr,
     peer: SocketAddr,
-    relay: UdpRelay,
+    relay: &UdpRelay,
 ) -> std::io::Result<()> {
     let mut from_client = vec![0u8; 65535];
     let mut from_relay = vec![0u8; 65535];

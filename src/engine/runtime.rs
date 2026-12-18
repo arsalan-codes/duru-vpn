@@ -35,9 +35,14 @@ pub type EngineRuntime = CompoundRuntime<
 
 /// Acquire the current runtime and optionally mark its TCP sockets.
 pub fn create(mark: Option<u32>) -> Result<EngineRuntime> {
+    create_with_proxy(mark, None)
+}
+
+pub fn create_with_proxy(mark: Option<u32>, upstream: Option<SocketAddr>) -> Result<EngineRuntime> {
     let base = PreferredRuntime::current().context("failed to acquire the async runtime")?;
     let provider = MarkedTcpProvider {
         inner: base.clone(),
+        upstream,
         mark,
     };
     Ok(base.with_tcp_provider(provider))
@@ -48,6 +53,7 @@ pub fn create(mark: Option<u32>) -> Result<EngineRuntime> {
 #[derive(Clone)]
 pub struct MarkedTcpProvider {
     inner: PreferredRuntime,
+    upstream: Option<SocketAddr>,
     mark: Option<u32>,
 }
 
@@ -63,7 +69,8 @@ impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
         addr: &SocketAddr,
         options: &Self::ConnectOptions,
     ) -> io::Result<Self::Stream> {
-        let socket = if addr.is_ipv4() {
+        let target = self.upstream.unwrap_or(*addr);
+        let socket = if target.is_ipv4() {
             tokio::net::TcpSocket::new_v4()?
         } else {
             tokio::net::TcpSocket::new_v6()?
@@ -83,7 +90,14 @@ impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
             set_socket_mark(socket.as_raw_fd(), mark)?;
         }
 
-        let stream = socket.connect(*addr).await?;
+        let mut stream = socket.connect(target).await?;
+        if self.upstream.is_some() {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                connect_via_socks(&mut stream, *addr),
+            )
+            .await??;
+        }
         Ok(stream.into())
     }
 
@@ -94,6 +108,44 @@ impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
     ) -> io::Result<Self::Listener> {
         self.inner.listen(addr, options).await
     }
+}
+
+async fn connect_via_socks(
+    stream: &mut tokio::net::TcpStream,
+    target: SocketAddr,
+) -> io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(&[5, 1, 0]).await?;
+    let mut response = [0; 258];
+    stream.read_exact(&mut response[..2]).await?;
+    if response[..2] != [5, 0] {
+        return Err(io::Error::other("SOCKS authentication failed"));
+    }
+    let mut request = vec![5, 1, 0];
+    match target {
+        SocketAddr::V4(v) => {
+            request.push(1);
+            request.extend(v.ip().octets());
+        }
+        SocketAddr::V6(v) => {
+            request.push(4);
+            request.extend(v.ip().octets());
+        }
+    }
+    request.extend(target.port().to_be_bytes());
+    stream.write_all(&request).await?;
+    stream.read_exact(&mut response[..4]).await?;
+    if response[..3] != [5, 0, 0] {
+        return Err(io::Error::other("Chain rejected Tor connection"));
+    }
+    let len = match response[3] {
+        1 => 4,
+        4 => 16,
+        3 => stream.read_u8().await? as usize,
+        _ => return Err(io::Error::other("Invalid SOCKS address")),
+    };
+    stream.read_exact(&mut response[..len + 2]).await?;
+    Ok(())
 }
 
 fn set_socket_mark(fd: impl AsRawFd, mark: u32) -> io::Result<()> {
