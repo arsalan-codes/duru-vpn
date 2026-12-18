@@ -99,7 +99,7 @@ class TorborVpnService : VpnService() {
                 builder.setMetered(false)
             }
             // Keep the engine, its SOCKS listener and tun2proxy's own sockets
-            // outside the tunnel. Everything else is captured.
+            // outside the tunnel. Also exclude the selected applications.
             builder.addDisallowedApplication(packageName)
             for (app in bypassApps.split(',').distinct()) {
                 if (app.isBlank() || app == packageName) continue

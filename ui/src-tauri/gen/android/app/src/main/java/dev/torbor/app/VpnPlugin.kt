@@ -119,6 +119,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun interfaces(): org.json.JSONArray {
         val manager = activity.getSystemService(android.net.ConnectivityManager::class.java)
+            ?: return org.json.JSONArray()
         val items = org.json.JSONArray()
         for (network in manager.allNetworks) {
             val caps = manager.getNetworkCapabilities(network) ?: continue

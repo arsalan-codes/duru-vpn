@@ -19,7 +19,8 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [x] `torbor recover` to clear leftover TUN state after a crash
 - [x] Bridges: built-in Tor Browser obfs4/Snowflake lines, custom lines, Lyrebird/obfs4proxy/snowflake-client, automatic probing + ranking, auto and manual selection
 - [x] Aether engine: Cloudflare WARP over MASQUE (HTTP/3, HTTP/2) or WireGuard, plus `Aether → Tor` and `Tor → Aether` chains, on Linux and Android
-- [ ] Split tunneling / per-app routing
+- [x] Android app exclusions and Linux TUN IP/CIDR exclusions
+- [x] Psiphon, Proton VPN WireGuard profiles and ordered two- or three-engine chains
 - [ ] Privilege-separated system daemons
 - [ ] C Tor backend for Conflux (decision pending benchmarks)
 
@@ -63,11 +64,11 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 ```
 
 - **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
-- **Settings:** tunnel engine (Auto, Tor/Arti, Aether with WARP and optional Tor chaining, or Psiphon), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Proton VPN or Chain), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
-The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, single-column cards, touch-sized controls and the same bottom navigation (Connection, Settings, Logs). Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `TORBOR_CONFIG` and `TORBOR_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
+The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, a live dashboard, touch-sized controls and a settings menu with diagnostic logs. Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `TORBOR_CONFIG` and `TORBOR_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
 
 The app shows a slow-connection message when Arti reports a persistent blockage. The Logs tab shows the connection attempts.
 
@@ -75,13 +76,13 @@ The desktop app defaults to WebKitGTK's shared-memory renderer (`WEBKIT_DISABLE_
 
 ## Automatic route selection
 
-Choose **Auto** on the Connection screen or in **Settings → Tunnel engine**. Torbor tries direct Tor and up to three available bridges in parallel. It chooses the first route that bootstraps and opens a TCP stream to `example.com:443` through Tor. Cached bridge results inform which bridges are tried. A manually pinned bridge is respected. Auto uses only routes that exit through Tor. Aether remains available as a manual engine.
+Choose **Auto** in **Settings → Connection Mode**. Torbor tries direct Tor and up to three available bridges in parallel. It chooses the first route that bootstraps and opens a TCP stream to `example.com:443` through Tor. Cached bridge results inform which bridges are tried. A manually pinned bridge is respected. Auto uses only routes that exit through Tor. Aether remains available as a manual engine.
 
 For CLI use, set `backend = "auto"` in `[engine]`. On mobile and desktop the selected route appears after the connection starts serving traffic.
 
 ## Bridges
 
-Bridges keep Tor reachable when direct connections to Tor relays are blocked, and disguise the traffic as obfuscated (obfs4), HTTPS (WebTunnel) or WebRTC/domain-fronted (Snowflake) connections. Manual Tor uses direct connections by default. To require bridges, select Tor and enable **Use bridges** in **Settings → Bridges**. The app can rank bridges automatically or use a manual selection. You can also configure bridges in TOML:
+Bridges keep Tor reachable when direct connections to Tor relays are blocked, and disguise the traffic as obfuscated (obfs4), HTTPS (WebTunnel) or WebRTC/domain-fronted (Snowflake) connections. Manual Tor uses direct connections by default. To require bridges, select Tor and enable **Use bridges** in **Settings → Tor Bridges**. The app can rank bridges automatically or use a manual selection. You can also configure bridges in TOML:
 
 ```toml
 [bridges]
@@ -350,7 +351,7 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 
 ## Roadmap
 
-1. **System integration:** `torbor-net` (narrow helper) and `torbor-core` (unprivileged) systemd units with a control socket; per-app split tunneling.
+1. **System integration:** `torbor-net` (narrow helper) and `torbor-core` (unprivileged) systemd units with a control socket and Linux per-app split tunneling.
 2. **Performance:** health-aware lanes, dynamic prewarming, tuning against a benchmark harness.
 3. **Censorship:** outbound SOCKS chaining to another circumvention tool, background bridge rotation with automatic re-ranking, dnstt and additional fetched distributions.
 4. **Benchmarks:** Arti vs C Tor (Conflux) across bootstrap, connect latency, TTFB, throughput, and failure rate.

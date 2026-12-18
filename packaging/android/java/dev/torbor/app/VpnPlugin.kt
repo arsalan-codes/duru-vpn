@@ -87,6 +87,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             val intent = Intent(activity, TorborVpnService::class.java).apply {
                 action = TorborVpnService.ACTION_START
                 putExtra(TorborVpnService.EXTRA_SOCKS_PORT, port)
+                putExtra("bypassApps", invoke.getArgs().optString("apps", ""))
                 putExtra(TorborVpnService.EXTRA_REQUEST, request)
             }
             ContextCompat.startForegroundService(activity, intent)
@@ -116,8 +117,47 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(statusObject())
     }
 
+    private fun interfaces(): org.json.JSONArray {
+        val manager = activity.getSystemService(android.net.ConnectivityManager::class.java)
+            ?: return org.json.JSONArray()
+        val items = org.json.JSONArray()
+        for (network in manager.allNetworks) {
+            val caps = manager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+            val label = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> continue
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                else -> continue
+            }
+            val name = manager.getLinkProperties(network)?.interfaceName ?: label
+            items.put(JSObject().apply {
+                put("name", name)
+                put("label", label)
+                put("primary", network == manager.activeNetwork)
+                put("metered", !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                put("validated", caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+            })
+        }
+        return items
+    }
+
     private fun statusObject(): JSObject {
         val result = JSObject()
+        val rx = android.net.TrafficStats.getTotalRxBytes()
+        val tx = android.net.TrafficStats.getTotalTxBytes()
+        val down = android.net.TrafficStats.getTotalRxPackets()
+        val up = android.net.TrafficStats.getTotalTxPackets()
+        if (minOf(rx, tx, down, up) >= 0L) {
+            result.put("network", JSObject().apply {
+                put("name", "All interfaces")
+                put("interfaces", runCatching { interfaces() }.getOrDefault(org.json.JSONArray()))
+                put("rx", rx)
+                put("tx", tx)
+                put("packets", down + up)
+            })
+        }
         result.put("running", TorborVpnService.isRunning())
         result.put("stopping", TorborVpnService.isStopping())
         TorborVpnService.lastError?.let { result.put("error", it) }

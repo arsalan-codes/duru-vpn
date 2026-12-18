@@ -84,6 +84,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check Android VPN sources against release overlays
+        run: |
+          for file in packaging/android/java/dev/torbor/app/*.kt; do
+            diff -u "$file" "ui/src-tauri/gen/android/app/src/main/java/dev/torbor/app/${file##*/}"
+          done
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
