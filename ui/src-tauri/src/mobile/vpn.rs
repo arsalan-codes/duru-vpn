@@ -268,3 +268,11 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_stop(
     }
     -1
 }
+
+pub async fn open<R: Runtime>(app: &tauri::AppHandle<R>, kind: &str, value: &str) -> Result<(), String> {
+    let _: serde_json::Value = handle(app)?
+        .run_mobile_plugin_async("openExternal", serde_json::json!({"kind":kind,"value":value}))
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(())
+}

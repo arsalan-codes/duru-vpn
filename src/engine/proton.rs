@@ -35,6 +35,9 @@ fn key(raw: &str) -> Result<[u8; 32]> {
 }
 
 fn parse(raw: &str) -> Result<Profile> {
+    if let Some(expiry) = raw.lines().next().and_then(|v| v.strip_prefix("# Torbor session expires ")) {
+        ensure!(expiry.parse::<u64>()? > super::unix_now(), "Proton session expired. Select a server again.");
+    }
     ensure!(raw.len() <= LIMIT, "Proton profile exceeds 32 KiB");
     let mut fields = BTreeMap::new();
     let mut section = "";

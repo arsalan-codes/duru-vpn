@@ -1,4 +1,4 @@
-import {Servers,native,library,proxyKinds} from "../components/Services";
+import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
@@ -16,7 +16,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access"];
 const engines = ["aether","proton","tor","psiphon",...proxyKinds];
 const routes: string[][] = [];
 for (const first of engines) {
@@ -234,7 +234,8 @@ export function SettingsPage({
             {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
-        <h3>Diagnostics</h3>
+        <h3>Diagnostics and support</h3>
+        {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
         <p>Torbor {data.version}{data.demo && " · Browser preview"}</p>
       </nav>}
@@ -250,6 +251,7 @@ export function SettingsPage({
         )}
       </div>
       <div className="settings-grid">
+        {panel >= 8 && <Support key={panel} panel={panel} data={data}/>}
         {panel === 0 && (
         <section className="card form-card engine-card">
           <div className="card-head">
@@ -315,6 +317,10 @@ export function SettingsPage({
             else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
           }}/>)}
           {includes("proton") && <div className="form-field">
+            <ProtonLogin changed={ready=>{
+              if(ready){setProtonReady(true);selectRoute(selected,order,"proton")}
+              else void backend.protonProfileReady().then(setProtonReady).catch(()=>setProtonReady(false))
+            }}/>
             <label htmlFor="proton-profile" className="field-label">{protonReady ? "Replace Proton VPN profile" : "Proton VPN profile"}</label>
             {protonReady && <p className="hint">Profile installed. Import another file to change servers.</p>}
             <p className="hint">In your Proton VPN account, open Downloads → WireGuard configuration. Generate a full-tunnel profile and choose its .conf file here.</p>

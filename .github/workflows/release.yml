@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  PKGREL: "2"
+  PKGREL: "1"
 
 jobs:
   linux:
@@ -46,6 +46,7 @@ jobs:
 
       - name: Run tests
         run: |
+          packaging/proxies/fetch.sh host
           cargo test --locked
           (cd ui/src-tauri && cargo test --locked)
 

@@ -26,6 +26,37 @@ import app.tauri.plugin.Plugin
     ],
 )
 class VpnPlugin(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun openExternal(invoke: Invoke) {
+        try {
+            val value = invoke.getArgs().optString("value", "")
+            val view = Intent(Intent.ACTION_VIEW)
+            if (invoke.getArgs().optString("kind", "") == "apk") {
+                val file = java.io.File(value).canonicalFile
+                require(file.parentFile == java.io.File(activity.cacheDir, "updates").canonicalFile)
+                require(file.isFile && file.name.endsWith(".apk"))
+                if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
+                    activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:" + activity.packageName)))
+                    invoke.reject("Allow installs for Torbor, then tap Download and install again.")
+                    return
+                }
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    activity, activity.packageName + ".fileprovider", file)
+                view.setDataAndType(uri, "application/vnd.android.package-archive")
+                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else {
+                val uri = android.net.Uri.parse(value)
+                require(uri.scheme == "https" && uri.host in listOf("github.com", "account.proton.me", "account.protonvpn.com"))
+                view.data = uri
+            }
+            activity.startActivity(view)
+            invoke.resolve(JSObject())
+        } catch (e: Exception) {
+            invoke.reject("Unable to open the browser or installer")
+        }
+    }
+
     private var pendingStart: Invoke? = null
 
     @Command

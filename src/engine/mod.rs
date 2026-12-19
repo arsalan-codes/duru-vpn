@@ -6,6 +6,8 @@ pub mod bridges;
 pub mod lanes;
 pub mod psiphon;
 pub mod proxy;
+pub mod account;
+pub mod support;
 pub mod proton;
 mod chain;
 pub mod runtime;

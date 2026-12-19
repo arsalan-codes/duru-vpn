@@ -54,6 +54,7 @@ fn load(cfg: &Config) -> Result<Catalog> {
     Ok(catalog)
 }
 async fn download(url: String, x: bool) -> Result<Feed> {
+    super::install_crypto_provider();
     let err =
         || anyhow::anyhow!("Could not retrieve subscription. Your existing servers are unchanged.");
     let client = reqwest::Client::builder()

@@ -290,6 +290,10 @@ fn native(out: &Value, x: bool) -> Result<Node> {
     );
     if x {
         ensure!(out["settings"].is_object(), "settings");
+        ensure!(
+            out["streamSettings"].is_null() || out["streamSettings"].is_object(),
+            "stream settings"
+        );
     } else {
         ensure!(
             out["server"].is_string()

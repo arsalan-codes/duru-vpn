@@ -20,7 +20,7 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [x] Bridges: built-in Tor Browser obfs4/Snowflake lines, custom lines, Lyrebird/obfs4proxy/snowflake-client, automatic probing + ranking, auto and manual selection
 - [x] Aether engine: Cloudflare WARP over MASQUE (HTTP/3, HTTP/2) or WireGuard, plus `Aether → Tor` and `Tor → Aether` chains, on Linux and Android
 - [x] Android app exclusions and Linux TUN IP/CIDR exclusions
-- [x] Psiphon, Proton VPN WireGuard profiles and ordered two- or three-engine chains
+- [x] Psiphon, Xray, sing-box, Proton VPN WireGuard profiles and ordered two- or three-engine chains
 - [ ] Privilege-separated system daemons
 - [ ] C Tor backend for Conflux (decision pending benchmarks)
 
@@ -64,7 +64,7 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 ```
 
 - **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
-- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Proton VPN or Chain), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Xray, sing-box, Proton VPN or Chain), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
@@ -226,7 +226,7 @@ The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/ae
 
 ## Psiphon
 
-Choose **Psiphon** in Settings and import a JSON client configuration from a trusted provider. Supply the embedded server list if the provider distributes it separately. The public tunnel-core repositories provide the engine and sample configuration. A live connection requires a provider-issued target or a signed server list. Torbor keeps the profile on the device and connects through a loopback SOCKS5 listener. Auto remains a Tor mode.
+Choose **Psiphon** in Settings. Torbor ships a signed bootstrap list from [PattN 8.0.5-P49](https://github.com/patterniha/PattN/releases/tag/8.0.5-P49) and the public verification key used by [Hiddify](https://github.com/hiddify/hiddify-sing-box/blob/077dbab/protocol/psiphon/outbound.go). Packaging verifies the original signed payload with OpenSSL. The Psiphon core can fetch signed updates. Custom JSON profiles take priority. Restore defaults in Settings to back up the local override. A configured CLI path must be removed from TOML separately. Auto remains a Tor mode.
 
 For CLI use set `backend = "psiphon"` and `psiphon_profile = "/path/to/provider-profile.json"` in `[engine]`. A profile can be raw provider JSON or an object with `config` and an optional `server_list` string. The normal listener is `127.0.0.1:19050`. Rebuild the [sidecar](packaging/psiphon/README.md) for a development checkout.
 
@@ -288,7 +288,7 @@ sudo pacman -U release/torbor-0.5.0-1-x86_64.pkg.tar.zst
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.5.0-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.6.0-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -383,7 +383,7 @@ proton_profile = "/absolute/path/to/proton.conf"
 aether_binary = "/absolute/path/to/target/aether/release/aether"
 ```
 
-WireGuard needs UDP. Place Proton first or immediately after Aether. The carrier uses SOCKS5 UDP ASSOCIATE. A failed association stops the chain. Downstream Aether requires MASQUE over HTTP/2. Place Tor first for bridge support. Psiphon requires its own provider profile. Linux supports system tunneling for standalone Proton and Aether → Proton. Other custom chains expose a loopback SOCKS proxy on Linux. Android attaches the VPN service after startup. Dashboard counters include all traffic on the reported interface or device.
+WireGuard needs UDP. Place Proton first or immediately after Aether. The carrier uses SOCKS5 UDP ASSOCIATE. A failed association stops the chain. Downstream Aether requires MASQUE over HTTP/2. Place Tor first for bridge support. Psiphon uses the built-in list unless a custom profile is installed. Linux supports system tunneling for standalone Proton and Aether → Proton. Other custom chains expose a loopback SOCKS proxy on Linux. Android attaches the VPN service after startup. Dashboard counters include all traffic on the reported interface or device.
 
 ## Monitoring and bypass
 
@@ -392,3 +392,20 @@ The dashboard samples established TCP connections on the local proxy. Short stre
 The optional download test retrieves 1 MB from speed.cloudflare.com through SOCKS. The UDP loss check sends ten DNS queries for example.com through the local UDP relay to 1.1.1.1. Missing replies can also reflect DNS filtering. Both tests run on request.
 
 Settings → Bypass accepts one Android package ID per line on Android or IP addresses and CIDRs for the Linux system tunnel. Excluded connections use the regular network. Run the statistics tests with Node 24 using `node --test ui/tests/*.mjs`.
+
+
+## Personal servers
+
+Run `packaging/proxies/fetch.sh host` for Linux development. Release packages include [Xray-core 26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) and [sing-box 1.14.10](https://github.com/SagerNet/sing-box/releases/tag/v1.14.10). The build script pins the source and artifact hashes. Android builds sing-box from source for 16 KiB page support.
+
+In **Settings → Connection Mode**, select Xray or sing-box, paste a link, a list, a base64 subscription, outbound JSON or a trusted HTTPS subscription URL, then import. The two libraries are independent. Refresh is manual and uses HTTPS without redirects. A failed refresh leaves the previous list in place. Credentials and URLs are stored unencrypted in owner-only files in the data directory. Removing a list does not terminate an already running session. Disconnect first.
+
+- Common link formats include VLESS, VMess, Trojan and Shadowsocks. WebSocket, gRPC, HTTPUpgrade and TLS/Reality parameters are supported. XHTTP requires Xray. TUIC, Hysteria2 and AnyTLS require sing-box. Place UDP-only transports first in chains.
+- Use matching native outbound JSON for advanced options. Torbor owns the listener, routing and upstream SOCKS detour. Inbound definitions, plugins, unsafe TLS flags and unsupported protocols are excluded. Check skipped counts. Only use sources you trust.
+- The initial readiness check sends an HTTP HEAD request to example.com through the selected server. Optional failover tries up to three additional servers in the same list. In proxy mode the last working candidate is preferred for a day. Three failed periodic checks trigger another attempt if candidates remain. Linux system TUN only performs startup failover. If the check site itself is unreachable, the route may be reported unavailable. This cannot restore connectivity during total network isolation.
+
+## Accounts, updates and support
+
+Proton device sign-in is experimental. Approve your own code at Proton, return to Torbor and request the list of active servers available on your plan. Selecting a server requests a session certificate. Session tokens are held in memory. A local WireGuard profile lasts until certificate expiry or removal. Disconnect before signing out. After restarting Torbor, revoke any prior session through Proton. Use manual WireGuard imports if the provider declines third-party device sign-in.
+
+**App Updates** checks stable GitHub Releases on request and verifies both the GitHub asset digest and SHA256SUMS before handing off to Android or Arch Linux with polkit and pacman. Both hashes come from the same GitHub release. **Feedback** builds a local summary of event counts and opens a browser draft only after review. Do not enter secrets. **Service Access** checks public Google and Gemini pages through SOCKS without cookies. A refusal may depend on the exit, region or account and cannot always be resolved by changing routes.
