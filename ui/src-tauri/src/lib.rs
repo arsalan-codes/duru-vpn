@@ -1918,6 +1918,7 @@ pub fn run() {
             bridges_update,
             proton_profile_ready,
             tools::server_library,
+            tools::feedback,
             tools::default_psiphon,
             tools::open_page,
             tools::proton_account,

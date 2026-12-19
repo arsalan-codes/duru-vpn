@@ -158,6 +158,7 @@ pub async fn download(tag: &str, dir: &Path) -> Result<PathBuf> {
 pub fn page(page: &str, body: &str) -> Result<String> {
     let mut url = url::Url::parse(match page {
         "account" => "https://account.proton.me/vpn/tv",
+        "tokens" => "https://github.com/settings/personal-access-tokens/new",
         "profiles" => "https://account.protonvpn.com/downloads",
         "feedback" => "https://github.com/arsalan-codes/torbor/issues/new",
         "release" => "https://github.com/arsalan-codes/torbor/releases/latest",

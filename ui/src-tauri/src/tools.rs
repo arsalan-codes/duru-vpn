@@ -148,3 +148,43 @@ fn validate_exit_location() {
     assert!(parse_trace("loc=US").is_none());
     assert!(parse_trace("ip=192.0.2.1\nloc=XX").is_none());
 }
+
+#[tauri::command]
+pub async fn feedback(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, super::AppState>,
+    action: String,
+    token: String,
+) -> Result<Value, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    if action == "tick" && !dir.join("github-feedback.json").exists() {
+        return Ok(serde_json::json!({"enabled":false}));
+    }
+    let cfg = if action == "disable" {
+        torbor::config::Config::default()
+    } else {
+        load_engine_config()?
+    };
+    let inner = state.inner.clone();
+    let (logs, error, route) = if action == "disable" {
+        (Vec::new(), None, None)
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            let ui = super::build_state(&inner, true)?;
+            Ok::<_, String>((ui.logs, ui.error, ui.snapshot.and_then(|s| s.auto_route)))
+        })
+        .await
+        .map_err(|_| "Could not read diagnostic counters".to_owned())??
+    };
+    torbor::engine::feedback::manage(
+        &dir,
+        &cfg,
+        &action,
+        token,
+        &logs,
+        error.as_deref(),
+        route.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}

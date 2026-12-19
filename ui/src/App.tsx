@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
 
+import { useAutomaticFeedback } from "./components/Services";
 import { Titlebar } from "./components/Titlebar";
 import { Spinner, Toast } from "./components/ui";
 import { engineInfo, errorText, parseListen } from "./format";
@@ -16,6 +17,7 @@ type ToastKind = "ok" | "error" | "info";
 
 export default function App() {
   const [data, setData] = useState<UiState | null>(null);
+  useAutomaticFeedback(data);
   const [fatal, setFatal] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(() => {
     const hash = window.location.hash.replace("#", "");

@@ -520,6 +520,157 @@ export function ProtonLogin({
   );
 }
 
+type FeedbackState = {
+  enabled: boolean;
+  preview: string;
+  issue?: number;
+  pending: boolean;
+  failed: boolean;
+};
+const feedback = (action: string, token = "") =>
+  native<FeedbackState>("feedback", { action, token });
+export function useAutomaticFeedback(data: UiState | null) {
+  const route = data?.settings.backend,
+    chain = data?.settings.chain.join(","),
+    transport = data?.settings.aether_protocol,
+    winner = data?.snapshot?.auto_route;
+  useEffect(() => {
+    if (!isTauri || !route) return;
+    const tick = () => {
+      void feedback("tick").catch(() => undefined);
+    };
+    const start = window.setTimeout(tick, 1500),
+      interval = window.setInterval(tick, 60000);
+    window.addEventListener("torbor-feedback", tick);
+    return () => {
+      clearTimeout(start);
+      clearInterval(interval);
+      window.removeEventListener("torbor-feedback", tick);
+    };
+  }, [route, chain, transport, winner]);
+}
+function AutomaticFeedback() {
+  const [state, set] = useState<FeedbackState>(),
+    [token, edit] = useState(""),
+    [consent, agree] = useState(false);
+  const { run, busy, notice } = useRequest();
+  useEffect(() => {
+    let active = true;
+    function refresh() {
+      void feedback("status")
+        .then((s) => {
+          if (active) set(s);
+        })
+        .catch(() => undefined);
+    }
+    refresh();
+    const interval = window.setInterval(refresh, 15000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
+  return (
+    <>
+      <h2>Automatic feedback</h2>
+      <p className="hint">
+        When enabled, Torbor publishes diagnostics to one public issue in
+        arsalan-codes/torbor under your GitHub account. Anyone can see your
+        username, platform, version, selected protocols and recent error counts.
+        Raw logs, server names and profiles stay on your device.
+      </p>
+      {state?.enabled ? (
+        <>
+          <strong>
+            Enabled {state.issue ? "· GitHub #" + state.issue : ""}
+          </strong>
+          <p role="status">
+            {state.failed
+              ? "Upload failed. Check your token and connection. Torbor will retry automatically."
+              : state.pending || !state.issue
+                ? "Waiting for automatic upload."
+                : "Report up to date."}
+          </p>
+          <button
+            className="btn btn-quiet"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                set(await feedback("disable"));
+                agree(false);
+              })
+            }
+          >
+            Disable and forget token
+          </button>
+          <small>
+            Existing public reports remain on GitHub. Revoke the token in GitHub
+            Settings.
+          </small>
+        </>
+      ) : (
+        <>
+          <p className="hint">
+            Use a dedicated, expiring GitHub token permitted to create and edit
+            issues in this repository. Grant only Issues read and write if
+            available. The token is stored unencrypted in an owner-only file on
+            this device.
+          </p>
+          <button
+            className="btn btn-quiet"
+            onClick={() => run(() => open("tokens"))}
+          >
+            GitHub token settings
+          </button>
+          <input
+            className="input"
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="GitHub access token"
+            placeholder="GitHub access token"
+            value={token}
+            onChange={(e) => edit(e.target.value)}
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => agree(e.target.checked)}
+            />{" "}
+            I agree to publish these diagnostics automatically when I open
+            Torbor, change routes or encounter errors.
+          </label>
+          <button
+            className="btn btn-primary"
+            disabled={busy || !consent || !token.trim()}
+            onClick={() =>
+              run(async () => {
+                set(await feedback("enable", token));
+                edit("");
+                window.dispatchEvent(new Event("torbor-feedback"));
+              })
+            }
+          >
+            Enable automatic feedback
+          </button>
+        </>
+      )}
+      {state?.preview && (
+        <>
+          <strong>Current snapshot</strong>
+          <pre>{state.preview}</pre>
+        </>
+      )}
+      <p className="hint">
+        Up to eight recent snapshots are grouped together. Updates are limited
+        to once every five minutes and duplicate snapshots are skipped.
+      </p>
+      {notice}
+    </>
+  );
+}
+
 export function Support({ panel, data }: { panel: number; data: UiState }) {
   const { run, busy, notice } = useRequest();
   const [release, set] = useState<{
@@ -528,30 +679,7 @@ export function Support({ panel, data }: { panel: number; data: UiState }) {
       file: string;
     }>(),
     [done, finish] = useState(false),
-    [notes, edit] = useState(""),
     [codes, show] = useState<number[]>();
-  const events = [data.error ?? "", ...data.logs];
-  const categories: [string, RegExp][] = [
-    ["Timeout", /timeout|timed out/i],
-    ["DNS", /dns.*(fail|error)|resolve.*fail/i],
-    ["Connection refused", /refused/i],
-    ["Permission", /denied|cap_net_admin/i],
-    ["Network", /unreachable|reset by peer|network is down/i],
-    ["HTTP 403", /403|forbidden/i],
-    ["Engine", /panic|unexpectedly|stopped during/i],
-  ];
-  const report = [
-    "Torbor " + data.version,
-    "Platform " + (data.mobile ? "Android" : "Linux"),
-    "Engine " + data.settings.backend,
-    "Recent event counts",
-    ...categories.map(
-      ([label, pattern]) =>
-        label + " " + events.filter((l) => pattern.test(l)).length,
-    ),
-    "",
-    notes.trim(),
-  ].join("\n");
   return (
     <section className="card form-card services">
       {panel === 8 && (
@@ -618,37 +746,7 @@ export function Support({ panel, data }: { panel: number; data: UiState }) {
           </button>
         </>
       )}
-      {panel === 9 && (
-        <>
-          <h2>Report a problem</h2>
-          <p className="hint">
-            This summary counts matching log lines on this device. No raw logs,
-            server names or profiles are included. Keep keys, addresses and
-            account details out of your notes.
-          </p>
-          <textarea
-            className="input"
-            maxLength={900}
-            rows={4}
-            placeholder="What happened? What did you expect?"
-            value={notes}
-            onChange={(e) => edit(e.target.value)}
-          />
-          <strong>Report preview</strong>
-          <pre>{report}</pre>
-          <p className="hint">
-            Opening a draft sends this preview to GitHub in the browser URL. It
-            becomes public when you submit the issue on GitHub.
-          </p>
-          <button
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() => run(() => open("feedback", report))}
-          >
-            Open draft on GitHub
-          </button>
-        </>
-      )}
+      {panel === 9 && <AutomaticFeedback />}
       {panel === 10 && (
         <>
           <h2>Google and Gemini</h2>

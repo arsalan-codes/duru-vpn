@@ -8,6 +8,7 @@ pub mod lanes;
 pub mod psiphon;
 pub mod proxy;
 pub mod account;
+pub mod feedback;
 pub mod support;
 pub mod proton;
 mod chain;
