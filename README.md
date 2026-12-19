@@ -248,12 +248,12 @@ To schedule maintenance on a headless machine, run `torbor bridges --daily --con
 
 ## Android
 
-The Android release is `torbor-0.8.2-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android release is `torbor-0.8.3-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.8.2-arm64-v8a.apk
+adb install -r release/torbor-0.8.3-arm64-v8a.apk
 ```
 
 Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Disconnect** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -293,12 +293,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.8.2-1-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.8.3-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.2-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.3-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -420,7 +420,7 @@ In **Settings → Connection Mode**, select Xray or sing-box, paste a link, a li
 
 **Proton guest access** is experimental. In Connection Mode choose Proton or an eligible chain and tap **Connect as guest**. Torbor asks Proton for a credentialless session, checks VPN permissions and selects the lowest-load eligible free logical server. When every hop is configured the app saves settings and starts the route. Use Refresh servers to select another exit. Select Proton first or directly after Aether. Linux system TUN has narrower chain support.
 
-The reference is [usque-app at f0358c56](https://github.com/GeorgeXie2333/usque-app/tree/f0358c5638929e7ad76565fcbdf3a38270498bda/crates/usque-transport/src/proton_vpn). Torbor identifies itself with its own app version and sends a minimal device frame. Proton may decline third-party requests or require verification. Use device sign-in or a manual WireGuard export in that case. The in-tunnel control agent uses mutual TLS with the [public VPN roots](third_party/aether/aether/src/proton-ca.pem) from that project ([MIT notice](third_party/aether/aether/src/proton-ca.LICENSE)). Only an authorized agent session opens the local listener for these generated profiles. On expiry, select a server again or start a new session.
+The reference is [usque-app at f0358c56](https://github.com/GeorgeXie2333/usque-app/tree/f0358c5638929e7ad76565fcbdf3a38270498bda/crates/usque-transport/src/proton_vpn). Guest enrollment uses the Android VPN client identity and device frame that Proton's credentialless flow accepts (`android-vpn@5.20.74.0+apk`), and device sign-in forks a session under the Android TV client identity (`android_tv-vpn@5.22.38.0+apk`). Proton may still decline third-party requests or require verification; use device sign-in or a manual WireGuard export in that case. The in-tunnel control agent uses mutual TLS with the [public VPN roots](third_party/aether/aether/src/proton-ca.pem) from that project ([MIT notice](third_party/aether/aether/src/proton-ca.LICENSE)). Only an authorized agent session opens the local listener for these generated profiles. On expiry, select a server again or start a new session.
 
 Proton device sign-in is experimental. Approve your own code at Proton, return to Torbor and request the list of active servers available on your plan. Selecting a server requests a session certificate. Session tokens are held in memory. A local WireGuard profile lasts until certificate expiry or removal. Disconnect before signing out. After restarting Torbor, revoke any prior session through Proton. Use manual WireGuard imports if the provider declines third-party device sign-in.
 
