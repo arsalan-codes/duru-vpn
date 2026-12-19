@@ -21,8 +21,12 @@ esac
 
 build_root="$ROOT/target/psiphon"
 source_dir="$build_root/$revision"
-mkdir -p "$source_dir"
-if [[ ! -d "$source_dir/.git" ]]; then
+# Cached target directories may contain an incomplete .git tree. Never let
+# git climb out of target/psiphon into the parent repository.
+export GIT_CEILING_DIRECTORIES="$build_root"
+if [[ "$(git -C "$source_dir" rev-parse --show-toplevel 2>/dev/null || true)" != "$source_dir" ]]; then
+  rm -rf "$source_dir"
+  mkdir -p "$source_dir"
   git -C "$source_dir" init --quiet
 fi
 if ! git -C "$source_dir" cat-file -e "$revision^{commit}" 2>/dev/null; then
