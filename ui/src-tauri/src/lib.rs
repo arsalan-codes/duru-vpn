@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "android")]
 mod mobile;
+mod tools;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -586,7 +587,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "proton", "chain"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "xray", "sing-box", "proton", "chain"], "tor");
         if let Some(hops) = engine.get("chain").and_then(toml::Value::as_array) {
             settings.chain = hops.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect();
         }
@@ -1233,6 +1234,8 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             "auto" => "auto",
             "aether" => "aether",
             "psiphon" => "psiphon",
+            "xray" => "xray",
+            "sing-box" => "sing-box",
             "proton" => "proton",
             "chain" => "chain",
             _ => "tor",
@@ -1473,7 +1476,7 @@ fn proxy_client() -> Result<(reqwest::Client,String), String> {
         .and_then(toml::Value::as_str)
         .unwrap_or("torbor");
 
-    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "proton" | "chain") {
+    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "xray" | "sing-box" | "proton" | "chain") {
         // Both sidecars expose unauthenticated loopback SOCKS.
         format!("socks5h://{listen}")
     } else {
@@ -1895,6 +1898,8 @@ pub fn run() {
             bridges_probe,
             bridges_update,
             proton_profile_ready,
+            tools::server_library,
+            tools::default_psiphon,
             import_proton_profile,
             psiphon_profile_ready,
             import_psiphon_profile,

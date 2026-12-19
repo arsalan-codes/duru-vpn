@@ -185,7 +185,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     if let Some(dir) = super::bridges::android_native_lib_dir() {
         cmd.env("LD_LIBRARY_PATH", dir);
     }
-    super::psiphon::supervise(cfg, cmd, serde_json::to_vec(&profile)?, shutdown).await
+    super::psiphon::supervise(cfg, cmd, serde_json::to_vec(&profile)?, shutdown, None).await
 }
 
 #[cfg(test)]

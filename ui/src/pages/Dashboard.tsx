@@ -64,6 +64,7 @@ export function Dashboard({
               : name.charAt(0).toUpperCase() + name.slice(1),
           )
           .join(" → ")
+      : engine === "xray" ? "Xray" : engine === "sing-box" ? "sing-box"
       : engine === "proton"
         ? "Proton VPN"
         : engine === "psiphon"

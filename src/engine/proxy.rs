@@ -1,0 +1,483 @@
+//! User-controlled server libraries. Subscription secrets never leave the native process.
+mod import;
+use crate::config::{BackendKind, Config};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{future::Future, net::SocketAddr, path::PathBuf, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+    sync::Mutex,
+};
+const LIMIT: usize = 2 << 20;
+static EDIT: Mutex<()> = Mutex::const_new(());
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Node {
+    name: String,
+    out: Value,
+}
+#[derive(Serialize, Deserialize)]
+struct Feed {
+    url: Option<String>,
+    nodes: Vec<Node>,
+    skipped: usize,
+}
+#[derive(Serialize, Deserialize, Default)]
+struct Catalog {
+    feeds: Vec<Feed>,
+    active: [usize; 2],
+    fallback: bool,
+}
+
+fn path(cfg: &Config) -> PathBuf {
+    cfg.profile_root
+        .as_ref()
+        .unwrap_or(&cfg.paths.data_dir)
+        .join(format!("{}-servers.json", cfg.engine.backend.as_str()))
+}
+fn load(cfg: &Config) -> Result<Catalog> {
+    let p = path(cfg);
+    if !p.try_exists()? {
+        return Ok(Catalog::default());
+    }
+    let catalog: Catalog = serde_json::from_slice(&std::fs::read(p)?)?;
+    ensure!(
+        catalog.feeds.is_empty()
+            || catalog
+                .feeds
+                .get(catalog.active[0])
+                .and_then(|f| f.nodes.get(catalog.active[1]))
+                .is_some(),
+        "Invalid server selection"
+    );
+    Ok(catalog)
+}
+async fn download(url: String, x: bool) -> Result<Feed> {
+    let err =
+        || anyhow::anyhow!("Could not retrieve subscription. Your existing servers are unchanged.");
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .user_agent("Torbor")
+        .build()?;
+    let mut res = client.get(&url).send().await.map_err(|_| err())?;
+    ensure!(
+        res.status().is_success(),
+        "Subscription returned HTTP {}",
+        res.status().as_u16()
+    );
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| err())? {
+        ensure!(
+            data.len() + chunk.len() <= LIMIT,
+            "Subscription exceeds 2 MiB"
+        );
+        data.extend_from_slice(&chunk);
+    }
+    import::parse(
+        std::str::from_utf8(&data).context("Expected text subscription")?,
+        x,
+        Some(url),
+    )
+}
+
+pub async fn manage(
+    mut cfg: Config,
+    kind: &str,
+    action: &str,
+    input: String,
+    at: [usize; 2],
+) -> Result<Value> {
+    cfg.engine.backend = match kind {
+        "xray" => BackendKind::Xray,
+        "sing-box" => BackendKind::SingBox,
+        _ => bail!("Choose Xray or sing-box"),
+    };
+    let x = kind == "xray";
+    let _guard = EDIT.lock().await;
+    let mut c = load(&cfg)?;
+    let [i, j] = at;
+    let stale = "This server list changed. Reopen Settings";
+    match action {
+        "list" => {}
+        "add" => {
+            ensure!(input.len() <= LIMIT, "Input exceeds 2 MiB");
+            let s = input.trim();
+            let f = if s.starts_with("https://") && !s.contains('\n') {
+                download(s.to_owned(), x).await?
+            } else {
+                import::parse(s, x, None)?
+            };
+            c.active = [c.feeds.len(), 0];
+            c.feeds.push(f);
+        }
+        "select" => {
+            c.feeds.get(i).and_then(|f| f.nodes.get(j)).context(stale)?;
+            c.active = at;
+        }
+        "remove" => {
+            ensure!(i < c.feeds.len(), "{stale}");
+            c.feeds.remove(i);
+            if i == c.active[0] {
+                c.active = [0, 0]
+            } else if i < c.active[0] {
+                c.active[0] -= 1;
+            }
+        }
+        "refresh" => {
+            let old = c.feeds.get(i).context(stale)?;
+            let fresh = download(old.url.clone().context("No remote subscription")?, x).await?;
+            if c.active[0] == i {
+                let selected = &old.nodes[c.active[1]];
+                c.active[1] = fresh
+                    .nodes
+                    .iter()
+                    .position(|n| n == selected)
+                    .or_else(|| fresh.nodes.iter().position(|n| n.name == selected.name))
+                    .unwrap_or(0);
+            }
+            c.feeds[i] = fresh;
+        }
+        "fallback" => c.fallback = input == "true",
+        _ => bail!("Unknown server operation"),
+    }
+    if action != "list" {
+        let bytes = serde_json::to_vec(&c)?;
+        ensure!(bytes.len() <= 16 << 20, "Library exceeds 16 MiB");
+        std::fs::create_dir_all(&cfg.paths.data_dir)?;
+        super::psiphon::write_private(&path(&cfg), &bytes)?;
+        let _ = std::fs::remove_file(path(&cfg).with_extension("recent"));
+    }
+    Ok(
+        json!({"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
+    )
+}
+
+fn config(cfg: &Config, node: &Node) -> Result<Value> {
+    let x = cfg.engine.backend == BackendKind::Xray;
+    let mut out = node.out.clone();
+    out["tag"] = json!("selected");
+    let listen = cfg.socks.listen.port();
+    let mut carrier = None;
+    if let Some(addr) = cfg.upstream {
+        ensure!(
+            !matches!(out["type"].as_str(), Some("hysteria2" | "tuic")),
+            "Place a UDP transport first in your chain"
+        );
+        if x {
+            out["streamSettings"]["sockopt"]["dialerProxy"] = json!("carrier");
+            carrier = Some(
+                json!({"tag":"carrier","protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":addr.port()}]}}),
+            );
+        } else {
+            out["detour"] = json!("carrier");
+            carrier = Some(
+                json!({"tag":"carrier","type":"socks","version":"5","server":"127.0.0.1","server_port":addr.port()}),
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if cfg.tun.enabled {
+        let mark = json!(super::runtime::ENGINE_MARK);
+        if x {
+            out["streamSettings"]["sockopt"]["mark"] = mark;
+        } else {
+            out["routing_mark"] = mark;
+        }
+    }
+    let mut outbound = vec![out];
+    outbound.extend(carrier);
+    Ok(if x {
+        json!({"log":{"loglevel":"none"},"inbounds":[{"protocol":"socks","listen":"127.0.0.1","port":listen,"settings":{"auth":"noauth","udp":true}}],"outbounds":outbound})
+    } else {
+        json!({"log":{"disabled":true},"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":listen}],"outbounds":outbound,"route":{"final":"selected"}})
+    })
+}
+fn binary(kind: BackendKind) -> Result<PathBuf> {
+    let mut paths = Vec::new();
+    #[cfg(target_os = "android")]
+    if let Some(dir) = super::bridges::android_native_lib_dir() {
+        paths.push(dir.join(if kind == BackendKind::Xray {
+            "libxray.so"
+        } else {
+            "libsingbox.so"
+        }));
+    }
+    paths.push(PathBuf::from("/usr/lib/torbor").join(kind.as_str()));
+    #[cfg(debug_assertions)]
+    paths.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/proxies")
+            .join(kind.as_str()),
+    );
+    paths
+        .into_iter()
+        .find(|p| super::aether::is_executable(p))
+        .context("Missing proxy core. Reinstall Torbor")
+}
+
+pub(super) async fn check_tunnel(addr: SocketAddr) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        let mut s = tokio::net::TcpStream::connect(addr).await?;
+        s.write_all(&[5, 1, 0]).await?;
+        let mut hello = [0; 2];
+        s.read_exact(&mut hello).await?;
+        ensure!(hello == [5, 0], "SOCKS handshake failed");
+        s.write_all(b"\x05\x01\x00\x03\x0bexample.com\x00\x50")
+            .await?;
+        let mut header = [0; 4];
+        s.read_exact(&mut header).await?;
+        ensure!(
+            header[..2] == [5, 0],
+            "The selected server rejected the tunnel"
+        );
+        let size = match header[3] {
+            1 => 6,
+            4 => 18,
+            3 => s.read_u8().await? as usize + 2,
+            _ => bail!("Invalid SOCKS address"),
+        };
+        s.read_exact(&mut vec![0; size]).await?;
+        s.write_all(b"HEAD / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut reply = [0; 5];
+        s.read_exact(&mut reply).await?;
+        ensure!(&reply == b"HTTP/", "Server did not return HTTP");
+        Ok(())
+    })
+    .await
+    .context("Server connection check timed out")?
+}
+
+pub(super) struct Attempt {
+    path: PathBuf,
+    selection: [usize; 2],
+}
+impl Attempt {
+    pub(super) async fn monitor(&self, addr: SocketAddr) {
+        if let Ok(data) = serde_json::to_vec(&(self.selection, super::unix_now())) {
+            let _ = super::psiphon::write_private(&self.path, &data);
+        }
+        let mut failed = 0;
+        while failed < 3 {
+            tokio::time::sleep(Duration::from_secs(if failed == 0 { 60 } else { 15 })).await;
+            if check_tunnel(addr).await.is_ok() {
+                failed = 0;
+            } else {
+                failed += 1;
+            }
+        }
+    }
+}
+
+pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    let c = load(&cfg)?;
+    let [i, j] = c.active;
+    let feed = c
+        .feeds
+        .get(i)
+        .context("Import a server in Settings first")?;
+    let recent = path(&cfg).with_extension("recent");
+    let count = if c.fallback {
+        feed.nodes.len().min(4)
+    } else {
+        1
+    };
+    let mut order: Vec<usize> = (0..count).map(|k| (j + k) % feed.nodes.len()).collect();
+    if let Ok(bytes) = std::fs::read(&recent) {
+        if let Ok(([list, index], ts)) = serde_json::from_slice::<([usize; 2], u64)>(&bytes) {
+            if i == list && super::unix_now().saturating_sub(ts) < 86400 {
+                if let Some(pos) = order.iter().position(|n| *n == index) {
+                    order.swap(0, pos);
+                }
+            }
+        }
+    }
+    let exe = binary(cfg.engine.backend)?;
+    tokio::pin!(shutdown);
+    let mut last = None;
+    for index in order {
+        let mut cmd = Command::new(&exe);
+        if cfg.engine.backend == BackendKind::Xray {
+            cmd.args(["run", "-config", "stdin:"]);
+        } else {
+            cmd.args(["run", "-c", "stdin"]);
+        }
+        #[cfg(target_os = "linux")]
+        if cfg.tun.enabled {
+            super::tun::inherit_net_admin(&mut cmd);
+        }
+        let conf = match config(&cfg, &feed.nodes[index]) {
+            Ok(v) => v,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
+        let attempt = (count > 1 && !cfg.tun.enabled).then(|| Attempt {
+            path: recent.clone(),
+            selection: [i, index],
+        });
+        match super::psiphon::supervise(
+            cfg.clone(),
+            cmd,
+            serde_json::to_vec(&conf)?,
+            shutdown.as_mut(),
+            attempt,
+        )
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.context("No supported server selected")?)
+        .context("Server failed. Check your profile or select another server")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    const VLESS: &str = "vless://c772aeb1-2dbb-41fd-9854-08045cee5d14@node.example:443?security=tls&type=ws&path=%2Fa&sni=node.example#West%201";
+    fn setup(x: bool) -> Config {
+        let mut cfg = Config::default();
+        cfg.engine.backend = if x {
+            BackendKind::Xray
+        } else {
+            BackendKind::SingBox
+        };
+        cfg.socks.listen = "127.0.0.1:19089".parse().unwrap();
+        cfg.tun.enabled = false;
+        cfg
+    }
+    #[test]
+    fn import_filters_untrusted_options() {
+        for x in [true, false] {
+            let f = import::parse(
+                &STANDARD.encode(format!("{VLESS}\nunsupported://bad")),
+                x,
+                None,
+            )
+            .unwrap();
+            assert_eq!(f.nodes[0].name, "West 1");
+            assert_eq!(f.skipped, 1);
+            assert!(
+                import::parse("trojan://secret@a.example:443?allowInsecure=1", x, None).is_err()
+            );
+        }
+        assert!(import::parse(r#"{"type":"shadowsocks","server":"example.com","server_port":80,"plugin":"command"}"#,false,None).is_err());
+    }
+    #[test]
+    fn check_pinned_binaries() {
+        for x in [true, false] {
+            let mut cfg = setup(x);
+            let Ok(bin) = binary(cfg.engine.backend) else {
+                continue;
+            };
+            for link in [
+                VLESS,
+                "trojan://secret@node.example:443?type=grpc&serviceName=tunnel",
+                "ss://YWVzLTI1Ni1nY206c2VjcmV0@node.example:8443",
+            ] {
+                let feed = import::parse(link, x, None).unwrap();
+                for hop in [None, Some("127.0.0.1:9090".parse().unwrap())] {
+                    cfg.upstream = hop;
+                    let mut cmd = std::process::Command::new(&bin);
+                    if x {
+                        cmd.args(["run", "-test", "-config", "stdin:"]);
+                    } else {
+                        cmd.args(["check", "-c", "stdin"]);
+                    }
+                    let mut child = cmd.stdin(std::process::Stdio::piped()).spawn().unwrap();
+                    serde_json::to_writer(
+                        child.stdin.take().unwrap(),
+                        &config(&cfg, &feed.nodes[0]).unwrap(),
+                    )
+                    .unwrap();
+                    assert!(child.wait().unwrap().success());
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fallback_through_real_cores_and_clean_shutdown() {
+        for x in [true, false] {
+            let mut cfg = setup(x);
+            if binary(cfg.engine.backend).is_err() {
+                continue;
+            }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let node = |p: u16| {
+                if x {
+                    json!({"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":p}]}})
+                } else {
+                    json!({"type":"socks","server":"127.0.0.1","server_port":p})
+                }
+            };
+            cfg.paths.data_dir =
+                std::env::temp_dir().join(format!("torbor-check-{port}-{}", std::process::id()));
+            cfg.status.path = cfg.paths.data_dir.join("status.json");
+            cfg.socks.listen = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap();
+            let kind = cfg.engine.backend.as_str();
+            manage(
+                cfg.clone(),
+                kind,
+                "add",
+                json!([node(1), node(port)]).to_string(),
+                [0, 0],
+            )
+            .await
+            .unwrap();
+            manage(cfg.clone(), kind, "fallback", "true".into(), [0, 0])
+                .await
+                .unwrap();
+            let task = tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 512];
+                s.read_exact(&mut buf[..2]).await.unwrap();
+                let size = buf[1] as usize;
+                s.read_exact(&mut buf[..size]).await.unwrap();
+                s.write_all(&[5, 0]).await.unwrap();
+                s.read_exact(&mut buf[..5]).await.unwrap();
+                let size = buf[4] as usize + 2;
+                s.read_exact(&mut buf[..size]).await.unwrap();
+                s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    .await
+                    .unwrap();
+                let n = s.read(&mut buf).await.unwrap();
+                assert!(buf[..n].starts_with(b"HEAD"));
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            });
+            let recent = path(&cfg).with_extension("recent");
+            let stop = async {
+                while !recent.exists() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(30), run(cfg.clone(), stop))
+                .await
+                .unwrap()
+                .unwrap();
+            task.await.unwrap();
+            let pair: ([usize; 2], u64) =
+                serde_json::from_slice(&std::fs::read(recent).unwrap()).unwrap();
+            assert_eq!(pair.0, [0, 1]);
+            assert!(
+                tokio::net::TcpStream::connect(cfg.socks.listen)
+                    .await
+                    .is_err()
+            );
+            std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+        }
+    }
+}

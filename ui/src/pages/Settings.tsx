@@ -1,3 +1,4 @@
+import {Servers,native,library,proxyKinds} from "../components/Services";
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
@@ -16,7 +17,7 @@ import {
 } from "../components/ui";
 
 const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass"];
-const engines = ["aether","proton","tor","psiphon"];
+const engines = ["aether","proton","tor","psiphon",...proxyKinds];
 const routes: string[][] = [];
 for (const first of engines) {
   for (const second of engines) {
@@ -84,6 +85,7 @@ export function SettingsPage({
   const selected = pending?.backend ?? draft.backend;
   const order = pending?.chain ?? draft.chain;
   const includes = (name:string) => selected === name || (selected === "chain" && order.includes(name));
+  const [libraries,available] = useState<Record<string,boolean>>({});
   const [protonReady,setProtonReady] = useState(false);
   const [profileReady, setProfileReady] = useState(false);
   const [profileSetup, setProfileSetup] = useState(false);
@@ -92,6 +94,7 @@ export function SettingsPage({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   useEffect(() => {
+    for (const kind of proxyKinds) void library(kind).then(c=>available(old=>({...old,[kind]:!!c.feeds.length}))).catch(()=>undefined);
     void backend.protonProfileReady().then(setProtonReady).catch(() => undefined);
     void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
   }, []);
@@ -100,7 +103,7 @@ export function SettingsPage({
     setProfileError(null);
     setProfileSetup(false);
     const hops = engine === "chain" ? chain : [engine];
-    if (!hops.length || (hops.includes("proton") && !protonReady && imported !== "proton")
+    if (!hops.length || proxyKinds.some(k=>hops.includes(k)&&k!==imported&&!libraries[k]) || (hops.includes("proton") && !protonReady && imported !== "proton")
         || (hops.includes("psiphon") && !profileReady && imported !== "psiphon")) {
       setPending({backend:engine,chain});
       return;
@@ -272,12 +275,15 @@ export function SettingsPage({
                 { value: "aether", label: t("engine.backend.aether") },
                 { value: "psiphon", label: "Psiphon" },
                 { value: "proton", label: "Proton VPN" },
+                { value: "xray", label: "Xray" },
+                { value: "sing-box", label: "sing-box" },
                 { value: "chain", label: "Chain" },
               ]}
             />
             <p className="hint">
               {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
+                : selected === "xray" || selected === "sing-box" ? "Select a personal server below. Place TUIC and Hysteria2 first in a chain."
                 : selected === "auto"
                 ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
                 : selected === "psiphon"
@@ -303,6 +309,11 @@ export function SettingsPage({
             {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
             {!data.mobile && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
           </div>}
+          {proxyKinds.map(kind=>includes(kind) && <Servers key={kind} kind={kind} changed={ok=>{
+            available(old=>({...old,[kind]:ok}));
+            if(ok) selectRoute(selected,order,kind);
+            else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
+          }}/>)}
           {includes("proton") && <div className="form-field">
             <label htmlFor="proton-profile" className="field-label">{protonReady ? "Replace Proton VPN profile" : "Proton VPN profile"}</label>
             {protonReady && <p className="hint">Profile installed. Import another file to change servers.</p>}
@@ -315,6 +326,10 @@ export function SettingsPage({
           {profileError && <p className="field-error" role="alert">{profileError}</p>}
           {includes("psiphon") && (
             <div className="form-field">
+              <button className="btn btn-quiet" onClick={async()=>{
+                try {await native("default_psiphon");setProfileReady(true);selectRoute(selected,order,"psiphon");}
+                catch(e){setProfileError(String(e))}
+              }}>Use built-in list and back up custom profile</button>
               {profileReady && !profileSetup ? (
                 <button type="button" className="btn btn-quiet" onClick={() => setProfileSetup(true)}>
                   Use a custom Psiphon profile

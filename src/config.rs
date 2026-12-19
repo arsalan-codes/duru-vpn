@@ -30,6 +30,8 @@ pub struct Config {
     pub(crate) upstream: Option<SocketAddr>,
     #[serde(skip)]
     pub(crate) mark_chain_entry: bool,
+    #[serde(skip)]
+    pub(crate) profile_root: Option<PathBuf>,
 }
 
 /// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
@@ -43,6 +45,8 @@ pub enum BackendKind {
     Auto,
     Aether,
     Psiphon,
+    Xray,
+    SingBox,
     Proton,
     Chain,
 }
@@ -54,6 +58,8 @@ impl BackendKind {
             Self::Auto => "auto",
             Self::Aether => "aether",
             Self::Psiphon => "psiphon",
+            Self::Xray => "xray",
+            Self::SingBox => "sing-box",
             Self::Proton => "proton",
             Self::Chain => "chain",
         }
@@ -711,7 +717,7 @@ impl Config {
                 bail!("Aether after another engine requires MASQUE");
             }
         }
-        if matches!(self.engine.backend, BackendKind::Psiphon | BackendKind::Proton | BackendKind::Chain) {
+        if matches!(self.engine.backend, BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
             if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
                 || self.socks.listen.port() == 0
                 || self.socks.allow_non_loopback

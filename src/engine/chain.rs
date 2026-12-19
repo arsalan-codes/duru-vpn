@@ -42,6 +42,7 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
             let last = i+1 == cfg.engine.chain.len();
             let mut hop = cfg.clone();
             hop.engine.backend = engine;
+            hop.profile_root = Some(cfg.paths.data_dir.clone());
             if cfg.engine.psiphon_profile.is_some() || super::psiphon::profile_path(&cfg).try_exists()? {
                 hop.engine.psiphon_profile = Some(super::psiphon::profile_path(&cfg));
             }

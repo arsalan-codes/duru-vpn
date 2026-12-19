@@ -241,7 +241,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         tun::inherit_net_admin(&mut command);
     }
 
-    supervise(cfg, command, profile, shutdown).await
+    supervise(cfg, command, profile, shutdown, None).await
 }
 
 pub(super) async fn supervise(
@@ -249,6 +249,7 @@ pub(super) async fn supervise(
     mut command: Command,
     profile: Vec<u8>,
     shutdown: impl Future<Output = ()>,
+    attempt: Option<super::proxy::Attempt>,
 ) -> Result<()> {
     let name = cfg.engine.backend.as_str();
     let listen = cfg.socks.listen;
@@ -272,11 +273,23 @@ pub(super) async fn supervise(
     let stderr = child
         .take_stderr()
         .context("Provider error pipe is unavailable")?;
-    let online = Arc::new(AtomicBool::new(false));
+    let proxy = matches!(name, "xray" | "sing-box");
+    let online = Arc::new(AtomicBool::new(proxy));
     let ready = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));
-    let _reader = AbortOnDrop(tokio::spawn(read_tunnels(stdout, online.clone())));
+    let reader_online = online.clone();
+    let _reader = AbortOnDrop(tokio::spawn(async move {
+        if proxy {
+            let _ = tokio::io::copy(&mut {stdout}, &mut tokio::io::sink()).await;
+        } else {
+            read_tunnels(stdout, reader_online).await;
+        }
+    }));
     let _errors = AbortOnDrop(tokio::spawn(async move {
+        if proxy {
+            let _ = tokio::io::copy(&mut {stderr}, &mut tokio::io::sink()).await;
+            return;
+        }
         // The adapter writes only fixed, credential-free messages.
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -307,13 +320,14 @@ pub(super) async fn supervise(
                 .context("could not send the provider profile to provider")?;
             drop(stdin);
             wait_for_socks(listen, &online).await;
+            if proxy { super::proxy::check_tunnel(listen).await?; }
             Ok::<_, anyhow::Error>(())
         };
         tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
             status = child.wait() => bail!("{name} stopped during startup ({})", status?),
-            result = tokio::time::timeout(STARTUP_TIMEOUT, startup) => {
+            result = tokio::time::timeout(if proxy {Duration::from_secs(20)} else {STARTUP_TIMEOUT}, startup) => {
                 result.with_context(|| format!("{name} did not establish a tunnel before the startup deadline"))??;
             }
         }
@@ -333,6 +347,10 @@ pub(super) async fn supervise(
             biased;
             _ = &mut shutdown => Ok(()),
             status = child.wait() => bail!("{name} stopped unexpectedly ({})", status?),
+            _ = async {
+                if let Some(attempt) = attempt { attempt.monitor(listen).await; }
+                else { std::future::pending::<()>().await; }
+            } => bail!("Repeated server health checks failed"),
             exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
         }
     }

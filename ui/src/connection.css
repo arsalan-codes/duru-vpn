@@ -493,3 +493,19 @@ button.line:hover,
   margin: 0;
   transform-origin: center;
 }
+
+.services, .service-list {
+  min-width: 0;
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.settings .services input[type=checkbox] {
+  appearance: auto;
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+}
+.settings .services :is(select, input, textarea, button) { max-width: 100%; min-width: 0; }
+.service-list { border-block-start: 1px solid var(--border); padding-top: 12px; }
+.services pre { white-space: pre-wrap; font-size: 13px; user-select: text; }
