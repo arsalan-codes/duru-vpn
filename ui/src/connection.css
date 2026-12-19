@@ -86,7 +86,7 @@ body::after,
   padding: 2px;
   transition: background 0.22s;
 }
-.toggle span {
+.bar button.toggle > span {
   display: grid;
   place-items: center;
   border-radius: 50%;
@@ -101,7 +101,7 @@ body::after,
 [data-state="connected"] .bar button.toggle {
   background: #27d6a4;
 }
-[data-state="connected"] .toggle span {
+[data-state="connected"] .bar button.toggle > span {
   transform: translateX(11px);
 }
 [data-state="connecting"] .bar button.toggle {
@@ -419,7 +419,7 @@ button.line:hover,
 }
 @media (prefers-reduced-motion: reduce) {
   .ribbon,
-  .toggle span,
+  .bar button.toggle > span,
   .graph b {
     animation: none !important;
     transition: none;
@@ -485,4 +485,11 @@ button.line:hover,
   .line small {
     font-size: 11px;
   }
+}
+
+.bar button.toggle { overflow: hidden; }
+.bar button.toggle > span > .spinner {
+  display: block;
+  margin: 0;
+  transform-origin: center;
 }

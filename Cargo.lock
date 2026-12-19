@@ -5849,10 +5849,14 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "flate2",
  "libc",
+ "percent-encoding",
  "psl",
  "reqwest",
+ "ring",
  "rustls",
+ "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -5863,6 +5867,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tun2proxy",
+ "url",
 ]
 
 [[package]]

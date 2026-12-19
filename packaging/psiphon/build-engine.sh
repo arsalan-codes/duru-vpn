@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+python3 "$ROOT/packaging/psiphon/verify-servers.py"
 variant=${TORBOR_PSIPHON_VARIANT:-official}
 case "$variant" in
   official)

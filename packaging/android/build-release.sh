@@ -43,6 +43,10 @@ BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -
   echo "missing libtorbor_psiphon.so; run packaging/psiphon/build-engine.sh android first" >&2
   exit 1
 }
+"$ROOT/packaging/proxies/fetch.sh" android
+for name in xray sing-box; do
+  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$MAIN/assets/torbor/LICENSE.$name"
+done
 install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/torbor/LICENSE.psiphon"
 install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/torbor/PSIPHON-SOURCE"
 

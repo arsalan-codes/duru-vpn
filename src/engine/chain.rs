@@ -42,7 +42,9 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
             let last = i+1 == cfg.engine.chain.len();
             let mut hop = cfg.clone();
             hop.engine.backend = engine;
-            hop.engine.psiphon_profile = Some(super::psiphon::profile_path(&cfg));
+            if cfg.engine.psiphon_profile.is_some() || super::psiphon::profile_path(&cfg).try_exists()? {
+                hop.engine.psiphon_profile = Some(super::psiphon::profile_path(&cfg));
+            }
             hop.engine.proton_profile = Some(super::proton::profile_path(&cfg));
             hop.mark_chain_entry = cfg.tun.enabled && i == 0;
             hop.tun.enabled = cfg.tun.enabled && last;

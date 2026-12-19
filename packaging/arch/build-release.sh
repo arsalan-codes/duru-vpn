@@ -18,6 +18,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 PKGREL=${PKGREL:-1}
 ARCH=x86_64
 PKGNAME=torbor
+"$ROOT/packaging/proxies/fetch.sh" host
 CORE="$ROOT/target/release/torbor"
 GUI="$ROOT/ui/src-tauri/target/release/torbor-ui"
 AETHER="$ROOT/target/aether/release/aether"
@@ -43,6 +44,10 @@ done
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-pkg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
+for name in xray sing-box; do
+  install -Dm755 "$ROOT/target/proxies/$name" "$STAGE/usr/lib/torbor/$name"
+  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$STAGE/usr/share/licenses/torbor/LICENSE.$name"
+done
 install -Dm755 "$CORE" "$STAGE/usr/bin/torbor"
 install -Dm755 "$GUI" "$STAGE/usr/bin/torbor-ui"
 install -Dm755 "$AETHER" "$STAGE/usr/lib/torbor/aether"

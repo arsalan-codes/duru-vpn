@@ -281,7 +281,7 @@ export function SettingsPage({
                 : selected === "auto"
                 ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
                 : selected === "psiphon"
-                  ? "Uses your trusted Psiphon provider profile."
+                  ? "Uses the signed built-in Psiphon list by default. Allow up to three minutes."
                   : t(selected === "aether"
                   ? "engine.backend.aetherDesc"
                   : "engine.backend.torDesc")}
@@ -317,7 +317,7 @@ export function SettingsPage({
             <div className="form-field">
               {profileReady && !profileSetup ? (
                 <button type="button" className="btn btn-quiet" onClick={() => setProfileSetup(true)}>
-                  Replace Psiphon profile
+                  Use a custom Psiphon profile
                 </button>
               ) : (
                 <>

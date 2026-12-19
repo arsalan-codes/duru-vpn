@@ -9,6 +9,11 @@ license = "AGPL-3.0-only"
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+flate2 = "1"
+url = "2"
+percent-encoding = "2"
+ring = "0.17"
+semver = "1"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 libc = "0.2"

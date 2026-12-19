@@ -324,7 +324,7 @@ const BUILTIN_BRIDGE_LINES = [
 
 let mockProbed = false;
 let mockProtonProfile = false;
-let mockPsiphonProfile = false;
+let mockPsiphonProfile = true;
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const iso = (epoch: number) => new Date(epoch * 1000).toISOString();

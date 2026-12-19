@@ -21,7 +21,7 @@ use super::status::{self, Snapshot, TunStatus};
 use super::{AbortOnDrop, runtime, tun, unix_now, wait_tun_exit};
 
 const MAX_PROFILE_BYTES: usize = 2 << 20;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(200);
 
 #[derive(Serialize)]
 struct Profile {
@@ -114,11 +114,34 @@ pub(super) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
 }
 
 pub fn profile_exists(cfg: &Config) -> bool {
-    profile_path(cfg).is_file()
+    (cfg.engine.psiphon_profile.is_none() && !profile_path(cfg).exists()) || read_profile(cfg).is_ok()
+}
+
+pub fn use_builtin(cfg: &Config) -> Result<()> {
+    if cfg.engine.psiphon_profile.is_some() {
+        bail!("Remove the psiphon_profile override in your configuration first");
+    }
+    let path = profile_path(cfg);
+    if path.try_exists()? {
+        let backup = path.with_extension(format!("json.{}.bak", unix_now()));
+        if backup.try_exists()? {
+            bail!("A backup already exists. Try again in a moment");
+        }
+        std::fs::rename(path, backup)?;
+    }
+    Ok(())
 }
 
 fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
     let path = profile_path(cfg);
+    if cfg.engine.psiphon_profile.is_none() && !path.try_exists()? {
+        let bytes = include_bytes!("../../packaging/psiphon/servers.zlib");
+        let payload: Value = serde_json::from_reader(
+            flate2::read::ZlibDecoder::new(&bytes[..]).take((MAX_PROFILE_BYTES + 1) as u64),
+        )?;
+        let list = payload["data"].as_str().context("Missing signed Psiphon server list")?;
+        return Profile::new(include_str!("psiphon-default.json"), list.to_owned())?.encode();
+    }
     let file = std::fs::File::open(&path).with_context(|| {
         format!(
             "could not open {}. Import a Psiphon provider profile in Settings",
@@ -409,4 +432,14 @@ mod tests {
         consumer.await.unwrap();
         assert!(!online.load(Ordering::Acquire));
     }
+}
+
+#[test]
+fn signed_default_is_available_without_an_import() {
+    let mut cfg = Config::default();
+    cfg.paths.data_dir = std::env::temp_dir().join(format!("torbor-default-{}",std::process::id()));
+    let profile: Value = serde_json::from_slice(&read_profile(&cfg).unwrap()).unwrap();
+    assert!(profile["server_list"].as_str().unwrap().lines().count() > 400);
+    cfg.engine.psiphon_profile = Some(cfg.paths.data_dir.join("missing.json"));
+    assert!(!profile_exists(&cfg));
 }
