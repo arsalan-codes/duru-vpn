@@ -14,6 +14,25 @@ use tokio::sync::Mutex;
 
 const API: &str = "https://vpn-api.proton.me/";
 const PREFIX: &str = "# Torbor session expires ";
+// The Proton TV sign-in page always forks a session for the `android_tv-vpn`
+// child client. Proton only lets that child pull the session when its
+// `x-pm-appversion` client ID matches, so device sign-in has to use the
+// current official Android TV identity and version.
+const TV_APP_VERSION: &str = "android_tv-vpn@5.22.38.0+apk";
+const TV_USER_AGENT: &str = "ProtonVPN/5.22.38.0 (Android 15; google Pixel 8)";
+fn client(app_version: &str, user_agent: &str) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .default_headers({
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert("x-pm-appversion", app_version.parse()?);
+            h.insert("accept", "application/vnd.protonmail.v1+json".parse()?);
+            h
+        })
+        .user_agent(user_agent)
+        .build()?)
+}
 struct Server {
     name: String,
     load: u64,
@@ -30,6 +49,7 @@ struct Session {
     uid: String,
     token: String,
     guest: bool,
+    tv: bool,
     installed: Option<String>,
     refresh: String,
     token_until: u64,
@@ -214,6 +234,7 @@ async fn enroll(c: &reqwest::Client) -> Result<Session> {
         uid: String::new(),
         token: String::new(),
         guest: true,
+        tv: false,
         refresh: String::new(),
         token_until: 0,
         seed,
@@ -310,24 +331,15 @@ fn agent(s: &Session, n: &Server, cert: &Value, expiry: u64) -> Result<String> {
 pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> {
     super::install_crypto_provider();
     let mut state = LOGIN.lock().await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(30))
-        .default_headers({
-            let mut h = reqwest::header::HeaderMap::new();
-            h.insert(
-                "x-pm-appversion",
-                concat!("external-vpn@", env!("CARGO_PKG_VERSION")).parse()?,
-            );
-            h.insert("accept", "application/vnd.protonmail.v1+json".parse()?);
-            h
-        })
-        .user_agent(concat!(
+    let external_client = client(
+        concat!("external-vpn@", env!("CARGO_PKG_VERSION")),
+        concat!(
             "Torbor/",
             env!("CARGO_PKG_VERSION"),
             " (independent Proton VPN client)"
-        ))
-        .build()?;
+        ),
+    )?;
+    let tv_client = client(TV_APP_VERSION, TV_USER_AGENT)?;
     if state
         .as_ref()
         .is_some_and(|s| s.token.is_empty() && s.deadline <= unix_now())
@@ -344,7 +356,8 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             std::fs::remove_file(path)?;
         }
         if let Some(s) = old.filter(|s| !s.token.is_empty()) {
-            let ok = api(&client, &s, "auth/v4", reqwest::Method::DELETE)
+            let client = if s.tv { &tv_client } else { &external_client };
+            let ok = api(client, &s, "auth/v4", reqwest::Method::DELETE)
                 .send()
                 .await
                 .is_ok_and(|r| r.status().is_success());
@@ -361,14 +374,18 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             cfg.engine.proton_profile.is_none(),
             "Remove the proton_profile override first"
         );
-        *state = Some(enroll(&client).await?);
+        *state = Some(enroll(&external_client).await?);
     }
     if action == "start" {
         ensure!(
             state.as_ref().is_none_or(|s| s.token.is_empty()),
             "Sign out first"
         );
-        let data = send(client.get(format!("{API}auth/v4/sessions/forks")), false).await?;
+        let data = send(
+            tv_client.get(format!("{API}auth/v4/sessions/forks")),
+            false,
+        )
+        .await?;
         let selector = field(&data, "Selector")?.to_owned();
         ensure!(
             selector
@@ -387,6 +404,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             uid: String::new(),
             token: String::new(),
             guest: false,
+            tv: true,
             installed: None,
             refresh: String::new(),
             token_until: 0,
@@ -395,6 +413,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
         });
     }
     let s = state.as_mut().context("Start Proton sign-in again")?;
+    let client = if s.tv { &tv_client } else { &external_client };
     if !s.token.is_empty() && s.token_until <= unix_now() + 60 {
         ensure!(
             !s.refresh.is_empty(),
@@ -405,7 +424,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
         accept(s, &data)?;
     }
     if action == "guest" {
-        directory(&client, s).await?;
+        directory(client, s).await?;
     }
     match action {
         "start" => {}
@@ -418,7 +437,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 .await?;
                 accept(s, &data)?;
             }
-            directory(&client, s).await?;
+            directory(client, s).await?;
         }
         "select" | "guest" => {
             ensure!(
@@ -430,7 +449,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 .get(if action == "guest" { 0 } else { index })
                 .context("Select a server")?;
             let (pem, secret) = keys(&s.seed)?;
-            let cert=send(api(&client,s,"vpn/v1/certificate",reqwest::Method::POST).json(&json!({"ClientPublicKey":pem,"ClientPublicKeyMode":"EC","DeviceName":"Torbor","Mode":"session","Features":[]})),false).await?;
+            let cert=send(api(client,s,"vpn/v1/certificate",reqwest::Method::POST).json(&json!({"ClientPublicKey":pem,"ClientPublicKeyMode":"EC","DeviceName":"Torbor","Mode":"session","Features":[]})),false).await?;
             let expiry = cert["ExpirationTime"]
                 .as_u64()
                 .filter(|v| *v > unix_now())
@@ -455,6 +474,15 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
         _ => bail!("Unknown account action"),
     }
     Ok(summary(s))
+}
+
+#[test]
+fn tv_identity_matches_proton_tv_child_client() {
+    assert_eq!(
+        TV_APP_VERSION.split('@').next(),
+        Some("android_tv-vpn"),
+        "device sign-in sessions are forked for the TV child client"
+    );
 }
 
 #[test]
