@@ -313,16 +313,20 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
-        .user_agent("Torbor")
         .default_headers({
             let mut h = reqwest::header::HeaderMap::new();
             h.insert(
                 "x-pm-appversion",
-                concat!("torbor-vpn@", env!("CARGO_PKG_VERSION")).parse()?,
+                concat!("external-vpn@", env!("CARGO_PKG_VERSION")).parse()?,
             );
             h.insert("accept", "application/vnd.protonmail.v1+json".parse()?);
             h
         })
+        .user_agent(concat!(
+            "Torbor/",
+            env!("CARGO_PKG_VERSION"),
+            " (independent Proton VPN client)"
+        ))
         .build()?;
     if state
         .as_ref()
