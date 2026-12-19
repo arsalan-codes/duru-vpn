@@ -33,7 +33,7 @@ for (const first of engines) {
 routes.sort((a,b) => a.length - b.length);
 
 export function SettingsPage({
-  onDone, onLogs, initialBypass,
+  onDone, onLogs, initialBypass, onConnectAfterSave,
   t,
   data,
   draft,
@@ -47,6 +47,7 @@ export function SettingsPage({
   onCopied,
 }: {
   initialBypass: boolean;
+  onConnectAfterSave: () => void;
   onDone: () => void;
   onLogs: () => void;
   t: Translate;
@@ -117,6 +118,7 @@ export function SettingsPage({
       if (chain.indexOf("aether") > 0) patch.aether_protocol = "masque";
     }
     onPatch(patch);
+    return true;
   }
 
   async function importProton(file:File) {
@@ -318,8 +320,8 @@ export function SettingsPage({
             else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
           }}/>)}
           {includes("proton") && <div className="form-field">
-            <ProtonLogin changed={ready=>{
-              if(ready){setProtonReady(true);selectRoute(selected,order,"proton")}
+            <ProtonLogin changed={(ready,quick)=>{
+              if(ready){setProtonReady(true);if(selectRoute(selected,order,"proton") && quick) onConnectAfterSave()}
               else void backend.protonProfileReady().then(setProtonReady).catch(()=>setProtonReady(false))
             }}/>
             <label htmlFor="proton-profile" className="field-label">{protonReady ? "Replace Proton VPN profile" : "Proton VPN profile"}</label>

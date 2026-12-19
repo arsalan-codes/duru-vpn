@@ -12,13 +12,16 @@ use serde_json::{Value, json};
 use std::{net::Ipv4Addr, time::Duration};
 use tokio::sync::Mutex;
 
-const API: &str = "https://api.protonvpn.ch/";
+const API: &str = "https://vpn-api.proton.me/";
 const PREFIX: &str = "# Torbor session expires ";
 struct Server {
     name: String,
     load: u64,
     ip: Ipv4Addr,
     key: String,
+    port: u16,
+    domain: String,
+    label: Option<String>,
 }
 struct Session {
     code: String,
@@ -26,6 +29,10 @@ struct Session {
     deadline: u64,
     uid: String,
     token: String,
+    guest: bool,
+    installed: Option<String>,
+    refresh: String,
+    token_until: u64,
     servers: Vec<Server>,
     seed: [u8; 32],
 }
@@ -54,6 +61,14 @@ async fn send(req: reqwest::RequestBuilder, polling: bool) -> Result<Value> {
     if polling && resp.status().as_u16() == 422 {
         bail!("Approval is pending. Enter the code in your browser and retry.")
     }
+    if resp.status().as_u16() == 429 {
+        bail!("Proton rate limit reached. Wait before retrying.")
+    }
+    if matches!(resp.status().as_u16(), 403 | 422) {
+        bail!(
+            "Proton declined this session or requires verification. Use device approval or import a WireGuard profile."
+        )
+    }
     ensure!(
         resp.status().is_success(),
         "Proton returned HTTP {}. Try again or import a WireGuard profile.",
@@ -63,13 +78,16 @@ async fn send(req: reqwest::RequestBuilder, polling: bool) -> Result<Value> {
     ensure!(data["Code"] == 1000, "Proton did not accept the request");
     Ok(data)
 }
-fn available(data: &Value, tier: u64) -> Result<Vec<Server>> {
+fn available(data: &Value, tier: u64, defaults: &Value) -> Result<Vec<Server>> {
     let mut list = vec![];
     for logical in data["LogicalServers"]
         .as_array()
         .context("Missing Proton server list")?
     {
-        if logical["Status"] != 1 || logical["Tier"].as_u64().unwrap_or(u64::MAX) > tier {
+        if logical["Features"].as_u64().unwrap_or(0) & 33 != 0
+            || logical["Status"] != 1
+            || logical["Tier"].as_u64().unwrap_or(u64::MAX) > tier
+        {
             continue;
         }
         let Some(name) = logical["Name"].as_str() else {
@@ -79,22 +97,63 @@ fn available(data: &Value, tier: u64) -> Result<Vec<Server>> {
             if node["Status"] != 1 {
                 continue;
             }
-            let Some(ip) = node["EntryIP"]
+            let entry = &node["EntryPerProtocol"]["WireGuardUDP"];
+            let endpoint = if entry.is_null() {
+                &node["EntryIP"]
+            } else {
+                &entry["IPv4"]
+            };
+            let ports = if entry["Ports"].is_null() {
+                defaults
+            } else {
+                &entry["Ports"]
+            };
+            let Some(port) = ports.as_array().and_then(|a| {
+                a.iter()
+                    .find_map(|p| u16::try_from(p.as_u64()?).ok().filter(|n| *n > 0))
+            }) else {
+                continue;
+            };
+            let Some(domain) = node["Domain"].as_str().filter(|d| {
+                d.contains('.')
+                    && d.len() <= 253
+                    && d.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+            }) else {
+                continue;
+            };
+            let label = node["Label"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let Some(ip) = endpoint
                 .as_str()
                 .and_then(|s| s.parse::<Ipv4Addr>().ok())
+                .filter(|ip| {
+                    !ip.is_private()
+                        && !ip.is_loopback()
+                        && !ip.is_unspecified()
+                        && !ip.is_link_local()
+                        && !ip.is_multicast()
+                        && !ip.is_broadcast()
+                })
             else {
                 continue;
             };
-            let Some(key) = node["X25519PublicKey"]
-                .as_str()
-                .filter(|s| STANDARD.decode(s).is_ok_and(|v| v.len() == 32))
-            else {
+            let Some(key) = node["X25519PublicKey"].as_str().filter(|s| {
+                STANDARD
+                    .decode(s)
+                    .is_ok_and(|v| v.len() == 32 && v.iter().any(|b| *b != 0))
+            }) else {
                 continue;
             };
             list.push(Server {
                 name: name.to_string(),
                 ip,
                 key: key.to_owned(),
+                port,
+                label,
+                domain: domain.into(),
                 load: logical["Load"].as_u64().unwrap_or(100),
             });
             break;
@@ -125,8 +184,128 @@ fn summary(s: &Session) -> Value {
     if s.token.is_empty() {
         json!({"code":s.code})
     } else {
-        json!({"servers":s.servers.iter().map(|n|format!("{} · {}%",n.name,n.load)).collect::<Vec<_>>()})
+        json!({"guest":s.guest,"installed":s.installed,"servers":s.servers.iter().map(|n|format!("{} · {}%",n.name,n.load)).collect::<Vec<_>>()})
     }
+}
+// Credentialless provisioning follows the public sessions → guest → scopes flow.
+// Send no persistent hardware identifier and never retry a rejected enrollment.
+fn payload(login: bool) -> Value {
+    let mut device = json!({"v":"2.0.7","appLang":"en","deviceName":0,"keyboards":[]});
+    if login {
+        device["type"] = json!("me.proton.core.challenge.data.frame.ChallengeFrame.Device");
+    }
+    json!({"Payload":{"vpn-android-v4-challenge-0":device}})
+}
+fn accept(s: &mut Session, data: &Value) -> Result<()> {
+    let uid = field(data, "UID")?;
+    let token = field(data, "AccessToken")?;
+    s.uid = uid.into();
+    s.token = token.into();
+    s.refresh = data["RefreshToken"].as_str().unwrap_or_default().into();
+    s.token_until = unix_now() + data["ExpiresIn"].as_u64().unwrap_or(3600).min(86400);
+    Ok(())
+}
+async fn enroll(c: &reqwest::Client) -> Result<Session> {
+    let mut seed = [0; 32];
+    SystemRandom::new()
+        .fill(&mut seed)
+        .map_err(|_| anyhow::anyhow!("Random source unavailable"))?;
+    let mut s = Session {
+        uid: String::new(),
+        token: String::new(),
+        guest: true,
+        refresh: String::new(),
+        token_until: 0,
+        seed,
+        servers: vec![],
+        installed: None,
+        code: String::new(),
+        selector: String::new(),
+        deadline: 0,
+    };
+    let anon = send(
+        c.post(format!("{API}auth/v4/sessions"))
+            .json(&payload(false)),
+        false,
+    )
+    .await?;
+    ensure!(
+        anon["UserID"].as_str().is_none_or(str::is_empty),
+        "Unexpected account in guest session"
+    );
+    accept(&mut s, &anon)?;
+    let result = async {
+        let guest = send(
+            api(c, &s, "auth/v4/credentialless", reqwest::Method::POST).json(&payload(true)),
+            false,
+        )
+        .await?;
+        field(&guest, "UserID")?;
+        accept(&mut s, &guest)?;
+        let scopes = send(api(c, &s, "auth/v4/scopes", reqwest::Method::GET), false).await?;
+        ensure!(
+            scopes["Scopes"]
+                .as_array()
+                .is_some_and(|a| a.len() <= 128 && a.iter().all(Value::is_string)),
+            "Missing guest permissions"
+        );
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = api(c, &s, "auth/v4", reqwest::Method::DELETE)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await;
+        return Err(e);
+    }
+    Ok(s)
+}
+async fn directory(c: &reqwest::Client, s: &mut Session) -> Result<()> {
+    let plan = send(api(c, s, "vpn/v2", reqwest::Method::GET), false).await?;
+    ensure!(
+        plan["VPN"]["Status"] == 1
+            && plan["VPN"]["MaxConnect"].as_u64().unwrap_or(0) > 0
+            && plan["Delinquent"] == 0,
+        "Proton VPN access is unavailable on this session"
+    );
+    let tier = plan["VPN"]["MaxTier"]
+        .as_u64()
+        .context("Proton plan unavailable")?;
+    let config = send(
+        api(c, s, "vpn/v2/clientconfig", reqwest::Method::GET),
+        false,
+    )
+    .await?;
+    let data = send(
+        api(
+            c,
+            s,
+            "vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true",
+            reqwest::Method::GET,
+        ),
+        false,
+    )
+    .await?;
+    s.servers = available(
+        &data,
+        if s.guest { 0 } else { tier },
+        &config["DefaultPorts"]["WireGuard"]["UDP"],
+    )?;
+    Ok(())
+}
+fn agent(s: &Session, n: &Server, cert: &Value, expiry: u64) -> Result<String> {
+    let pem = field(cert, "Certificate")?;
+    ensure!(
+        pem.contains("-----BEGIN CERTIFICATE-----") && pem.len() < 16000,
+        "Invalid Proton certificate"
+    );
+    let mut key = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    key.extend_from_slice(&s.seed);
+    Ok(STANDARD.encode(serde_json::to_vec(&json!({"domain":n.domain,"label":n.label,"certificate":pem,"key":STANDARD.encode(key),"expires":expiry}))?))
 }
 pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> {
     super::install_crypto_provider();
@@ -172,6 +351,14 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
         }
         return Ok(json!({}));
     }
+    if action == "guest" {
+        ensure!(state.is_none(), "Sign out before starting another session");
+        ensure!(
+            cfg.engine.proton_profile.is_none(),
+            "Remove the proton_profile override first"
+        );
+        *state = Some(enroll(&client).await?);
+    }
     if action == "start" {
         ensure!(
             state.as_ref().is_none_or(|s| s.token.is_empty()),
@@ -195,11 +382,27 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             deadline: unix_now() + 600,
             uid: String::new(),
             token: String::new(),
+            guest: false,
+            installed: None,
+            refresh: String::new(),
+            token_until: 0,
             servers: vec![],
             seed,
         });
     }
     let s = state.as_mut().context("Start Proton sign-in again")?;
+    if !s.token.is_empty() && s.token_until <= unix_now() + 60 {
+        ensure!(
+            !s.refresh.is_empty(),
+            "Session expired. Sign out and sign in again"
+        );
+        let data=send(client.post(format!("{API}auth/v4/refresh")).header("x-pm-uid",&s.uid)
+            .json(&json!({"UID":s.uid,"RefreshToken":s.refresh,"ResponseType":"token","GrantType":"refresh_token","RedirectURI":"http://protonmail.ch"})),false).await?;
+        accept(s, &data)?;
+    }
+    if action == "guest" {
+        directory(&client, s).await?;
+    }
     match action {
         "start" => {}
         "poll" => {
@@ -209,37 +412,26 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                     true,
                 )
                 .await?;
-                s.uid = field(&data, "UID")?.to_owned();
-                s.token = field(&data, "AccessToken")?.to_owned();
+                accept(s, &data)?;
             }
-            let plan = send(api(&client, s, "vpn/v2", reqwest::Method::GET), false).await?;
-            let tier = plan["VPN"]["MaxTier"]
-                .as_u64()
-                .context("Proton plan unavailable")?;
-            let data = send(
-                api(
-                    &client,
-                    s,
-                    "vpn/v1/logicals?WithState=1",
-                    reqwest::Method::GET,
-                ),
-                false,
-            )
-            .await?;
-            s.servers = available(&data, tier)?;
+            directory(&client, s).await?;
         }
-        "select" => {
+        "select" | "guest" => {
             ensure!(
                 cfg.engine.proton_profile.is_none(),
                 "Remove the proton_profile override before signing in"
             );
-            let n = s.servers.get(index).context("Select a server")?;
+            let n = s
+                .servers
+                .get(if action == "guest" { 0 } else { index })
+                .context("Select a server")?;
             let (pem, secret) = keys(&s.seed)?;
             let cert=send(api(&client,s,"vpn/v1/certificate",reqwest::Method::POST).json(&json!({"ClientPublicKey":pem,"ClientPublicKeyMode":"EC","DeviceName":"Torbor","Mode":"session","Features":[]})),false).await?;
             let expiry = cert["ExpirationTime"]
                 .as_u64()
                 .filter(|v| *v > unix_now())
                 .context("Proton certificate unavailable")?;
+            let agent = agent(s, n, &cert, expiry)?;
             let path = proton::profile_path(cfg);
             if path.try_exists()? && !std::fs::read_to_string(&path)?.starts_with(PREFIX) {
                 super::psiphon::write_private(
@@ -250,10 +442,11 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             proton::install_profile(
                 cfg,
                 &format!(
-                    "{PREFIX}{expiry}\n[Interface]\nPrivateKey = {secret}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n[Peer]\nPublicKey = {}\nEndpoint = {}:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n",
-                    n.key, n.ip
+                    "{PREFIX}{expiry}\n# Torbor agent {agent}\n[Interface]\nPrivateKey = {secret}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n",
+                    n.key, n.ip, n.port
                 ),
             )?;
+            s.installed = Some(n.name.clone());
         }
         _ => bail!("Unknown account action"),
     }
@@ -262,9 +455,20 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
 
 #[test]
 fn filter_plan_and_offline_servers() {
-    let node = json!({"Status":1,"EntryIP":"192.0.2.1","X25519PublicKey":STANDARD.encode([1;32])});
+    let node = json!({"Status":1,"Domain":"free.protonvpn.net","EntryIP":"192.0.2.1","X25519PublicKey":STANDARD.encode([1;32])});
     let list = json!({"LogicalServers":[{"Name":"paid","Status":1,"Tier":2,"Servers":[node]},{"Name":"free","Status":1,"Tier":0,"Servers":[node]},{"Name":"off","Status":0,"Tier":0,"Servers":[node]}]});
-    let servers = available(&list, 0).unwrap();
+    let servers = available(&list, 0, &json!([51820])).unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].name, "free");
+}
+
+#[test]
+fn protocol_specific_port_and_ip_take_priority() {
+    let mut directory = json!({"LogicalServers":[{"Name":"free","Status":1,"Tier":0,"Servers":[{"Status":1,"EntryIP":"192.0.2.1","Domain":"vpn.example","X25519PublicKey":STANDARD.encode([1;32]),"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"192.0.2.5","Ports":[443]}}}]}]});
+    let nodes = available(&directory, 0, &json!([51820])).unwrap();
+    assert_eq!(nodes[0].port, 443);
+    assert_eq!(nodes[0].ip.to_string(), "192.0.2.5");
+    directory["LogicalServers"][0]["Servers"][0]["EntryPerProtocol"]["WireGuardUDP"]["IPv4"] =
+        json!("127.0.0.1");
+    assert!(available(&directory, 0, &json!([51820])).is_err());
 }

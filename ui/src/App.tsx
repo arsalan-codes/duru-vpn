@@ -38,6 +38,7 @@ export default function App() {
   const [editingText, setEditingText] = useState(false);
   const [closePending, setClosePending] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const connectRevision = useRef(-1);
   const draftRevision = useRef(0);
   const dirtyRef = useRef(false);
   const busyRef = useRef<Busy>(null);
@@ -269,12 +270,13 @@ export default function App() {
           dirtyRef.current = false;
           setDirty(false);
         }
-        if (restart) {
+        if (restart || (connectRevision.current === revision && draftRevision.current === revision && current?.engine !== "external")) {
           setExit(null);
           setExitError(null);
           try {
-            await backend.stopEngine();
+            if (restart) await backend.stopEngine();
             await backend.startEngine();
+            if (connectRevision.current === revision) setPage("dashboard");
           } catch (error) {
             showToast("error", `Settings saved. Reconnect failed. ${errorText(error)}`);
           }
@@ -423,6 +425,7 @@ export default function App() {
             </div>
             {page === "settings" && draft && (
               <SettingsPage
+                onConnectAfterSave={()=>{connectRevision.current=draftRevision.current;}}
                 initialBypass={openBypass}
                 onDone={()=>{setOpenBypass(false);setPage("dashboard");}}
                 onLogs={()=>setPage("logs")}

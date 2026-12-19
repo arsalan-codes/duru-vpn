@@ -215,11 +215,11 @@ function useRequest() {
   );
   return { run, busy, notice };
 }
-type Login = { code?: string; servers?: string[] };
+type Login = { guest?: boolean; installed?: string; code?: string; servers?: string[] };
 export function ProtonLogin({
   changed,
 }: {
-  changed: (ready: boolean) => void;
+  changed: (ready: boolean, quick?: boolean) => void;
 }) {
   const [state, set] = useState<Login>({}),
     [index, select] = useState(-1),
@@ -233,14 +233,21 @@ export function ProtonLogin({
   }, []);
   const act = (action: string) =>
     run(async () => {
-      if (action === "logout") set({});
+
       const s = await native<Login>("proton_account", {
         action,
         index: Math.max(index, 0),
+      }).catch(async error=>{
+        set(await native<Login>("proton_account",{action:"status",index:0}));
+        throw error;
       });
       set(s);
       select(-1);
       filter("");
+      if (action === "guest") {
+        show(s.installed ?? "");
+        changed(true,true);
+      }
       if (action === "select") {
         show(s.servers?.[index] ?? "");
         changed(true);
@@ -258,14 +265,18 @@ export function ProtonLogin({
         session token stays in memory. Selecting a server saves its WireGuard
         profile locally until it expires and backs up any manual profile.
       </p>
+      {state.guest && <strong>Guest session · {state.installed || "Choose a server"}</strong>}
       {!state.code && !state.servers && (
+        <>
+        <p className="hint">Guest access requires Proton approval. Torbor picks the least loaded eligible free server and connects when all hops are ready. Place Proton first or immediately after Aether.</p>
+        <button className="btn btn-primary" disabled={busy} onClick={()=>act("guest")}>Connect as guest</button>
         <button
           className="btn btn-primary"
           disabled={busy}
           onClick={() => act("start")}
         >
           Get sign-in code
-        </button>
+        </button></>
       )}
       {state.code && (
         <>
