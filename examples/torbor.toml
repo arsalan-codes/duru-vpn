@@ -15,9 +15,12 @@ prewarm = true
 prewarm_target = "example.com:443"
 
 [engine]
-# Tunnel engine: "tor" (built-in Arti) or "aether" (Aether WARP engine).
+# Choose tor for Tor-only routing. Auto also checks non-Tor engines and imported profiles.
 backend = "tor"
-# For Psiphon set backend = "psiphon" and import a provider profile in Settings.
+# Psiphon uses a signed bootstrap list unless a custom profile is installed.
+# psiphon_region = "DE"          # empty uses the provider default
+# psiphon_protocol = "auto"      # normal, conduit, cdn, cdn-https, cdn-http, cdn-quic
+# psiphon_aggressive = false
 # psiphon_profile = "/path/to/provider-profile.json"
 # psiphon_binary = "/path/to/torbor-psiphon"
 # When backend = "aether": "aether" (WARP), "aether-tor" (WARP -> Tor) or

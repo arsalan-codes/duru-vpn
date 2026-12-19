@@ -1,3 +1,4 @@
+import {Psiphon} from "../components/Psiphon";
 import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
 import { useCallback, useEffect, useState } from "react";
 import type { CSSProperties } from "react";
@@ -287,7 +288,7 @@ export function SettingsPage({
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
                 : selected === "xray" || selected === "sing-box" ? "Select a personal server below. Place TUIC and Hysteria2 first in a chain."
                 : selected === "auto"
-                ? "Uses the first verified Tor route from direct Tor and available bridges. A manually selected bridge stays in effect."
+                ? "Compares Tor, bridges, Aether transports, Psiphon and configured personal engines. Tests use Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
                 : selected === "psiphon"
                   ? "Uses the signed built-in Psiphon list by default. Allow up to three minutes."
                   : t(selected === "aether"
@@ -330,6 +331,7 @@ export function SettingsPage({
             {selected === "proton" && <button className="btn btn-quiet" disabled={importing} onClick={()=>selectRoute("chain",["aether","proton"])}>Use Aether → Proton VPN</button>}
           </div>}
           {profileError && <p className="field-error" role="alert">{profileError}</p>}
+          {(includes("psiphon") || selected === "auto") && <Psiphon settings={draft} patch={onPatch}/>}
           {includes("psiphon") && (
             <div className="form-field">
               <button className="btn btn-quiet" onClick={async()=>{

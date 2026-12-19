@@ -33,3 +33,34 @@ test("a sampled socket closes once and keeps its start time", () => {
   assert.equal(end.active[0].start, 100);
   assert.equal(end.completed[0].end, 200);
 });
+
+import { sampleCounters } from "../src/traffic.ts";
+import { flag } from "../src/countries.ts";
+test("rate samples survive gaps, duplicate reads and reset after sleep", () => {
+  const base = { name: "wlan0", at: 500, rx: 0, tx: 0, packets: 0 };
+  for (const next of [
+    null,
+    { ...base, rx: NaN },
+    { ...base, at: 550, rx: 100 },
+  ]) {
+    const result = sampleCounters(base, next);
+    assert.equal(result.baseline, base);
+    assert.equal(result.reset, false);
+  }
+  const sample = sampleCounters(base, {
+    ...base,
+    at: 2500,
+    rx: 800,
+    packets: 10,
+  });
+  assert.equal(sample.point.down, 400);
+  assert.equal(sample.point.perSecond, 5);
+  assert.equal(sampleCounters(base, { ...base, at: 20500 }).reset, true);
+  assert.equal(sampleCounters(base, { ...base, name: "wwan0" }).reset, true);
+});
+test("country indicators only accept known-format region codes", () => {
+  assert.equal(flag("CA"), "🇨🇦");
+  assert.equal(flag("DE"), "🇩🇪");
+  assert.equal(flag("XX"), "🌐");
+  assert.equal(flag(""), "🌐");
+});

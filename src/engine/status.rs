@@ -47,6 +47,8 @@ pub struct Snapshot {
     /// Tunnel engine: `tor` (built-in Arti), `aether`, or `psiphon`.
     #[serde(default)]
     pub backend: String,
+    #[serde(default)]
+    pub auto_route: Option<String>,
     /// Aether route (`aether`, `aether-tor`, `tor-aether`) when `backend` is `aether`.
     #[serde(default)]
     pub aether_mode: Option<String>,
@@ -215,6 +217,7 @@ pub(super) async fn writer(
             blocked_reason,
             mode: cfg.tor.connect_mode,
             backend: "tor".to_owned(),
+            auto_route: cfg.auto_route.clone(),
             aether_mode: None,
             lanes: cfg.tor.lanes,
             socks: cfg.socks.listen.to_string(),

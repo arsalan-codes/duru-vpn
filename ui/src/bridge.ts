@@ -215,11 +215,11 @@ async function waitForTor(epoch: number, timeoutMs = 240_000): Promise<void> {
     }
     if (state.snapshot?.state === "ready") return;
     if (state.engine === "error" || state.engine === "stopped") {
-      throw new Error(state.error ?? "the Tor engine stopped while starting");
+      throw new Error(state.error ?? "the engine stopped while starting");
     }
     await sleep(800);
   }
-  throw new Error("timed out waiting for Tor to become ready");
+  throw new Error("timed out waiting for the engine to become ready");
 }
 
 async function startSystemVpn(epoch: number): Promise<void> {
@@ -311,6 +311,9 @@ const defaultSettings: Settings = {
   aether_h2: false,
   aether_fragment: false,
   aether_quick_reconnect: true,
+  psiphon_region: "",
+  psiphon_protocol: "auto",
+  psiphon_aggressive: false,
   aether_peer: null,
   aether_exit_loc: null,
 };

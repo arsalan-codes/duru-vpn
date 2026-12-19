@@ -84,6 +84,7 @@ export interface Snapshot {
   blocked_reason?: string | null;
   mode: ConnectMode;
   backend?: string;
+  auto_route?: string | null;
   aether_mode?: string | null;
   lanes: number;
   socks: string;
@@ -135,11 +136,14 @@ export interface Settings {
   aether_h2: boolean;
   aether_fragment: boolean;
   aether_quick_reconnect: boolean;
+  psiphon_region: string;
+  psiphon_protocol: string;
+  psiphon_aggressive: boolean;
   aether_peer: string | null;
   aether_exit_loc: string | null;
 }
 
-export type Counters = { name: string; rx: number; tx: number; packets: number; dropped?: number };
+export type Counters = { name: string; rx: number; tx: number; packets: number; packetStats?: boolean; dropped?: number };
 export type LinkInfo = Partial<Counters> & {name: string; label: string; primary:boolean; metered?:boolean; validated?:boolean};
 
 export interface UiState {

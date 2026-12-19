@@ -1,3 +1,5 @@
+import type { ExitLocation } from "../countries";
+import { native } from "./Services";
 import { useEffect, useRef, useState } from "react";
 import type { Busy, ExitCheck, UiState, Counters, LinkInfo } from "../types";
 import { Icon } from "../icons";
@@ -5,6 +7,7 @@ import { backend } from "../bridge";
 import {
   day,
   delta,
+  sampleCounters,
   empty,
   initial,
   period,
@@ -152,11 +155,15 @@ function Chart({
       role="img"
       aria-label={label}
     >
-      {up.length > 0 && (
+      {up.length === 1 && (
+        <circle cx="316" cy={79 - (75 * up[0]) / peak} r="2" fill="#06ae93" />
+      )}
+      {up.length > 1 && (
         <polyline
           points={path(up)}
           fill="none"
           stroke="#06ae93"
+          vectorEffect="non-scaling-stroke"
           strokeWidth="1.6"
         />
       )}
@@ -185,6 +192,7 @@ export function Traffic({
   data,
   connected,
   exit,
+  location,
   busy,
   onTest,
   route,
@@ -193,6 +201,7 @@ export function Traffic({
   data: UiState;
   connected: boolean;
   exit: ExitCheck | null;
+  location: ExitLocation | null;
   busy: Busy;
   onTest: () => void;
   route: string;
@@ -219,7 +228,12 @@ export function Traffic({
   const previous = useRef<Reading | null>(null);
   const generation = useRef(0);
   const session = connected
-    ? data.snapshot?.pid + "/" + data.snapshot?.started_at
+    ? [
+        data.snapshot?.pid,
+        data.snapshot?.started_at,
+        data.snapshot?.backend,
+        data.snapshot?.auto_route,
+      ].join("/")
     : "";
   const links = data.network?.interfaces ?? [];
   const preferred = links.find((item) => item.name === monitor);
@@ -227,10 +241,12 @@ export function Traffic({
   const exitEngine =
     data.settings.backend === "chain"
       ? data.settings.chain.at(-1)
-      : data.settings.backend;
+      : (data.snapshot?.backend ?? data.settings.backend);
   const udp =
     exitEngine === "proton" ||
-    (exitEngine === "aether" && data.settings.aether_mode !== "aether-tor");
+    (exitEngine === "aether" &&
+      (data.snapshot?.aether_mode ?? data.settings.aether_mode) !==
+        "aether-tor");
   useEffect(() => {
     previous.current = null;
     setPoints([]);
@@ -247,21 +263,48 @@ export function Traffic({
       setLatency((list) => [...list.slice(-39), exit.latency_ms]);
   }, [exit, connected]);
   useEffect(() => {
-    const next = network && session ? { ...network, at: Date.now() } : null;
-    const prev = previous.current;
-    previous.current = next;
-    if (!next || prev?.name !== next.name) {
-      setPoints([]);
-      return;
+    if (location && connected)
+      setLatency((list) => [...list.slice(-47), location.latency_ms]);
+  }, [location, connected]);
+  useEffect(() => {
+    if (tab !== "Latency" || !session || data.demo) return;
+    let cancelled = false;
+    let timer = 0;
+    async function tick() {
+      if (document.visibilityState !== "hidden") {
+        try {
+          const result = await native<ExitLocation>("exit_location");
+          if (!cancelled)
+            setLatency((list) => [...list.slice(-47), result.latency_ms]);
+        } catch {
+          /* Failed measurements are not zero latency. */
+        }
+      }
+      if (!cancelled) timer = window.setTimeout(tick, 6000);
     }
-    const sample = delta(prev, next);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, session, data.demo]);
+  useEffect(() => {
+    const next =
+      network && session ? { ...network, at: performance.now() } : null;
+    const {
+      baseline,
+      point: sample,
+      reset,
+    } = sampleCounters(previous.current, next);
+    previous.current = baseline;
+    if (reset) setPoints([]);
     if (!sample) return;
     setPoints((list) => [
       ...list.filter((p) => p.at > sample.at - 300000).slice(-299),
       sample,
     ]);
     setTotal((value) => sum(value, sample));
-    const key = day(new Date(next.at));
+    const key = day(new Date());
     if (sample.rx || sample.tx || sample.packets || sample.dropped) {
       setHistory((old) => ({ ...old, [key]: sum(old[key] ?? empty, sample) }));
     }
@@ -291,14 +334,14 @@ export function Traffic({
       if (generation.current === epoch) setTesting("");
     }
   }
-  const current = points.at(-1);
-  const recent = points.slice(-48);
+  const current = network ? points.at(-1) : undefined;
+  const recent = network ? points.slice(-48) : [];
   const down =
     tab === "Latency"
       ? latency
       : tab === "Loss"
         ? loss.map((ok) => (ok ? 0 : 1))
-        : recent.map((p) => (tab === "Packets" ? p.packets : p.down));
+        : recent.map((p) => (tab === "Packets" ? p.perSecond : p.down));
   const up = tab === "Usage" ? recent.map((p) => p.up) : [];
   const label =
     tab === "Latency"
@@ -307,7 +350,7 @@ export function Traffic({
         ? ((100 * loss.filter((ok) => !ok).length) / loss.length).toFixed(0) +
           "% missed"
         : tab === "Packets"
-          ? current?.packets + " packets"
+          ? current?.perSecond + " packets/s"
           : current
             ? "↓ " + size(current.down) + "/s   ↑ " + size(current.up) + "/s"
             : "";
@@ -331,6 +374,8 @@ export function Traffic({
           <button className="manage" onClick={onBypass}>
             Manage exclusions ({bypass.length}) ›
           </button>
+        ) : connected && tab === "Packets" && network?.packetStats === false ? (
+          "Packet counters unavailable on this device"
         ) : down.length ? (
           <>
             <Chart down={down} up={up} label={label} />
@@ -339,15 +384,17 @@ export function Traffic({
         ) : !connected ? (
           "Connect to see live statistics"
         ) : tab === "Latency" ? (
-          "Check exit latency below"
+          "Measuring exit latency…"
         ) : tab === "Loss" ? (
           udp ? (
             "Run a UDP loss test below"
           ) : (
             "UDP testing requires an Aether or Proton exit"
           )
+        ) : network ? (
+          "Collecting traffic samples…"
         ) : (
-          "Waiting for interface counters"
+          "Interface counters unavailable"
         )}
       </div>
       {tab === "Loss" && udp && (
@@ -434,13 +481,17 @@ export function Traffic({
         </i>
         <div>
           <strong>Check exit latency</strong>
-          <small>{connected && exit ? exit.ip : route}</small>
+          <small>
+            {connected && (exit || location)
+              ? (exit?.ip ?? location?.ip)
+              : route}
+          </small>
         </div>
         <span>
           {busy === "test"
             ? "Testing…"
-            : connected && exit
-              ? exit.latency_ms + " ms"
+            : connected && latency.length
+              ? latency.at(-1) + " ms"
               : "—"}
         </span>
       </button>

@@ -47,6 +47,7 @@ jobs:
       - name: Run tests
         run: |
           packaging/proxies/fetch.sh host
+          (cd ui && node --experimental-strip-types --test tests/*.test.mjs)
           cargo test --locked
           (cd ui/src-tauri && cargo test --locked)
 

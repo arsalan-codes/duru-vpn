@@ -616,6 +616,7 @@ async fn status_writer(
             blocked_reason: None,
             mode: cfg.tor.connect_mode,
             backend: "aether".to_owned(),
+            auto_route: cfg.auto_route.clone(),
             aether_mode: Some(cfg.engine.aether_mode.as_str().to_owned()),
             lanes: 1,
             socks: cfg.socks.listen.to_string(),

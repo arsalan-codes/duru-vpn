@@ -27,6 +27,7 @@ export function delta(prev: Reading | null, next: Reading) {
     rx,
     tx,
     packets: next.packets - prev.packets,
+    perSecond: Math.round((next.packets - prev.packets) / seconds),
     dropped: Math.max(0, (next.dropped ?? 0) - (prev.dropped ?? 0)),
     at: next.at,
     down: rx / seconds,
@@ -97,4 +98,25 @@ export function updateStreams(
     completed: [...ended, ...log.completed].slice(0, 32),
     count: log.count + ended.length,
   };
+}
+
+// Tauri can publish two reads back-to-back or skip one while the VPN attaches.
+// Keep the original baseline for bursts, rebase after sleep or a counter reset.
+export function sampleCounters(previous: Reading | null, next: Reading | null) {
+  if (
+    !next ||
+    ![next.at, next.rx, next.tx, next.packets, next.dropped ?? 0].every(
+      (v) => Number.isFinite(v) && v >= 0,
+    )
+  )
+    return { baseline: previous, point: null, reset: false };
+  if (
+    previous?.name === next.name &&
+    next.at - previous.at < 350 &&
+    next.at >= previous.at
+  )
+    return { baseline: previous, point: null, reset: false };
+  const point =
+    previous && next.at - previous.at <= 15000 ? delta(previous, next) : null;
+  return { baseline: next, point, reset: !point };
 }

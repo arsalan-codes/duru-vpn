@@ -1,5 +1,6 @@
 pub mod aether;
 mod auto;
+mod smart;
 pub mod bridge_feed;
 pub mod bridge_monitor;
 pub mod bridges;
@@ -39,6 +40,9 @@ pub async fn run_until<F>(mut cfg: Config, shutdown: F) -> Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    if cfg.engine.backend == BackendKind::Auto && smart::eligible(&cfg) {
+        return smart::run(cfg, shutdown).await;
+    }
     if cfg.engine.backend == BackendKind::Chain {
         cfg.validate_settings()?;
         return chain::run(cfg, shutdown).await;

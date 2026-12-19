@@ -76,7 +76,15 @@ The desktop app defaults to WebKitGTK's shared-memory renderer (`WEBKIT_DISABLE_
 
 ## Automatic route selection
 
-Choose **Auto** in **Settings → Connection Mode**. Torbor tries direct Tor and up to three available bridges in parallel. It chooses the first route that bootstraps and opens a TCP stream to `example.com:443` through Tor. Cached bridge results inform which bridges are tried. A manually pinned bridge is respected. Auto uses only routes that exit through Tor. Aether remains available as a manual engine.
+Choose **Auto** in **Settings → Connection Mode**. From 0.7 onward this can send traffic through **non-Tor exits**, including imported services. Choose **Tor (Arti)** when Tor-only routing is required. A manually pinned Tor bridge or a nonstandard or authenticated local listener keeps Auto on Tor.
+
+Torbor races direct Tor and up to three available bridges as one group, Psiphon, Aether and the configured Proton, Xray and sing-box profiles. Each personal engine starts with its selected server and honors its own fallback policy. Multi-hop chains remain explicit. Aether tests MASQUE over HTTP/3 and HTTP/2 plus WireGuard in separate working directories. A saved GOOL or MIM preference adds that candidate. These trials preserve explicit gateway and IP-family constraints.
+
+The first verified result opens a four-second comparison window. Two successful HTTPS responses are required. Scoring combines startup, time to first response, a bounded 32 KiB download, timing variation and recent failures. Tests use speed.cloudflare.com and example.com through the trial SOCKS listeners. Recent scores are local, keyed by route type, and expire after a day. Slow candidates may miss the window. No route is guaranteed to work in a total outage.
+
+Android and local proxy sessions keep the verified listener and re-evaluate after three consecutive failed health checks or an unexpected exit, up to two re-selections. Linux system TUN reopens just the winner with routing marks so competing engines never install conflicting routes. The Tor group can reselect its bridge at that point.
+
+The dashboard obtains the exit IP and country together from Cloudflare's HTTPS trace through the selected SOCKS proxy on connection and periodically while visible. The Latency tab also samples the trace every six seconds while open. A different destination may see a different exit, particularly on Tor. If no valid trace is available no location is inferred from the requested region.
 
 For CLI use, set `backend = "auto"` in `[engine]`. On mobile and desktop the selected route appears after the connection starts serving traffic.
 
@@ -226,7 +234,9 @@ The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/ae
 
 ## Psiphon
 
-Choose **Psiphon** in Settings. Torbor ships a signed bootstrap list from [PattN 8.0.5-P49](https://github.com/patterniha/PattN/releases/tag/8.0.5-P49) and the public verification key used by [Hiddify](https://github.com/hiddify/hiddify-sing-box/blob/077dbab/protocol/psiphon/outbound.go). Packaging verifies the original signed payload with OpenSSL. The Psiphon core can fetch signed updates. Custom JSON profiles take priority. Restore defaults in Settings to back up the local override. A configured CLI path must be removed from TOML separately. Auto remains a Tor mode.
+Choose **Psiphon** in Settings. Torbor ships a signed bootstrap list from [PattN 8.0.5-P49](https://github.com/patterniha/PattN/releases/tag/8.0.5-P49) and the public verification key used by [Hiddify](https://github.com/hiddify/hiddify-sing-box/blob/077dbab/protocol/psiphon/outbound.go). Packaging verifies the original signed payload with OpenSSL. The Psiphon core can fetch signed updates. Custom JSON profiles take priority. Restore defaults in Settings to back up the local override. A configured CLI path must be removed from TOML separately. The signed list and custom profiles can also participate in Auto.
+
+Country, protocol and aggressive mode are applied in memory, including in chains. The [MahsaNG settings](https://github.com/GFW-knocker/MahsaNG/blob/master/V2rayNG/app/src/main/kotlin/com/v2ray/ang/service/PsiphonVpnService.kt) informed the region and transport controls. Torbor uses the [official core's worker controls](https://github.com/Psiphon-Labs/psiphon-tunnel-core/blob/v2.0.44/psiphon/config.go). Selecting a region restricts available servers. Conduit depends on provider broker support. Fronted transports require compatible servers. Auto honors the provider defaults. The local listener stays loopback-only.
 
 For CLI use set `backend = "psiphon"` and `psiphon_profile = "/path/to/provider-profile.json"` in `[engine]`. A profile can be raw provider JSON or an object with `config` and an optional `server_list` string. The normal listener is `127.0.0.1:19050`. Rebuild the [sidecar](packaging/psiphon/README.md) for a development checkout.
 
@@ -288,7 +298,7 @@ sudo pacman -U release/torbor-0.5.0-1-x86_64.pkg.tar.zst
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.6.0-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.7.0-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 

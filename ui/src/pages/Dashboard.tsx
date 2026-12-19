@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { country, flag, type ExitLocation } from "../countries";
+import { native } from "../components/Services";
+import { useState, useEffect } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo, formatUptime } from "../format";
@@ -54,6 +56,38 @@ export function Dashboard({
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
   const engine = data.snapshot?.backend ?? data.settings.backend;
   const isAether = engine === "aether";
+  const autoRoute = data.snapshot?.auto_route;
+  const session = connected
+    ? [data.snapshot?.pid, data.snapshot?.started_at, engine, autoRoute].join(
+        "/",
+      )
+    : "";
+  const [location, setLocation] = useState<ExitLocation | null>(null);
+  useEffect(() => {
+    setLocation(null);
+    if (!session || data.demo) return;
+    let cancelled = false;
+    let timer = 0;
+    async function refresh() {
+      let delay = 300000;
+      if (document.visibilityState === "hidden") delay = 15000;
+      else
+        try {
+          const value = await native<ExitLocation>("exit_location");
+          if (!cancelled) setLocation(value);
+        } catch {
+          if (!cancelled) setLocation(null);
+          delay = 60000;
+        }
+      if (!cancelled) timer = window.setTimeout(refresh, delay);
+    }
+    void refresh();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [session, data.demo, exit]);
+
   const route =
     engine === "chain"
       ? (data.snapshot?.aether_mode || data.settings.chain.join(" → "))
@@ -64,24 +98,29 @@ export function Dashboard({
               : name.charAt(0).toUpperCase() + name.slice(1),
           )
           .join(" → ")
-      : engine === "xray" ? "Xray" : engine === "sing-box" ? "sing-box"
-      : engine === "proton"
-        ? "Proton VPN"
-        : engine === "psiphon"
-          ? "Psiphon"
-          : isAether
-            ? t(
-                aetherMode === "aether-tor"
-                  ? "engine.mode.aether-tor"
-                  : aetherMode === "tor-aether"
-                    ? "engine.mode.tor-aether"
-                    : "engine.mode.aether",
-              )
-            : automatic && !info.ready
-              ? "Automatic Tor"
-              : bridge?.active
-                ? `Tor via ${bridge.transports.join(", ") || "bridge"}`
-                : "Direct Tor";
+      : engine === "xray"
+        ? "Xray"
+        : engine === "sing-box"
+          ? "sing-box"
+          : engine === "proton"
+            ? "Proton VPN"
+            : engine === "psiphon"
+              ? "Psiphon"
+              : autoRoute?.startsWith("aether-")
+                ? "Aether · " + autoRoute.slice(7).toUpperCase()
+                : isAether
+                  ? t(
+                      aetherMode === "aether-tor"
+                        ? "engine.mode.aether-tor"
+                        : aetherMode === "tor-aether"
+                          ? "engine.mode.tor-aether"
+                          : "engine.mode.aether",
+                    )
+                  : automatic && !info.ready
+                    ? "Automatic"
+                    : bridge?.active
+                      ? `Tor via ${bridge.transports.join(", ") || "bridge"}`
+                      : "Direct Tor";
   const host = data.snapshot?.socks ?? data.settings.socks_listen;
   const status = applying
     ? "Applying settings"
@@ -131,7 +170,10 @@ export function Dashboard({
         <strong aria-live="polite">{status}</strong>
         <span>
           {connected
-            ? route + " · " + formatUptime(t, data.snapshot?.started_at)
+            ? (location ? flag(location.country) + " " : "") +
+              route +
+              " · " +
+              formatUptime(t, data.snapshot?.started_at)
             : connecting
               ? (info.blocked
                   ? "Taking longer than usual"
@@ -149,6 +191,7 @@ export function Dashboard({
       <Traffic
         data={data}
         connected={connected}
+        location={location}
         exit={exit}
         onTest={onTest}
         onBypass={onBypass}
@@ -188,9 +231,30 @@ export function Dashboard({
         <i>
           <Icon name="shield" size={19} />
         </i>
-        Connection details<span>{exit && connected ? exit.ip : mode}</span>
+        Connection details
+        <span>
+          {connected && location
+            ? country(location.country)
+            : connected && exit
+              ? exit.ip
+              : mode}
+        </span>
         <Icon name={details ? "chevronDown" : "chevronRight"} size={17} />
       </button>
+      {connected && location && (
+        <div className="line exit-ip">
+          <div>
+            <strong>Exit IP</strong>
+            <small>{country(location.country)} · Cloudflare</small>
+          </div>
+          <span>{location.ip}</span>
+          <CopyButton
+            value={location.ip}
+            label="Copy exit IP"
+            onResult={onCopied}
+          />
+        </div>
+      )}
       {details && (
         <div className="line">
           SOCKS5<span>{host}</span>

@@ -30,6 +30,12 @@ struct Catalog {
     fallback: bool,
 }
 
+pub(super) fn configured(cfg: &Config, kind: BackendKind) -> bool {
+    let mut c = cfg.clone();
+    c.engine.backend = kind;
+    load(&c).is_ok_and(|catalog| !catalog.feeds.is_empty())
+}
+
 fn path(cfg: &Config) -> PathBuf {
     cfg.profile_root
         .as_ref()

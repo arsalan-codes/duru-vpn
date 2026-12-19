@@ -50,7 +50,7 @@ prewarm = true
 prewarm_target = "example.com:443"
 
 [engine]
-# "auto" selects a working Tor route. "tor", "aether" and "psiphon" select a specific engine.
+# "auto" compares available engines. Select "tor" for Tor-only routing.
 backend = "auto"
 # Aether route: "aether" (WARP), "aether-tor" (WARP -> Tor), "tor-aether" (Tor -> WARP)
 aether_mode = "aether"
@@ -134,6 +134,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    auto_route: Option<String>,
     version: String,
     pid: u32,
     running: bool,
@@ -251,6 +253,12 @@ struct Settings {
     backend: String,
     #[serde(default)]
     chain: Vec<String>,
+    #[serde(default)]
+    psiphon_region: String,
+    #[serde(default = "default_psiphon_protocol")]
+    psiphon_protocol: String,
+    #[serde(default)]
+    psiphon_aggressive: bool,
     #[serde(default = "default_aether_mode")]
     aether_mode: String,
     #[serde(default = "default_aether_protocol")]
@@ -272,6 +280,8 @@ struct Settings {
     #[serde(default)]
     aether_exit_loc: Option<String>,
 }
+
+fn default_psiphon_protocol() -> String { "auto".into() }
 
 fn default_backend() -> String {
     "tor".to_owned()
@@ -342,6 +352,9 @@ impl Default for Settings {
             bridges_fetch_country: None,
             backend: default_backend(),
             chain: Vec::new(),
+            psiphon_region: String::new(),
+            psiphon_protocol: default_psiphon_protocol(),
+            psiphon_aggressive: false,
             aether_mode: default_aether_mode(),
             aether_protocol: default_aether_protocol(),
             aether_scan: default_aether_scan(),
@@ -591,6 +604,9 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         if let Some(hops) = engine.get("chain").and_then(toml::Value::as_array) {
             settings.chain = hops.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect();
         }
+        settings.psiphon_region = engine.get("psiphon_region").and_then(toml::Value::as_str).unwrap_or("").trim().to_ascii_uppercase();
+        settings.psiphon_protocol = pick("psiphon_protocol", &["auto","normal","conduit","cdn","cdn-https","cdn-http","cdn-quic"],"auto");
+        settings.psiphon_aggressive = engine.get("psiphon_aggressive").and_then(toml::Value::as_bool).unwrap_or(false);
         settings.aether_mode = pick(
             "aether_mode",
             &["aether", "aether-tor", "tor-aether"],
@@ -1276,6 +1292,9 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
                 _ => "default",
             },
         );
+        engine["psiphon_region"] = value(settings.psiphon_region.as_str());
+        engine["psiphon_protocol"] = value(settings.psiphon_protocol.as_str());
+        engine["psiphon_aggressive"] = value(settings.psiphon_aggressive);
         engine["aether_h2"] = value(settings.aether_h2);
         engine["aether_fragment"] = value(settings.aether_fragment);
         engine["aether_quick_reconnect"] = value(settings.aether_quick_reconnect);
@@ -1905,6 +1924,7 @@ pub fn run() {
             tools::check_update,
             tools::install_update,
             tools::google_check,
+            tools::exit_location,
             import_proton_profile,
             psiphon_profile_ready,
             import_psiphon_profile,
@@ -2005,6 +2025,9 @@ mod tests {
             bridges_fetch_country: Some("ir".to_owned()),
             backend: "aether".to_owned(),
             chain: Vec::new(),
+            psiphon_region: "DE".into(),
+            psiphon_protocol: "cdn-https".into(),
+            psiphon_aggressive: true,
             aether_mode: "aether-tor".to_owned(),
             aether_protocol: "wg".to_owned(),
             aether_scan: "thorough".to_owned(),
@@ -2051,6 +2074,9 @@ mod tests {
         assert_eq!(read.aether_scan, "thorough");
         assert_eq!(read.aether_ip, "dual");
         assert_eq!(read.aether_noize, "gfw");
+        assert_eq!(read.psiphon_region, "DE");
+        assert_eq!(read.psiphon_protocol, "cdn-https");
+        assert!(read.psiphon_aggressive);
         assert!(read.aether_h2);
         assert!(read.aether_fragment);
         assert!(!read.aether_quick_reconnect);

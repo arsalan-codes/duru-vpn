@@ -98,3 +98,53 @@ pub async fn google_check() -> Result<[u16; 2], String> {
     }
     Ok(codes)
 }
+
+// Both fields must come from the same HTTPS response on the proxied connection.
+// Never look up a requested region or an address on the direct interface.
+fn parse_trace(trace: &str) -> Option<Value> {
+    let get = |key: &str| trace.lines().find_map(|line| line.strip_prefix(key));
+    let ip = get("ip=")?.parse::<std::net::IpAddr>().ok()?;
+    let region = get("loc=")?;
+    if region.len() != 2
+        || !region.bytes().all(|b| b.is_ascii_uppercase())
+        || matches!(region, "XX" | "ZZ")
+    {
+        return None;
+    }
+    Some(serde_json::json!({"ip":ip.to_string(),"country":region}))
+}
+
+#[tauri::command]
+pub async fn exit_location() -> Result<Value, String> {
+    let (client, _) = super::proxy_client()?;
+    let start = std::time::Instant::now();
+    let mut res = client
+        .get("https://www.cloudflare.com/cdn-cgi/trace")
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(|_| "Exit location unavailable")?;
+    if !res.status().is_success() {
+        return Err("Exit location unavailable".into());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete response")? {
+        if data.len() + chunk.len() > 8192 {
+            return Err("Unexpected trace response".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    let mut info = parse_trace(&String::from_utf8_lossy(&data)).ok_or("Unknown exit country")?;
+    info["latency_ms"] = serde_json::json!(start.elapsed().as_millis());
+    Ok(info)
+}
+
+#[test]
+fn validate_exit_location() {
+    assert_eq!(
+        parse_trace("ip=2001:db8::1\nloc=DE\n").unwrap()["country"],
+        "DE"
+    );
+    assert!(parse_trace("loc=US").is_none());
+    assert!(parse_trace("ip=192.0.2.1\nloc=XX").is_none());
+}

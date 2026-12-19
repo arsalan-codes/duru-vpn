@@ -133,6 +133,38 @@ pub fn use_builtin(cfg: &Config) -> Result<()> {
 }
 
 fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
+    let mut profile = load_profile(cfg)?;
+    let settings = &cfg.engine;
+    let config = &mut profile.config;
+    if !settings.psiphon_region.is_empty() {
+        config["EgressRegion"] = Value::String(settings.psiphon_region.clone());
+    }
+    const CDN: [&str; 3] = ["FRONTED-MEEK-OSSH", "FRONTED-MEEK-HTTP-OSSH", "FRONTED-MEEK-QUIC-OSSH"];
+    let protocols: &[&str] = match settings.psiphon_protocol.as_str() {
+        "normal" => &["SSH","OSSH","TLS-OSSH","QUIC-OSSH","SHADOWSOCKS-OSSH"],
+        "conduit" => &["INPROXY-WEBRTC-OSSH","INPROXY-WEBRTC-UNFRONTED-MEEK-HTTPS-OSSH",
+            "INPROXY-WEBRTC-UNFRONTED-MEEK-SESSION-TICKET-OSSH","INPROXY-WEBRTC-FRONTED-MEEK-OSSH",
+            "INPROXY-WEBRTC-FRONTED-MEEK-HTTP-OSSH","INPROXY-WEBRTC-QUIC-OSSH"],
+        "cdn" => &CDN,
+        "cdn-https" => &CDN[0..1],
+        "cdn-http" => &CDN[1..2],
+        "cdn-quic" => &CDN[2..],
+        "auto" => &[],
+        _ => bail!("Unknown Psiphon protocol"),
+    };
+    if !protocols.is_empty() {
+        config["LimitTunnelProtocols"] = serde_json::json!(protocols);
+        config["InitialLimitTunnelProtocolsCandidateCount"] = 0.into();
+    }
+    // Official v2.0.44 exposes worker controls, not Mahsa's fork-specific flag.
+    if settings.psiphon_aggressive {
+        config["ConnectionWorkerPoolSize"] = 16.into();
+        config["StaggerConnectionWorkersMilliseconds"] = 50.into();
+    }
+    profile.encode()
+}
+
+fn load_profile(cfg: &Config) -> Result<Profile> {
     let path = profile_path(cfg);
     if cfg.engine.psiphon_profile.is_none() && !path.try_exists()? {
         let bytes = include_bytes!("../../packaging/psiphon/servers.zlib");
@@ -140,7 +172,7 @@ fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
             flate2::read::ZlibDecoder::new(&bytes[..]).take((MAX_PROFILE_BYTES + 1) as u64),
         )?;
         let list = payload["data"].as_str().context("Missing signed Psiphon server list")?;
-        return Profile::new(include_str!("psiphon-default.json"), list.to_owned())?.encode();
+        return Profile::new(include_str!("psiphon-default.json"), list.to_owned());
     }
     let file = std::fs::File::open(&path).with_context(|| {
         format!(
@@ -165,7 +197,7 @@ fn read_profile(cfg: &Config) -> Result<Vec<u8>> {
         Some(config) => config.take(),
         None => value,
     };
-    Profile::new(&config.to_string(), server_list)?.encode()
+    Profile::new(&config.to_string(), server_list)
 }
 
 fn find_binary(cfg: &Config) -> Result<PathBuf> {
@@ -393,6 +425,7 @@ async fn publish(
             blocked_reason: None,
             mode: cfg.tor.connect_mode,
             backend: cfg.engine.backend.as_str().to_owned(),
+            auto_route: cfg.auto_route.clone(),
             aether_mode: None,
             lanes: 1,
             socks: cfg.socks.listen.to_string(),
@@ -460,4 +493,21 @@ fn signed_default_is_available_without_an_import() {
     assert!(profile["server_list"].as_str().unwrap().lines().count() > 400);
     cfg.engine.psiphon_profile = Some(cfg.paths.data_dir.join("missing.json"));
     assert!(!profile_exists(&cfg));
+}
+
+#[test]
+fn psiphon_overrides_are_ephemeral_and_checked() {
+    let mut cfg = Config::default();
+    cfg.paths.data_dir = std::env::temp_dir().join(format!("torbor-region-{}",std::process::id()));
+    cfg.engine.psiphon_region = "de".into();
+    cfg.engine.psiphon_protocol = "cdn-https".into();
+    cfg.engine.psiphon_aggressive = true;
+    cfg.validate_settings().unwrap();
+    let value: Value = serde_json::from_slice(&read_profile(&cfg).unwrap()).unwrap();
+    assert_eq!(value["config"]["EgressRegion"], "DE");
+    assert_eq!(value["config"]["LimitTunnelProtocols"],serde_json::json!(["FRONTED-MEEK-OSSH"]));
+    assert_eq!(value["config"]["ConnectionWorkerPoolSize"],16);
+    assert!(!profile_path(&cfg).exists());
+    cfg.engine.psiphon_region = "bad".into();
+    assert!(cfg.validate_settings().is_err());
 }

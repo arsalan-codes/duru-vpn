@@ -32,6 +32,8 @@ pub struct Config {
     pub(crate) mark_chain_entry: bool,
     #[serde(skip)]
     pub(crate) profile_root: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) auto_route: Option<String>,
 }
 
 /// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
@@ -209,6 +211,9 @@ pub struct EngineConfig {
     pub aether_binary: Option<PathBuf>,
     /// Trusted provider profile. By default Torbor uses data_dir/psiphon-profile.json.
     pub psiphon_profile: Option<PathBuf>,
+    pub psiphon_region: String,
+    pub psiphon_protocol: String,
+    pub psiphon_aggressive: bool,
     /// Optional override for the Torbor Psiphon sidecar.
     pub psiphon_binary: Option<PathBuf>,
 }
@@ -231,6 +236,9 @@ impl Default for EngineConfig {
             aether_exit_loc: None,
             aether_binary: None,
             psiphon_profile: None,
+            psiphon_region: String::new(),
+            psiphon_protocol: "auto".into(),
+            psiphon_aggressive: false,
             psiphon_binary: None,
         }
     }
@@ -727,6 +735,14 @@ impl Config {
             if self.socks.password.is_some() || self.socks.password_file.is_some() {
                 bail!("This SOCKS listener does not support local password authentication");
             }
+        }
+        let region = self.engine.psiphon_region.trim().to_ascii_uppercase();
+        if !region.is_empty() && (region.len() != 2 || !region.bytes().all(|c| c.is_ascii_uppercase())) {
+            bail!("Psiphon region must be a two-letter country code");
+        }
+        self.engine.psiphon_region = region;
+        if !matches!(self.engine.psiphon_protocol.as_str(), "auto" | "normal" | "conduit" | "cdn" | "cdn-https" | "cdn-http" | "cdn-quic") {
+            bail!("Invalid Psiphon protocol");
         }
         self.engine.aether_peer = clean_opt(self.engine.aether_peer.take());
         if let Some(peer) = &self.engine.aether_peer {

@@ -180,13 +180,14 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val tx = android.net.TrafficStats.getTotalTxBytes()
         val down = android.net.TrafficStats.getTotalRxPackets()
         val up = android.net.TrafficStats.getTotalTxPackets()
-        if (minOf(rx, tx, down, up) >= 0L) {
+        if (minOf(rx, tx) >= 0L) {
             result.put("network", JSObject().apply {
                 put("name", "All interfaces")
                 put("interfaces", runCatching { interfaces() }.getOrDefault(org.json.JSONArray()))
                 put("rx", rx)
                 put("tx", tx)
-                put("packets", down + up)
+                put("packets", if (down >= 0 && up >= 0) down + up else 0L)
+                put("packetStats", down >= 0 && up >= 0)
             })
         }
         result.put("running", TorborVpnService.isRunning())
