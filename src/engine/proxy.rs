@@ -1,5 +1,6 @@
 //! User-controlled server libraries. Subscription secrets never leave the native process.
 mod import;
+mod latency;
 use crate::config::{BackendKind, Config};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use tokio::{
 };
 const LIMIT: usize = 2 << 20;
 static EDIT: Mutex<()> = Mutex::const_new(());
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Clone)]
 struct Node {
     name: String,
     out: Value,
@@ -28,6 +29,10 @@ struct Catalog {
     feeds: Vec<Feed>,
     active: [usize; 2],
     fallback: bool,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    automatic: Option<bool>,
 }
 
 pub(super) fn configured(cfg: &Config, kind: BackendKind) -> bool {
@@ -102,6 +107,9 @@ pub async fn manage(
         "sing-box" => BackendKind::SingBox,
         _ => bail!("Choose Xray or sing-box"),
     };
+    if action == "probe" {
+        return latency::probe(&cfg, &load(&cfg)?, input.parse()?, at[0]).await;
+    }
     let x = kind == "xray";
     let _guard = EDIT.lock().await;
     let mut c = load(&cfg)?;
@@ -119,10 +127,12 @@ pub async fn manage(
             };
             c.active = [c.feeds.len(), 0];
             c.feeds.push(f);
+            c.automatic = None;
         }
         "select" => {
             c.feeds.get(i).and_then(|f| f.nodes.get(j)).context(stale)?;
             c.active = at;
+            c.automatic = Some(false);
         }
         "remove" => {
             ensure!(i < c.feeds.len(), "{stale}");
@@ -147,10 +157,21 @@ pub async fn manage(
             }
             c.feeds[i] = fresh;
         }
+        "automatic" => {
+            c.automatic = match input.as_str() {
+                "inherit" => None,
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => bail!("Invalid choice"),
+            }
+        }
         "fallback" => c.fallback = input == "true",
         _ => bail!("Unknown server operation"),
     }
     if action != "list" {
+        if matches!(action, "add" | "remove" | "refresh") {
+            c.revision += 1;
+        }
         let bytes = serde_json::to_vec(&c)?;
         ensure!(bytes.len() <= 16 << 20, "Library exceeds 16 MiB");
         std::fs::create_dir_all(&cfg.paths.data_dir)?;
@@ -158,7 +179,7 @@ pub async fn manage(
         let _ = std::fs::remove_file(path(&cfg).with_extension("recent"));
     }
     Ok(
-        json!({"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
+        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
     )
 }
 
@@ -223,6 +244,16 @@ fn binary(kind: BackendKind) -> Result<PathBuf> {
         .into_iter()
         .find(|p| super::aether::is_executable(p))
         .context("Missing proxy core. Reinstall Torbor")
+}
+
+fn command(kind: BackendKind) -> Result<Command> {
+    let mut cmd = Command::new(binary(kind)?);
+    if kind == BackendKind::Xray {
+        cmd.args(["run", "-config", "stdin:"]);
+    } else {
+        cmd.args(["run", "-c", "stdin"]);
+    }
+    Ok(cmd)
 }
 
 pub(super) async fn check_tunnel(addr: SocketAddr) -> Result<()> {
@@ -302,21 +333,22 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
             }
         }
     }
-    let exe = binary(cfg.engine.backend)?;
     tokio::pin!(shutdown);
+    let automatic = c.automatic.unwrap_or(cfg.auto_select_servers);
+    let order = if automatic {
+        tokio::select! {_=&mut shutdown=>return Ok(()),order=latency::best(&cfg,&c)=>order}
+    } else {
+        order.into_iter().map(|j| [i, j]).collect()
+    };
+    let count = order.len();
     let mut last = None;
-    for index in order {
-        let mut cmd = Command::new(&exe);
-        if cfg.engine.backend == BackendKind::Xray {
-            cmd.args(["run", "-config", "stdin:"]);
-        } else {
-            cmd.args(["run", "-c", "stdin"]);
-        }
+    for [i, index] in order {
+        let mut cmd = command(cfg.engine.backend)?;
         #[cfg(target_os = "linux")]
         if cfg.tun.enabled {
             super::tun::inherit_net_admin(&mut cmd);
         }
-        let conf = match config(&cfg, &feed.nodes[index]) {
+        let conf = match config(&cfg, &c.feeds[i].nodes[index]) {
             Ok(v) => v,
             Err(e) => {
                 last = Some(e);
@@ -359,6 +391,54 @@ mod tests {
         cfg.socks.listen = "127.0.0.1:19089".parse().unwrap();
         cfg.tun.enabled = false;
         cfg
+    }
+    #[tokio::test]
+    async fn stale_checks_never_replace_a_new_selection() {
+        for x in [true, false] {
+            let mut cfg = setup(x);
+            let kind = cfg.engine.backend.as_str();
+            cfg.paths.data_dir =
+                std::env::temp_dir().join(format!("torbor-sample-{}-{kind}", std::process::id()));
+            let server = if x {
+                json!({"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":1}]}})
+            } else {
+                json!({"type":"socks","server":"127.0.0.1","server_port":1})
+            };
+            let lib = manage(cfg.clone(), kind, "add", server.to_string(), [0, 0])
+                .await
+                .unwrap();
+            let rev = lib["revision"].to_string();
+            assert!(
+                manage(cfg.clone(), kind, "probe", "0".into(), [0, 0])
+                    .await
+                    .is_err()
+            );
+            if binary(cfg.engine.backend).is_ok() {
+                let result = manage(cfg.clone(), kind, "probe", rev.clone(), [0, 0])
+                    .await
+                    .unwrap();
+                assert_eq!(result["next"], 0);
+                assert!(result["samples"][0]["latency"].is_null());
+                assert_eq!(latency::read(&cfg, &load(&cfg).unwrap()).len(), 1);
+            }
+            manage(cfg.clone(), kind, "automatic", "true".into(), [0, 0])
+                .await
+                .unwrap();
+            let pinned = manage(cfg.clone(), kind, "select", String::new(), [0, 0])
+                .await
+                .unwrap();
+            assert_eq!(pinned["automatic"], false);
+            let empty = manage(cfg.clone(), kind, "remove", String::new(), [0, 0])
+                .await
+                .unwrap();
+            assert_eq!(empty["samples"], json!([]));
+            assert!(
+                manage(cfg.clone(), kind, "probe", rev, [0, 0])
+                    .await
+                    .is_err()
+            );
+            std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+        }
     }
     #[test]
     fn import_filters_untrusted_options() {

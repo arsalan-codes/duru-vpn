@@ -76,6 +76,7 @@ fn candidates(cfg: &Config) -> Vec<Route> {
     let mut add = |kind: BackendKind, name: &str| {
         let mut c = cfg.clone();
         c.engine.backend = kind;
+        c.auto_select_servers = matches!(kind, Xray | SingBox);
         routes.push(Route {
             name: name.into(),
             cfg: c,

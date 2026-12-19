@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { serverRows, type Sample, type Feed } from "../servers";
+import { useEffect, useState, useMemo } from "react";
 import { isTauri } from "../bridge";
 
 export async function native<T>(
@@ -10,7 +11,10 @@ export async function native<T>(
   return (await import("@tauri-apps/api/core")).invoke<T>(command, args);
 }
 type Catalog = {
-  feeds: { names: string[]; skipped: number; remote: boolean }[];
+  feeds: Feed[];
+  revision: number;
+  automatic: boolean | null;
+  samples: Sample[];
   active: [number, number];
   fallback: boolean;
 };
@@ -22,6 +26,162 @@ export const library = (
   at = [0, 0],
 ) => native<Catalog>("server_library", { kind, action, input, at });
 
+function LiveServers({
+  kind,
+  c,
+  busy,
+  run,
+}: {
+  kind: string;
+  c: Catalog;
+  busy: boolean;
+  run: (action: string, value?: string, at?: number[]) => Promise<void>;
+}) {
+  const [sort, order] = useState("best"),
+    [query, filter] = useState("");
+  const [samples, update] = useState(
+    () => new Map(c.samples.map((s) => [s.id.join(","), s])),
+  );
+  const [round, retest] = useState(0),
+    [status, info] = useState("Checking…");
+  const total = c.feeds.reduce((sum, f) => sum + f.names.length, 0);
+  useEffect(() => {
+    let stopped = false,
+      offset = 0,
+      timer: number;
+    async function tick() {
+      if (document.hidden) {
+        timer = window.setTimeout(tick, 2000);
+        return;
+      }
+      let delay = 30000;
+      try {
+        info(
+          "Checking " +
+            (offset + 1) +
+            "–" +
+            Math.min(offset + 3, total) +
+            " of " +
+            total,
+        );
+        const batch = await native<{ next: number; samples: Sample[] }>(
+          "server_library",
+          { kind, action: "probe", input: String(c.revision), at: [offset, 0] },
+        );
+        if (stopped) return;
+        update((old) => {
+          const next = new Map(old);
+          for (const s of batch.samples) next.set(s.id.join(","), s);
+          return next;
+        });
+        offset = batch.next;
+        if (offset) delay = 200;
+        else info("Checked " + total + " · repeats in 30s");
+      } catch (e) {
+        if (!stopped) info(String(e));
+      }
+      if (!stopped) timer = window.setTimeout(tick, delay);
+    }
+    void tick();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [kind, c.revision, total, round]);
+  const rows = useMemo(
+    () => serverRows(c.feeds, samples, query, sort),
+    [c.feeds, samples, query, sort],
+  );
+  return (
+    <>
+      <label className="hint">
+        Server choice
+        <select
+          className="input"
+          disabled={busy}
+          value={c.automatic == null ? "inherit" : String(c.automatic)}
+          onChange={(e) => run("automatic", e.target.value)}
+        >
+          <option value="inherit">Follow connection mode</option>
+          <option value="true">Automatic · fastest healthy</option>
+          <option value="false">Manual · selected server</option>
+        </select>
+      </label>
+      <p className="hint">
+        Auto ranks recent tunnel checks across every list. With no results it
+        tests a short batch first. Tap a row to pin it manually.
+      </p>
+      <input
+        className="input"
+        type="search"
+        placeholder="Find a server"
+        aria-label="Find a server"
+        value={query}
+        onChange={(e) => filter(e.target.value)}
+      />
+      <div className="server-sort">
+        <select
+          className="input"
+          value={sort}
+          aria-label="Sort servers"
+          onChange={(e) => order(e.target.value)}
+        >
+          <option value="best">Best first</option>
+          <option value="ping">Ping</option>
+          <option value="latency">Latency</option>
+          <option value="name">Name</option>
+          <option value="original">Import order</option>
+        </select>
+        <button
+          className="btn btn-quiet"
+          disabled={busy || status.startsWith("Checking")}
+          onClick={() => retest(round + 1)}
+        >
+          Test now
+        </button>
+      </div>
+      <small>{status}</small>
+      <div
+        className="server-results"
+        aria-label={kind + " servers"}
+        role="group"
+      >
+        {rows.map(({ i, j, key, name, sample: s }) => {
+          const active = c.automatic !== true && key === c.active.join(",");
+          return (
+            <button
+              type="button"
+              className="server-row"
+              disabled={busy}
+              aria-pressed={active}
+              key={key}
+              onClick={() => run("select", "", [i, j])}
+            >
+              <strong>{name}</strong>
+              <small>
+                List {i + 1} · #{j + 1}
+                {active ? " · Selected" : ""}
+              </small>
+              <span>
+                {!s
+                  ? "Pending"
+                  : s.latency == null
+                    ? "Unavailable"
+                    : "Ping " + s.ping + " ms · Latency " + s.latency + " ms"}
+              </span>
+            </button>
+          );
+        })}
+        {!rows.length && <p>No matching servers</p>}
+      </div>
+      <small className="hint">
+        Ping measures an HTTP round trip through the core. Latency includes TLS
+        verification. The list refreshes while visible.
+      </small>
+    </>
+  );
+}
+
 export function Servers({
   kind,
   changed,
@@ -31,7 +191,6 @@ export function Servers({
 }) {
   const [state, set] = useState<Catalog>(),
     [input, edit] = useState(""),
-    [query, filter] = useState(""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
   const title = kind === "xray" ? "Xray" : "sing-box";
@@ -55,7 +214,7 @@ export function Servers({
       const c = await library(kind, action, value, at);
       set(c);
       if (action === "add") edit("");
-      filter("");
+
       changed(c.feeds.length > 0);
     } catch (e) {
       fail(String(e));
@@ -104,12 +263,12 @@ export function Servers({
       </button>
       {!!state?.feeds.length && (
         <>
-          <input
-            className="input"
-            type="search"
-            placeholder="Find a server"
-            value={query}
-            onChange={(e) => filter(e.target.value)}
+          <LiveServers
+            key={state.revision}
+            kind={kind}
+            c={state}
+            run={run}
+            busy={busy}
           />
           {state.feeds.map((f, i) => (
             <div className="service-list" key={i}>
@@ -120,25 +279,6 @@ export function Servers({
               {!!f.skipped && (
                 <p className="hint">{f.skipped} unsupported entries skipped</p>
               )}
-              <select
-                className="input"
-                aria-label={title + " servers " + (i + 1)}
-                disabled={busy}
-                value={i === state.active[0] ? state.active[1] : -1}
-                onChange={(e) => run("select", "", [i, Number(e.target.value)])}
-              >
-                <option disabled value={-1}>
-                  Select a server
-                </option>
-                {f.names.map((name, j) =>
-                  name.toLowerCase().includes(query.toLowerCase()) ||
-                  (i === state.active[0] && j === state.active[1]) ? (
-                    <option key={j} value={j}>
-                      {name}
-                    </option>
-                  ) : null,
-                )}
-              </select>
               <div>
                 {f.remote && (
                   <button
@@ -166,15 +306,17 @@ export function Servers({
               </div>
             </div>
           ))}
-          <label>
-            <input
-              type="checkbox"
-              checked={state.fallback}
-              disabled={busy}
-              onChange={(e) => run("fallback", String(e.target.checked))}
-            />{" "}
-            Try up to three other servers from the same list if this one fails
-          </label>
+          {state.automatic !== true && (
+            <label>
+              <input
+                type="checkbox"
+                checked={state.fallback}
+                disabled={busy}
+                onChange={(e) => run("fallback", String(e.target.checked))}
+              />{" "}
+              Try up to three other servers from the same list if this one fails
+            </label>
+          )}
         </>
       )}
       {busy && <p role="status">Updating servers…</p>}
@@ -215,7 +357,12 @@ function useRequest() {
   );
   return { run, busy, notice };
 }
-type Login = { guest?: boolean; installed?: string; code?: string; servers?: string[] };
+type Login = {
+  guest?: boolean;
+  installed?: string;
+  code?: string;
+  servers?: string[];
+};
 export function ProtonLogin({
   changed,
 }: {
@@ -233,12 +380,13 @@ export function ProtonLogin({
   }, []);
   const act = (action: string) =>
     run(async () => {
-
       const s = await native<Login>("proton_account", {
         action,
         index: Math.max(index, 0),
-      }).catch(async error=>{
-        set(await native<Login>("proton_account",{action:"status",index:0}));
+      }).catch(async (error) => {
+        set(
+          await native<Login>("proton_account", { action: "status", index: 0 }),
+        );
         throw error;
       });
       set(s);
@@ -246,7 +394,7 @@ export function ProtonLogin({
       filter("");
       if (action === "guest") {
         show(s.installed ?? "");
-        changed(true,true);
+        changed(true, true);
       }
       if (action === "select") {
         show(s.servers?.[index] ?? "");
@@ -265,18 +413,31 @@ export function ProtonLogin({
         session token stays in memory. Selecting a server saves its WireGuard
         profile locally until it expires and backs up any manual profile.
       </p>
-      {state.guest && <strong>Guest session · {state.installed || "Choose a server"}</strong>}
+      {state.guest && (
+        <strong>Guest session · {state.installed || "Choose a server"}</strong>
+      )}
       {!state.code && !state.servers && (
         <>
-        <p className="hint">Guest access requires Proton approval. Torbor picks the least loaded eligible free server and connects when all hops are ready. Place Proton first or immediately after Aether.</p>
-        <button className="btn btn-primary" disabled={busy} onClick={()=>act("guest")}>Connect as guest</button>
-        <button
-          className="btn btn-primary"
-          disabled={busy}
-          onClick={() => act("start")}
-        >
-          Get sign-in code
-        </button></>
+          <p className="hint">
+            Guest access requires Proton approval. Torbor picks the least loaded
+            eligible free server and connects when all hops are ready. Place
+            Proton first or immediately after Aether.
+          </p>
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => act("guest")}
+          >
+            Connect as guest
+          </button>
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => act("start")}
+          >
+            Get sign-in code
+          </button>
+        </>
       )}
       {state.code && (
         <>

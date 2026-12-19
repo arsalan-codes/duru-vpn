@@ -33,6 +33,8 @@ pub struct Config {
     #[serde(skip)]
     pub(crate) profile_root: Option<PathBuf>,
     #[serde(skip)]
+    pub(crate) auto_select_servers: bool,
+    #[serde(skip)]
     pub(crate) auto_route: Option<String>,
 }
 

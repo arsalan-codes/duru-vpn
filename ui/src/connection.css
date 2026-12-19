@@ -619,3 +619,16 @@ button.line:hover,
 @media (prefers-reduced-motion: reduce) {
   .connection *, .settings * { transition: none !important; }
 }
+
+.server-sort { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.server-sort select { flex: 1 1 8rem; }
+.server-results { max-height: min(45vh, 26rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: .7rem; }
+.server-row {
+  display: grid; width: 100%; gap: .25rem; padding: .8rem; text-align: left;
+  background: var(--panel); color: var(--text); border: 0; cursor: pointer;
+  overflow-wrap: anywhere; content-visibility: auto; contain-intrinsic-size: auto 5.6rem;
+}
+.server-row + .server-row { border-top: 1px solid var(--border); }
+.server-row small { color: var(--text-dim); }
+.server-row span { color: var(--teal); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.server-row[aria-pressed=true], .server-row:hover { background: var(--surface-2); box-shadow: inset 3px 0 var(--accent); }
