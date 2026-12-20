@@ -284,7 +284,7 @@ fn native(out: &Value, x: bool) -> Result<Node> {
     ensure!(
         matches!(
             kind,
-            "vless" | "vmess" | "trojan" | "shadowsocks"
+            "vless" | "vmess" | "trojan" | "shadowsocks" | "socks" | "http"
         ) || (!x && matches!(kind, "tuic" | "hysteria2" | "anytls")),
         "protocol"
     );
