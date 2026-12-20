@@ -15,8 +15,6 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
-import android.view.View
-import android.widget.RemoteViews
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
@@ -34,9 +32,8 @@ import java.util.concurrent.atomic.AtomicLong
  * no fallback route, so a dead engine results in no connectivity rather than
  * a leak.
  *
- * The ongoing notification is rebuilt every second from the engine status file
- * and Android traffic counters, so it shows the active route, engine details,
- * live speed and uptime with a one-tap Disconnect action.
+ * Android owns the notification layout, chronometer and disconnect action.
+ * Only post changes to the route, state or app transfer rates.
  */
 class DuruVpnService : VpnService() {
     companion object {
@@ -92,8 +89,8 @@ class DuruVpnService : VpnService() {
     private var lastRx = 0L
     private var lastTx = 0L
     private var lastTick = 0L
-    private var downRate = 0L
-    private var upRate = 0L
+    private var connectedAt = 0L
+    private var lastNotification: VpnModel? = null
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -219,11 +216,9 @@ class DuruVpnService : VpnService() {
                 ?: throw IllegalStateException("VpnService.establish() returned null")
             tun = descriptor
             running.set(true)
-            lastRx = 0L
-            lastTx = 0L
             lastTick = 0L
-            downRate = 0L
-            upRate = 0L
+            connectedAt = 0L
+            lastNotification = null
             val fd = descriptor.fd
             val generation = tunnelGeneration.incrementAndGet()
             activeGeneration = generation
@@ -260,7 +255,7 @@ class DuruVpnService : VpnService() {
     }
 
     private fun startForegroundCompat() {
-        val notification = buildNotification()
+        val notification = buildNotification(currentModel(null, null))
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(
                 NOTIFICATION_ID,
@@ -370,35 +365,23 @@ class DuruVpnService : VpnService() {
     // -----------------------------------------------------------------------
 
     private data class VpnModel(
-        val title: String,
-        val subtitle: String,
-        val state: String,
-        val ready: Boolean,
-        val progress: Int,
-        val indeterminate: Boolean,
-        val engine: String,
         val route: String,
-        val proxy: String,
-        val down: String,
-        val up: String,
-        val uptime: String,
+        val state: String,
+        val detail: String,
+        val since: Long,
+        val progress: Int?,
     )
 
     private fun refreshNotification() {
         if (!running.get()) return
-        updateRates()
+        val model = currentModel(readSnapshot(), sampleRates())
+        if (model == lastNotification) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        manager.notify(NOTIFICATION_ID, buildNotification(model))
+        lastNotification = model
     }
 
-    private fun buildNotification(): Notification {
-        if (lastTick == 0L) updateRates()
-        val model = currentModel()
-        val collapsed = RemoteViews(packageName, R.layout.notification_vpn_collapsed)
-        val expanded = RemoteViews(packageName, R.layout.notification_vpn)
-        applyModel(collapsed, model, false)
-        applyModel(expanded, model, true)
-
+    private fun buildNotification(model: VpnModel): Notification {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         val openPending = PendingIntent.getActivity(
             this,
@@ -415,23 +398,25 @@ class DuruVpnService : VpnService() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        collapsed.setOnClickPendingIntent(R.id.notif_root, openPending)
-        expanded.setOnClickPendingIntent(R.id.notif_root, openPending)
-        expanded.setOnClickPendingIntent(R.id.notif_action_stop, stopPending)
-
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_duru_vpn)
-            .setContentTitle("Duru VPN · ${model.title}")
-            .setContentText(model.subtitle)
+            .setContentTitle(model.route)
+            .setSubText(model.state)
+            .setContentText(model.detail)
+            // Let long chains wrap in the expanded body. The system reserves
+            // space for its own action row even at large font scales.
+            .setStyle(Notification.BigTextStyle()
+                .setBigContentTitle("")
+                .bigText("${model.route}\n${model.detail}"))
             .setColor(getColor(R.color.notif_accent))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setShowWhen(false)
+            .setWhen(model.since)
+            .setShowWhen(model.since > 0)
+            .setUsesChronometer(model.since > 0)
             .setCategory(Notification.CATEGORY_SERVICE)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(openPending)
-            .setCustomContentView(collapsed)
-            .setCustomBigContentView(expanded)
             .addAction(
                 Notification.Action.Builder(
                     android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_duru_vpn),
@@ -439,38 +424,11 @@ class DuruVpnService : VpnService() {
                     stopPending,
                 ).build(),
             )
+        model.progress?.let { builder.setProgress(100, it, it == 0) }
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
         return builder.build()
-    }
-
-    private fun applyModel(view: RemoteViews, model: VpnModel, expanded: Boolean) {
-        view.setTextViewText(R.id.notif_title, model.title)
-        view.setTextViewText(R.id.notif_subtitle, model.subtitle)
-        view.setTextViewText(R.id.notif_state, model.state)
-        view.setInt(
-            R.id.notif_state,
-            "setBackgroundResource",
-            if (model.ready) R.drawable.notif_pill_ok else R.drawable.notif_pill_wait,
-        )
-        view.setTextColor(
-            R.id.notif_state,
-            getColor(if (model.ready) R.color.notif_ok_text else R.color.notif_wait_text),
-        )
-        if (!expanded) return
-        view.setTextViewText(R.id.notif_down, model.down)
-        view.setTextViewText(R.id.notif_up, model.up)
-        view.setTextViewText(R.id.notif_time, model.uptime)
-        view.setTextViewText(R.id.notif_detail_engine, model.engine)
-        view.setTextViewText(R.id.notif_detail_route, model.route)
-        view.setTextViewText(R.id.notif_detail_proxy, model.proxy)
-        if (model.ready) {
-            view.setViewVisibility(R.id.notif_progress, View.GONE)
-        } else {
-            view.setViewVisibility(R.id.notif_progress, View.VISIBLE)
-            view.setProgressBar(R.id.notif_progress, 100, model.progress, model.indeterminate)
-        }
     }
 
     private fun readSnapshot(): JSONObject? {
@@ -480,162 +438,78 @@ class DuruVpnService : VpnService() {
         return runCatching { JSONObject(File(path).readText()) }.getOrNull()
     }
 
-    private fun updateRates() {
+    private fun sampleRates(): String? {
+        // Device totals also include bypassed apps and virtual interfaces.
+        val uid = android.os.Process.myUid()
         val now = SystemClock.elapsedRealtime()
-        val rx = TrafficStats.getTotalRxBytes()
-        val tx = TrafficStats.getTotalTxBytes()
-        if (rx >= 0 && tx >= 0) {
-            if (lastTick > 0 && now > lastTick) {
-                val dt = (now - lastTick) / 1000.0
-                downRate = ((rx - lastRx).coerceAtLeast(0) / dt).toLong()
-                upRate = ((tx - lastTx).coerceAtLeast(0) / dt).toLong()
-            }
-            lastRx = rx
-            lastTx = tx
-            lastTick = now
+        val rx = TrafficStats.getUidRxBytes(uid)
+        val tx = TrafficStats.getUidTxBytes(uid)
+        if (rx < 0 || tx < 0) {
+            lastTick = 0L
+            return null
         }
+        val dt = (now - lastTick) / 1000.0
+        val rates = if (lastTick > 0 && dt > 0 && rx >= lastRx && tx >= lastTx) {
+            val down = formatRate(((rx - lastRx) / dt).toLong())
+            val up = formatRate(((tx - lastTx) / dt).toLong())
+            "↓ $down    ↑ $up"
+        } else null
+        lastRx = rx
+        lastTx = tx
+        lastTick = now
+        return rates
     }
 
-    private fun currentModel(): VpnModel {
-        val snap = readSnapshot()
-        val cfg = engineConfig
-        val backend = snap?.optString("backend")?.takeIf { it.isNotBlank() }
-            ?: cfg?.optString("backend")?.takeIf { it.isNotBlank() }
-            ?: "tor"
-        val state = snap?.optString("state")?.takeIf { it.isNotBlank() } ?: "bootstrapping"
-        val ready = state == "ready"
-        val blocked = state == "blocked" || snap?.optBoolean("blocked", false) == true
-        val fraction = ((snap?.optDouble("bootstrap_fraction", 0.0) ?: 0.0) * 100.0)
-            .toInt().coerceIn(0, 100)
-        val auto = snap?.optString("auto_route")?.takeIf { it.isNotBlank() }
-        val aetherMode = snap?.optString("aether_mode")?.takeIf { it.isNotBlank() }
-            ?: cfg?.optString("aether_mode")?.takeIf { it.isNotBlank() }
-        val lanes = snap?.optInt("lanes", cfg?.optInt("lanes", 1) ?: 1) ?: 1
-        val connectMode = snap?.optString("mode")?.takeIf { it.isNotBlank() }
-            ?: cfg?.optString("connect_mode")?.takeIf { it.isNotBlank() }
-            ?: "optimistic"
-        val socks = snap?.optString("socks")?.takeIf { it.isNotBlank() }
-            ?: cfg?.optString("socks")?.takeIf { it.isNotBlank() }
-            ?: "127.0.0.1:19050"
-        val bridges = snap?.optJSONObject("bridges")
-        val bridgesActive = bridges?.optBoolean("active", false) == true
-        val bridgeSummary = bridges?.optString("summary").orEmpty().takeIf { it.isNotBlank() }
-        val autoSuffix = if (auto != null) " · Auto" else ""
-        val configured = cfg?.optString("backend").orEmpty()
+    // JSONObject.optString can return the literal "null" for nullable Rust fields.
+    private fun JSONObject?.text(key: String): String? =
+        (this?.opt(key) as? String)?.trim()?.takeIf { it.isNotEmpty() }
 
-        var title = ""
-        var subtitle = ""
-        var engine = ""
-        var route = ""
-        when (if (configured == "chain" || backend == "chain") "chain" else backend) {
-            "chain" -> {
-                val raw = snap?.optString("aether_mode")?.takeIf { it.isNotBlank() }
-                    ?: cfg?.optJSONArray("chain")?.let { arr ->
-                        (0 until arr.length()).joinToString(" → ") { arr.optString(it) }
-                    }
-                    ?: aetherMode
-                    ?: "chain"
-                val hops = raw.split("→", "->").map { it.trim() }.filter { it.isNotEmpty() }
-                val names = hops.joinToString(" → ") { engineLabel(it) }
-                title = if (hops.size > 1) names else "Engine chain"
-                subtitle = "${hops.size} hops · chained tunnel$autoSuffix"
-                engine = "Engine chain · $names"
-                route = "Device → $names → Internet"
-            }
-            "tor" -> {
-                title = "Tor network"
-                subtitle = (if (bridgesActive) "Bridged Tor · ${bridgeSummary ?: "bridges"}"
-                    else "Direct Tor circuits") + autoSuffix
-                val laneLabel = if (lanes == 1) "1 lane" else "$lanes lanes"
-                val modeLabel = connectMode.replaceFirstChar { it.uppercase(Locale.US) }
-                engine = "Arti embedded · $laneLabel · $modeLabel"
-                route = if (bridgesActive) "Device → Tor via ${bridgeSummary ?: "bridges"} → Internet"
-                    else "Device → Tor network → Internet"
-            }
-            "aether" -> {
-                val modeKey = aetherMode
-                    ?: cfg?.optString("aether_mode")?.takeIf { it.isNotBlank() }
-                    ?: "aether"
-                val protocol = cfg?.optString("aether_protocol")?.takeIf { it.isNotBlank() } ?: "masque"
-                val scan = cfg?.optString("aether_scan")?.takeIf { it.isNotBlank() } ?: "balanced"
-                val ip = cfg?.optString("aether_ip")?.takeIf { it.isNotBlank() } ?: "v4"
-                val h2 = cfg?.optBoolean("aether_h2", false) == true
-                title = when (modeKey) {
-                    "aether-tor" -> "Aether → Tor"
-                    "tor-aether" -> "Tor → Aether"
-                    else -> "Aether WARP"
+    private fun routeLabel(snap: JSONObject?): String {
+        val cfg = engineConfig
+        val backend = snap.text("backend") ?: cfg.text("backend") ?: "auto"
+        val mode = snap.text("aether_mode") ?: cfg.text("aether_mode")
+        val route = when {
+            backend == "chain" || cfg.text("backend") == "chain" -> {
+                val live = snap.text("aether_mode")?.split("→", "->")
+                val hops = live?.takeIf { it.size > 1 } ?: cfg?.optJSONArray("chain")?.let { arr ->
+                    (0 until arr.length()).map { arr.optString(it) }
                 }
-                val transport = if (protocol == "masque") "MASQUE · ${if (h2) "HTTP/2" else "HTTP/3"}"
-                    else protocol.uppercase(Locale.US)
-                val ipLabel = ip.uppercase(Locale.US)
-                subtitle = "$transport · $scan scan · $ipLabel$autoSuffix"
-                engine = "Aether engine · $transport · $scan scan · $ipLabel"
-                route = when (modeKey) {
-                    "aether-tor" -> "Device → WARP → Tor → Internet"
-                    "tor-aether" -> "Device → Tor → WARP → Internet"
-                    else -> "Device → WARP → Internet"
-                }
+                hops.orEmpty().filter { it.isNotBlank() }.joinToString(" → ") {
+                    if (it.trim() == "proton") "Proton" else engineLabel(it)
+                }.ifEmpty { "Engine chain" }
             }
-            "proton" -> {
-                title = "Proton VPN"
-                subtitle = "WireGuard tunnel$autoSuffix"
-                engine = "Proton WireGuard · in-tunnel agent"
-                route = "Device → Proton VPN → Internet"
+            backend == "aether" -> when (mode) {
+                "aether-tor" -> "Aether → Tor"
+                "tor-aether" -> "Tor → Aether"
+                else -> "Aether WARP"
             }
-            "psiphon" -> {
-                val region = cfg?.optString("psiphon_region")?.takeIf { it.isNotBlank() }
-                    ?: "Automatic region"
-                val proto = cfg?.optString("psiphon_protocol")?.takeIf { it.isNotBlank() } ?: "auto"
-                title = "Psiphon"
-                subtitle = "$region · $proto protocol$autoSuffix"
-                engine = "Psiphon tunnel core"
-                route = "Device → Psiphon network → Internet"
-            }
-            "xray", "sing-box" -> {
-                val label = engineLabel(backend)
-                title = label
-                subtitle = "Personal server library$autoSuffix"
-                engine = "$label core · selected server"
-                route = "Device → $label server → Internet"
-            }
-            else -> {
-                val label = engineLabel(backend)
-                title = label
-                subtitle = "Secure tunnel active$autoSuffix"
-                engine = label
-                route = "Device → $label → Internet"
-            }
+            backend == "tor" && snap?.optJSONObject("bridges")?.optBoolean("active") == true -> "Tor · Bridge"
+            else -> engineLabel(backend)
         }
-        val finalSubtitle = if (ready) subtitle else when {
-            blocked -> "Slow connection · retrying$autoSuffix"
-            fraction > 0 -> "Connecting · $fraction%$autoSuffix"
-            else -> "Connecting…$autoSuffix"
+        return if (backend != "auto" && snap.text("auto_route") != null) "Auto · $route" else route
+    }
+
+    private fun currentModel(snap: JSONObject?, rates: String?): VpnModel {
+        val state = snap.text("state")
+        val blocked = state == "blocked" || snap?.optBoolean("blocked") == true
+        val ready = state == "ready" && !blocked
+        val progress = ((snap?.optDouble("bootstrap_fraction", 0.0) ?: 0.0) * 100)
+            .toInt().coerceIn(0, 100)
+        if (!ready) connectedAt = 0L
+        else if (connectedAt == 0L) connectedAt = System.currentTimeMillis()
+        val label = when {
+            blocked -> "Blocked"
+            ready -> "Connected"
+            else -> "Connecting"
         }
-        val stateLabel = when {
-            ready -> "CONNECTED"
-            blocked -> "BLOCKED"
-            else -> "CONNECTING"
+        val detail = when {
+            blocked -> "Route unavailable"
+            ready -> rates ?: "Tunnel active"
+            progress in 1..99 -> "Establishing tunnel · $progress%"
+            else -> "Establishing tunnel…"
         }
-        val startedAt = snap?.optLong("started_at", 0L) ?: 0L
-        val uptime = if (startedAt > 0) {
-            formatDuration(System.currentTimeMillis() / 1000 - startedAt)
-        } else {
-            "--:--"
-        }
-        return VpnModel(
-            title = title,
-            subtitle = finalSubtitle,
-            state = stateLabel,
-            ready = ready,
-            progress = fraction,
-            indeterminate = snap == null || fraction <= 0,
-            engine = engine,
-            route = route,
-            proxy = socks,
-            down = if (lastTick > 0) formatRate(downRate) else "—",
-            up = if (lastTick > 0) formatRate(upRate) else "—",
-            uptime = uptime,
-        )
+        return VpnModel(routeLabel(snap), label, detail, connectedAt,
+            if (ready || blocked) null else progress)
     }
 
     private fun engineLabel(raw: String): String = when (raw.trim().lowercase(Locale.US)) {
@@ -660,14 +534,5 @@ class DuruVpnService : VpnService() {
         }
         return if (unit == 0) "${value.toLong()} ${units[unit]}"
         else String.format(Locale.US, "%.1f %s", value, units[unit])
-    }
-
-    private fun formatDuration(totalSeconds: Long): String {
-        val seconds = totalSeconds.coerceAtLeast(0)
-        val hours = seconds / 3600
-        val minutes = (seconds % 3600) / 60
-        val secs = seconds % 60
-        return if (hours > 0) String.format(Locale.US, "%d:%02d:%02d", hours, minutes, secs)
-        else String.format(Locale.US, "%02d:%02d", minutes, secs)
     }
 }

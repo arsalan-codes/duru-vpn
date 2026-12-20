@@ -1,20 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="notif_text">#FFF4F5F9</color>
-    <color name="notif_text_dim">#FFA8B6CC</color>
-    <color name="notif_panel">#16FFFFFF</color>
-    <color name="notif_panel_stroke">#24FFFFFF</color>
-    <color name="notif_divider">#1FFFFFFF</color>
     <color name="notif_accent">#FF60A5FA</color>
-    <color name="notif_ok_bg">#2634D399</color>
-    <color name="notif_ok_text">#FF6EE7B7</color>
-    <color name="notif_wait_bg">#2660A5FA</color>
-    <color name="notif_wait_text">#FF93C5FD</color>
-    <color name="notif_stop_bg">#26FB7185</color>
-    <color name="notif_stop_text">#FFFDA4AF</color>
-    <color name="notif_stop_stroke">#59FB7185</color>
-    <color name="notif_progress_start">#FF0F8FE6</color>
-    <color name="notif_progress_end">#FF2DD4BF</color>
-    <color name="notif_icon_start">#FF0F8FE6</color>
-    <color name="notif_icon_end">#FF2DD4BF</color>
 </resources>
