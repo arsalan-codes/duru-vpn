@@ -17,7 +17,7 @@ jobs:
     name: Linux package (x86_64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install Linux build dependencies
         run: |
@@ -31,14 +31,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: linux
           workspaces: |
             . -> target
             ui/src-tauri -> ui/src-tauri/target
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -51,7 +51,17 @@ jobs:
           cargo test --locked
           (cd ui/src-tauri && cargo test --locked)
 
-      - uses: actions/setup-go@v6
+      - name: Audit npm dependencies
+        continue-on-error: true
+        run: (cd ui && npm audit --omit=dev --audit-level=high)
+
+      - name: Audit Rust dependencies
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26.10'
           cache: false
@@ -72,7 +82,7 @@ jobs:
           PKGREL="$PKGREL" packaging/arch/build-release.sh
           ls -lh release
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-package
           path: |
@@ -84,15 +94,21 @@ jobs:
     name: Android APK (arm64-v8a)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check Android VPN sources against release overlays
         run: |
           for file in packaging/android/java/dev/torbor/app/*.kt; do
             diff -u "$file" "ui/src-tauri/gen/android/app/src/main/java/dev/torbor/app/${file##*/}"
           done
+          while IFS= read -r -d '' file; do
+            rel="${file#packaging/android/res/}"
+            target="ui/src-tauri/gen/android/app/src/main/res/$rel"
+            [[ -f "$target" ]] || { echo "missing generated resource: $target" >&2; exit 1; }
+            diff -u "$file" "$target"
+          done < <(find packaging/android/res -type f -print0)
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "17"
@@ -104,20 +120,20 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: android
           workspaces: |
             . -> target
             ui/src-tauri -> ui/src-tauri/target
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: >-
             platform-tools
@@ -154,7 +170,7 @@ jobs:
             ui/src-tauri/gen/android/build.gradle.kts \
             ui/src-tauri/gen/android/buildSrc/build.gradle.kts
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26.10'
           cache: false
@@ -174,7 +190,7 @@ jobs:
           packaging/android/ci-build.sh packaging/android/build-release.sh
           ls -lh release
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-apk
           path: release/torbor-*.apk
@@ -185,14 +201,14 @@ jobs:
     needs: [linux, android]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux-package
           path: artifacts/linux
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: android-apk
           path: artifacts/android
@@ -205,7 +221,7 @@ jobs:
           (cd release && sha256sum *.pkg.tar.zst *.apk | sort -k2 > SHA256SUMS)
           cat release/SHA256SUMS
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: torbor-release
           path: release/*

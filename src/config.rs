@@ -38,6 +38,17 @@ pub struct Config {
     pub(crate) auto_route: Option<String>,
 }
 
+impl Config {
+    /// Return a copy with credentials masked for printing to a terminal or log.
+    pub fn redacted(&self) -> Self {
+        let mut copy = self.clone();
+        if copy.socks.password.is_some() {
+            copy.socks.password = Some("<redacted>".to_owned());
+        }
+        copy
+    }
+}
+
 /// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
 /// `aether` runs the bundled Aether engine (Cloudflare WARP MASQUE/WireGuard,
 /// optionally chained with Tor).
@@ -265,7 +276,7 @@ pub struct TorConfig {
     pub prewarm: bool,
     /// host:port used to warm each lane.
     pub prewarm_target: String,
-    /// Optional exit country (not applied yet).
+    /// Optional ISO 3166-1 alpha-2 exit country (for example "NL").
     pub exit_country: Option<String>,
     /// User-supplied bridge lines ("Bridge obfs4 ..." etc.). Combined with
     /// the built-in Tor Browser bridges when `bridges.include_builtin` is on.
@@ -676,6 +687,13 @@ impl Config {
         self.tor.connect_attempts = self.tor.connect_attempts.clamp(1, 8);
         self.tor.request_timeout_s = self.tor.request_timeout_s.clamp(5, 600);
         self.tor.request_max_retries = self.tor.request_max_retries.clamp(1, 64);
+        self.tor.exit_country = clean_opt(self.tor.exit_country.take())
+            .map(|code| code.trim().to_ascii_uppercase());
+        if let Some(code) = &self.tor.exit_country {
+            if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_uppercase()) {
+                bail!("tor.exit_country must be a two-letter country code such as NL");
+            }
+        }
 
         let (host, port) = split_target(&self.tor.prewarm_target)
             .context("tor.prewarm_target must be in host:port form")?;
@@ -910,5 +928,33 @@ aether_peer = "--help"
 "#;
         let mut cfg: Config = toml::from_str(raw).unwrap();
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn redacted_config_hides_the_socks_password() {
+        let mut cfg = Config::default();
+        cfg.socks.username = "alice".to_owned();
+        cfg.socks.password = Some("super-secret".to_owned());
+        let safe = cfg.redacted();
+        assert_eq!(safe.socks.password.as_deref(), Some("<redacted>"));
+        assert_eq!(safe.socks.username, "alice");
+        assert_eq!(cfg.socks.password.as_deref(), Some("super-secret"));
+    }
+
+    #[test]
+    fn exit_country_is_validated_and_normalized() {
+        let mut cfg: Config = toml::from_str("[tor]\nexit_country = \" nl \"\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.tor.exit_country.as_deref(), Some("NL"));
+
+        let mut cfg: Config = toml::from_str("[tor]\nexit_country = \"nld\"\n").unwrap();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg: Config = toml::from_str("[tor]\nexit_country = \"1!\"\n").unwrap();
+        assert!(cfg.validate().is_err());
+
+        let mut cfg: Config = toml::from_str("[tor]\nexit_country = \"\"\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.tor.exit_country, None);
     }
 }

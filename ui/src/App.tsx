@@ -7,6 +7,13 @@ import { Spinner, Toast } from "./components/ui";
 import { engineInfo, errorText, parseListen } from "./format";
 import { Icon } from "./icons";
 import { translate as t } from "./i18n";
+import {
+  applyTheme,
+  saveTheme,
+  storedTheme,
+  watchSystemTheme,
+  type ThemeMode,
+} from "./theme";
 
 import { Dashboard } from "./pages/Dashboard";
 import { LogsPage } from "./pages/Logs";
@@ -36,6 +43,18 @@ export default function App() {
   const [exitError, setExitError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => storedTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+    if (theme !== "system") return;
+    return watchSystemTheme(() => applyTheme("system"));
+  }, [theme]);
+
+  const changeTheme = useCallback((mode: ThemeMode) => {
+    saveTheme(mode);
+    setTheme(mode);
+  }, []);
 
   const [editingText, setEditingText] = useState(false);
   const [closePending, setClosePending] = useState(false);
@@ -442,6 +461,8 @@ export default function App() {
                 onDiscard={discard}
                 onOpenConfig={() => void openConfig()}
                 onCopied={handleCopied}
+                theme={theme}
+                onTheme={changeTheme}
               />
             )}
             {page === "logs" && (

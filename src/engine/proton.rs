@@ -193,6 +193,8 @@ pub fn check_profile(cfg: &Config) -> Result<()> {
 
 pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     let profile = read_profile(&cfg)?;
+    // Best-effort preflight for a clear error: the engine owns the real bind,
+    // so this listener is intentionally dropped before spawning it.
     std::net::TcpListener::bind(cfg.socks.listen).context("Proton port already in use")?;
     let mut cmd = Command::new(super::aether::find_binary(&cfg)?);
     cmd.arg("--torbor-proton").arg(cfg.socks.listen.to_string());

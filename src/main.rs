@@ -25,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
             let mut cfg = config::Config::load(&path)
                 .with_context(|| format!("configuration is invalid: {}", path.display()))?;
             apply_tun_override(&mut cfg, &args);
-            println!("{cfg:#?}");
+            println!("{:#?}", cfg.redacted());
             Ok(())
         }
         cli::Command::Recover => engine::tun::recover().await,

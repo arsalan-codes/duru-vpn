@@ -98,6 +98,7 @@ export interface Settings {
   connect_timeout_s: number;
   connect_attempts: number;
   prewarm: boolean;
+  exit_country: string | null;
   socks_listen: string;
   log_targets: boolean;
   tun_enabled: boolean;

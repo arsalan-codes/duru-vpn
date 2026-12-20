@@ -134,6 +134,7 @@
   height: 5px;
   border-radius: 50%;
   background: var(--hero-accent);
+  box-shadow: 0 0 0 3px rgba(10, 140, 255, 0.15);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--hero-accent) 15%, transparent);
 }
 
@@ -1519,6 +1520,7 @@
 
 .app-compact .hero {
   border-radius: 24px;
+  border-color: var(--border);
   border-color: color-mix(in srgb, var(--hero-accent, var(--violet)) 16%, transparent);
   box-shadow: 0 22px 48px -28px rgba(0, 0, 0, 0.95),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);

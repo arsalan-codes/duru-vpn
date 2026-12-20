@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use arti_client::{DataStream, StreamPrefs, TorClient};
+use arti_client::{CountryCode, DataStream, StreamPrefs, TorClient};
 use tracing::{debug, info, warn};
 
 use super::runtime::EngineRuntime;
@@ -19,12 +19,19 @@ pub struct LaneSet {
 
 impl LaneSet {
     pub fn new(count: usize) -> Self {
+        Self::with_exit_country(count, None)
+    }
+
+    pub fn with_exit_country(count: usize, exit_country: Option<CountryCode>) -> Self {
         let count = count.clamp(1, 16);
         let mut prefs = Vec::with_capacity(count);
         for _ in 0..count {
             let mut lane = StreamPrefs::default();
             if count > 1 {
                 lane.new_isolation_group();
+            }
+            if let Some(country) = exit_country {
+                lane.exit_country(country);
             }
             prefs.push(lane);
         }
@@ -230,5 +237,16 @@ mod tests {
     fn lane_selection_is_stable() {
         let lanes = LaneSet::new(8);
         assert_eq!(lanes.lane_for("example.com"), lanes.lane_for("EXAMPLE.com"));
+    }
+
+    #[test]
+    fn exit_country_applies_to_every_lane_preference() {
+        let country: CountryCode = "NL".parse().unwrap();
+        let lanes = LaneSet::with_exit_country(3, Some(country));
+        assert_eq!(lanes.len(), 3);
+        // Every lane pref must carry the country; building the set must not panic.
+        for lane in 0..lanes.len() {
+            assert!(format!("{:?}", lanes.prefs(lane)).contains("NL"));
+        }
     }
 }

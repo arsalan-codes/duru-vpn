@@ -48,6 +48,8 @@ request_timeout_s = 20
 request_max_retries = 3
 prewarm = true
 prewarm_target = "example.com:443"
+# Prefer Tor exits from one country (ISO 3166-1 alpha-2, e.g. "NL").
+# exit_country = "NL"
 
 [engine]
 # "auto" compares available engines. Select "tor" for Tor-only routing.
@@ -211,6 +213,8 @@ struct Settings {
     connect_timeout_s: u64,
     connect_attempts: usize,
     prewarm: bool,
+    #[serde(default)]
+    exit_country: Option<String>,
     socks_listen: String,
     log_targets: bool,
     tun_enabled: bool,
@@ -329,6 +333,7 @@ impl Default for Settings {
             connect_timeout_s: 20,
             connect_attempts: 2,
             prewarm: true,
+            exit_country: None,
             socks_listen: "127.0.0.1:19050".to_owned(),
             log_targets: false,
             tun_enabled: false,
@@ -494,13 +499,36 @@ fn resolve_config() -> Result<PathBuf, String> {
     }
 
     let user = user_config_path();
-    if !user.is_file() {
+    if user.is_file() {
+        // Tighten legacy permissive config files that may hold a SOCKS password.
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(&user) {
+            if meta.permissions().mode() & 0o077 != 0 {
+                let _ = fs::set_permissions(&user, fs::Permissions::from_mode(0o600));
+            }
+        }
+    } else {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         if let Some(parent) = user.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
         }
-        fs::write(&user, DEFAULT_CONFIG)
-            .map_err(|err| format!("failed to create {}: {err}", user.display()))?;
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&user)
+        {
+            Ok(mut file) => {
+                file.write_all(DEFAULT_CONFIG.as_bytes())
+                    .map_err(|err| format!("failed to write {}: {err}", user.display()))?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!("failed to create {}: {err}", user.display()));
+            }
+        }
     }
     Ok(user)
 }
@@ -572,6 +600,11 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         if let Some(prewarm) = tor.get("prewarm").and_then(toml::Value::as_bool) {
             settings.prewarm = prewarm;
         }
+        settings.exit_country = tor
+            .get("exit_country")
+            .and_then(toml::Value::as_str)
+            .map(|code| code.trim().to_ascii_uppercase())
+            .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()));
     }
 
     if let Some(listen) = root
@@ -1236,6 +1269,18 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         tor["connect_timeout_s"] = value(settings.connect_timeout_s.clamp(3, 300) as i64);
         tor["connect_attempts"] = value(settings.connect_attempts.clamp(1, 8) as i64);
         tor["prewarm"] = value(settings.prewarm);
+        let exit_country = settings
+            .exit_country
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_uppercase)
+            .filter(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()));
+        match exit_country {
+            Some(code) => tor["exit_country"] = value(code),
+            None => {
+                tor.remove("exit_country");
+            }
+        }
 
         let socks = ensure_table(&mut document, "socks")?;
         socks["listen"] = value(listen.to_string());
@@ -1413,9 +1458,9 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
 
     let result = (|| -> std::io::Result<()> {
         file.write_all(serialized.as_bytes())?;
-        if let Ok(metadata) = fs::metadata(path) {
-            file.set_permissions(fs::Permissions::from_mode(metadata.permissions().mode()))?;
-        }
+        // The configuration can hold the SOCKS password, so never keep a
+        // permissive mode inherited from an older file.
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
         fs::rename(&temporary, path)
     })();
@@ -1999,6 +2044,7 @@ mod tests {
             connect_timeout_s: 25,
             connect_attempts: 3,
             prewarm: false,
+            exit_country: Some("nl".to_owned()),
             socks_listen: "127.0.0.1:19050".to_owned(),
             log_targets: true,
             tun_enabled: true,
@@ -2052,6 +2098,8 @@ mod tests {
         assert_eq!(read.connect_timeout_s, 25);
         assert_eq!(read.connect_attempts, 3);
         assert!(!read.prewarm);
+        assert_eq!(read.exit_country.as_deref(), Some("NL"));
+        assert_eq!(parsed["tor"]["exit_country"].as_str(), Some("NL"));
         assert_eq!(read.socks_listen, "127.0.0.1:19050");
         assert!(read.log_targets);
         assert!(read.tun_enabled);

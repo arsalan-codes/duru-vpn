@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Torbor",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "identifier": "dev.torbor.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -23,12 +23,13 @@
         "decorations": false,
         "transparent": false,
         "theme": "Light",
-        "backgroundColor": "#f2f3f8",
+        "backgroundColor": "#edf4fc",
         "titleBarStyle": "Visible"
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost blob: data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420 http://127.0.0.1:1420; object-src 'none'; base-uri 'self'"
     }
   },
   "bundle": {
@@ -39,7 +40,7 @@
     "longDescription": "Torbor routes TCP traffic through the Tor network with a local SOCKS5 front-end, isolated circuit lanes and an embeddable Arti engine.",
     "android": {
       "minSdkVersion": 26,
-      "versionCode": 14
+      "versionCode": 15
     },
     "icon": [
       "icons/icon.png",

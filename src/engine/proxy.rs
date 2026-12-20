@@ -400,9 +400,13 @@ mod tests {
             cfg.paths.data_dir =
                 std::env::temp_dir().join(format!("torbor-sample-{}-{kind}", std::process::id()));
             let server = if x {
-                json!({"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":1}]}})
+                json!({
+                    "protocol": "shadowsocks",
+                    "settings": {"servers": [{"address": "127.0.0.1", "port": 1, "method": "aes-128-gcm", "password": "x"}]},
+                    "streamSettings": {"network": "tcp", "security": "none"}
+                })
             } else {
-                json!({"type":"socks","server":"127.0.0.1","server_port":1})
+                json!({"type": "shadowsocks", "server": "127.0.0.1", "server_port": 1, "method": "aes-128-gcm", "password": "x"})
             };
             let lib = manage(cfg.clone(), kind, "add", server.to_string(), [0, 0])
                 .await

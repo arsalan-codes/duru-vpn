@@ -10,7 +10,13 @@ use tokio::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::const_new(());
 const API: &str = "https://api.github.com/repos/arsalan-codes/torbor/issues";
+const USER_API: &str = "https://api.github.com/user";
 const TITLE: &str = "Torbor automatic diagnostics";
+fn issue_belongs_to(issue: &Value, login: &str) -> bool {
+    issue["title"].as_str() == Some(TITLE)
+        && issue["user"]["login"].as_str() == Some(login)
+        && issue["pull_request"].is_null()
+}
 const CATEGORIES: [(&str, &[&str]); 12] = [
     ("Timeout", &["timeout", "timed out"]),
     (
@@ -167,6 +173,27 @@ impl Preferences {
             .timeout(Duration::from_secs(12))
             .build()?;
         let request = if let Some(id) = self.issue {
+            // The issue number is stored locally, so verify the target is still
+            // the token owner's own diagnostics issue before editing it.
+            let me = client
+                .get(USER_API)
+                .bearer_auth(&self.token)
+                .send()
+                .await?;
+            ensure!(me.status().is_success(), "GitHub declined the report");
+            let me: Value = me.json().await?;
+            let login = me["login"].as_str().context("Missing account login")?;
+            let existing = client
+                .get(format!("{API}/{id}"))
+                .bearer_auth(&self.token)
+                .send()
+                .await?;
+            ensure!(existing.status().is_success(), "GitHub declined the report");
+            let existing: Value = existing.json().await?;
+            ensure!(
+                issue_belongs_to(&existing, login),
+                "Refusing to edit an unexpected issue"
+            );
             client
                 .patch(format!("{API}/{id}"))
                 .json(&json!({"body":self.body()}))
@@ -178,7 +205,11 @@ impl Preferences {
         let res = request.bearer_auth(&self.token).send().await?;
         ensure!(res.status().is_success(), "GitHub declined the report");
         let payload: Value = res.json().await?;
-        payload["number"].as_u64().context("Missing issue number")
+        let number = payload["number"].as_u64().context("Missing issue number")?;
+        if let Some(id) = self.issue {
+            ensure!(number == id, "GitHub updated an unexpected issue");
+        }
+        Ok(number)
     }
 }
 pub async fn manage(
@@ -279,6 +310,21 @@ mod tests {
                 && p.body().contains("DNS 1")
         );
     }
+    #[test]
+    fn only_own_diagnostics_issues_are_edited() {
+        let issue = json!({"title": TITLE, "user": {"login": "alice"}});
+        assert!(issue_belongs_to(&issue, "alice"));
+        assert!(!issue_belongs_to(&issue, "mallory"));
+        assert!(!issue_belongs_to(
+            &json!({"title": "Another issue", "user": {"login": "alice"}}),
+            "alice"
+        ));
+        assert!(!issue_belongs_to(
+            &json!({"title": TITLE, "user": {"login": "alice"}, "pull_request": {}}),
+            "alice"
+        ));
+    }
+
     #[tokio::test]
     async fn no_opt_in_no_storage_or_upload() {
         let dir = std::env::temp_dir().join(format!("torbor-feedback-{}", std::process::id()));

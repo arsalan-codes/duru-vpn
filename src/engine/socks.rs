@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use arti_client::TorClient;
 use tokio::io::{copy_bidirectional_with_sizes, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::config::{Config, ConnectMode};
 
@@ -14,6 +14,35 @@ use super::lanes::LaneSet;
 use super::runtime::EngineRuntime;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Upper bound on concurrent relay sessions so a local or LAN client cannot
+/// exhaust file descriptors or memory.
+const MAX_SESSIONS: usize = 512;
+/// Pause after a failed `accept()` (e.g. EMFILE/ENFILE) to avoid a busy loop.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    let mut diff = left.len() ^ right.len();
+    let max = left.len().max(right.len());
+    for i in 0..max {
+        let a = left.get(i).copied().unwrap_or(0);
+        let b = right.get(i).copied().unwrap_or(0);
+        diff |= usize::from(a ^ b);
+    }
+    diff == 0
+}
+
+fn credentials_match(
+    username: &[u8],
+    password: &[u8],
+    expected_user: &[u8],
+    expected_pass: &[u8],
+) -> bool {
+    // Evaluate both comparisons unconditionally and combine without
+    // short-circuiting so timing does not reveal which field was wrong.
+    let user_ok = constant_time_eq(username, expected_user);
+    let pass_ok = constant_time_eq(password, expected_pass);
+    user_ok & pass_ok
+}
 
 pub struct Server {
     client: Arc<TorClient<EngineRuntime>>,
@@ -44,15 +73,28 @@ impl Server {
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let (socket, _peer) = accepted
-                        .context("failed to accept a SOCKS connection")?;
-                    while sessions.try_join_next().is_some() {}
-                    let server = self.clone();
-                    sessions.spawn(async move {
-                        if let Err(err) = server.handle(socket).await {
-                            debug!(error = %err, "SOCKS session closed with an error");
+                    match accepted {
+                        Ok((socket, _peer)) => {
+                            while sessions.try_join_next().is_some() {}
+                            if sessions.len() >= MAX_SESSIONS {
+                                drop(socket);
+                                debug!(limit = MAX_SESSIONS, "SOCKS session limit reached");
+                                continue;
+                            }
+                            let server = self.clone();
+                            sessions.spawn(async move {
+                                if let Err(err) = server.handle(socket).await {
+                                    debug!(error = %err, "SOCKS session closed with an error");
+                                }
+                            });
                         }
-                    });
+                        Err(err) => {
+                            // A transient accept failure (EMFILE, ECONNABORTED,
+                            // ...) must not tear down the whole SOCKS listener.
+                            warn!(error = %err, "failed to accept a SOCKS connection");
+                            tokio::time::sleep(ACCEPT_BACKOFF).await;
+                        }
+                    }
                 }
                 Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
             }
@@ -154,7 +196,12 @@ impl Server {
         let password = read_socks_bytes(socket, password_len[0] as usize).await?;
 
         let expected = self.password.as_deref().unwrap_or_default();
-        let ok = username == self.cfg.socks.username.as_bytes() && password == expected.as_bytes();
+        let ok = credentials_match(
+            &username,
+            &password,
+            self.cfg.socks.username.as_bytes(),
+            expected.as_bytes(),
+        );
 
         socket
             .write_all(&[0x01, u8::from(!ok)])
@@ -240,4 +287,18 @@ async fn send_reply(socket: &mut TcpStream, code: u8) -> Result<()> {
         .write_all(&[0x05, code, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_require_both_fields_to_match() {
+        assert!(credentials_match(b"torbor", b"secret", b"torbor", b"secret"));
+        assert!(!credentials_match(b"other", b"secret", b"torbor", b"secret"));
+        assert!(!credentials_match(b"torbor", b"wrong", b"torbor", b"secret"));
+        assert!(!credentials_match(b"", b"", b"torbor", b"secret"));
+        assert!(!credentials_match(b"torbor-longer", b"secret", b"torbor", b"secret"));
+    }
 }

@@ -21,6 +21,8 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [x] Aether engine: Cloudflare WARP over MASQUE (HTTP/3, HTTP/2) or WireGuard, plus `Aether → Tor` and `Tor → Aether` chains, on Linux and Android
 - [x] Android app exclusions and Linux TUN IP/CIDR exclusions
 - [x] Psiphon, Xray, sing-box, Proton VPN WireGuard profiles and ordered two- or three-engine chains
+- [x] Speedify-inspired light, dark and system themes, applied instantly and saved per device
+- [x] Rich Android VPN notification with live route, progress, transfer rates and disconnect action
 - [ ] Privilege-separated system daemons
 - [ ] C Tor backend for Conflux (decision pending benchmarks)
 
@@ -64,7 +66,8 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 ```
 
 - **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
-- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Xray, sing-box, Proton VPN or Chain), lanes, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Xray, sing-box, Proton VPN or Chain), lanes, exit country, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Appearance:** light, dark or follow-system theme with a Speedify-inspired palette, applied live and remembered on the device.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
@@ -248,12 +251,12 @@ To schedule maintenance on a headless machine, run `torbor bridges --daily --con
 
 ## Android
 
-The Android release is `torbor-0.8.5-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android release is `torbor-0.8.6-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.8.5-arm64-v8a.apk
+adb install -r release/torbor-0.8.6-arm64-v8a.apk
 ```
 
 Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. While connected, the ongoing notification is updated every second with the active route and engine (Tor, Aether, Proton VPN, Psiphon, Xray, sing-box or chains), bootstrap progress, live download/upload rates, uptime, bridge details and the local proxy address, with a one-tap **Disconnect** action. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -293,12 +296,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.8.5-1-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.8.6-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.5-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.6-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -330,6 +333,7 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 | --- | --- |
 | `tor.lanes` | Isolated circuit pools (1–16) |
 | `tor.connect_mode` | `optimistic` or `strict` |
+| `tor.exit_country` | Prefer exits from an ISO 3166-1 alpha-2 country (e.g. `NL`) |
 | `tor.connect_timeout_s` | Per-attempt stream timeout |
 | `tor.connect_attempts` | Failover attempts across lanes |
 | `tor.prewarm` | Build one circuit per lane at startup |

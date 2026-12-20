@@ -231,7 +231,7 @@ const en = {
   "settings.soon": "Soon",
   "settings.exitCountry": "Exit country",
   "settings.exitCountry.desc":
-    "Restrict exits to a country. Coming with the geoip tuning phase.",
+    "Optional two-letter ISO country code (for example NL) to prefer Tor exits from that country. Leave blank for any exit.",
   "settings.bridges": "Bridges & transports",
   "settings.bridges.desc":
     "obfs4, WebTunnel and Snowflake support is being wired up.",

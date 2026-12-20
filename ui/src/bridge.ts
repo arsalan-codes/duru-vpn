@@ -324,6 +324,7 @@ const defaultSettings: Settings = {
   connect_timeout_s: 20,
   connect_attempts: 2,
   prewarm: true,
+  exit_country: null,
   socks_listen: "127.0.0.1:19050",
   log_targets: false,
   tun_enabled: false,

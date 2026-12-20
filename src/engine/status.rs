@@ -315,15 +315,72 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
 
 pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create {}", parent.display()))?;
+        ensure_private_dir(parent)?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let bytes = serde_json::to_vec_pretty(snapshot)?;
-    std::fs::write(&tmp, bytes).with_context(|| format!("failed to write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("failed to replace {}", path.display()))?;
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("status.json");
+    let tmp = path.with_file_name(format!(".{stem}.tmp.{}.{unique}", std::process::id()));
+
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .with_context(|| format!("failed to create {}", tmp.display()))?;
+    let write_result = file.write_all(&bytes);
+    drop(file);
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("failed to write {}", tmp.display()));
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("failed to replace {}", path.display()));
+    }
     Ok(())
+}
+
+/// Create the status directory with private permissions, or verify that an
+/// existing one is a real directory owned by this user. This keeps other local
+/// users from pre-creating `/tmp/torbor-<uid>` as a symlink or shared folder.
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let verify = |dir: &Path| -> Result<()> {
+        let meta = std::fs::symlink_metadata(dir)
+            .with_context(|| format!("failed to inspect {}", dir.display()))?;
+        if !meta.file_type().is_dir() {
+            anyhow::bail!("{} exists but is not a directory", dir.display());
+        }
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid {
+            anyhow::bail!("{} is owned by another user", dir.display());
+        }
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed to secure {}", dir.display()))?;
+        Ok(())
+    };
+
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => verify(dir),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("failed to create {}", dir.display()))?;
+            verify(dir)
+        }
+        Err(err) => Err(err).with_context(|| format!("failed to inspect {}", dir.display())),
+    }
 }
 
 #[cfg(test)]
@@ -373,5 +430,74 @@ mod tests {
         drop(guard);
         assert!(!path.exists(), "status file must disappear with its writer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_creates_private_status_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "torbor-status-private-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("run");
+        let path = dir.join("status.json");
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "pid": 1,
+            "running": true,
+            "state": "ready",
+            "started_at": 0,
+            "updated_at": 0,
+            "bootstrap_fraction": 1.0,
+            "bootstrap_ready": true,
+            "blocked": false,
+            "mode": "optimistic",
+            "lanes": 1,
+            "socks": "127.0.0.1:19050"
+        }))
+        .unwrap();
+
+        write_atomic(&path, &snapshot).unwrap();
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"ready\""));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn write_atomic_rejects_a_symlinked_status_directory() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!(
+            "torbor-status-symlink-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let real = base.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.join("run");
+        symlink(&real, &link).unwrap();
+        let path = link.join("status.json");
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "pid": 1,
+            "running": true,
+            "state": "ready",
+            "started_at": 0,
+            "updated_at": 0,
+            "bootstrap_fraction": 1.0,
+            "bootstrap_ready": true,
+            "blocked": false,
+            "mode": "optimistic",
+            "lanes": 1,
+            "socks": "127.0.0.1:19050"
+        }))
+        .unwrap();
+        assert!(write_atomic(&path, &snapshot).is_err());
+        assert!(!real.join("status.json").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

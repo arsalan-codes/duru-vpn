@@ -23,18 +23,20 @@ OUT=${OUT:-$ROOT/release}
 GEN="$ROOT/ui/src-tauri/gen/android"
 MAIN="$GEN/app/src/main"
 
+for var in JAVA_HOME ANDROID_HOME NDK_HOME TORBOR_KEYSTORE_PASSWORD TORBOR_KEY_PASSWORD; do
+  [[ -n "${!var:-}" ]] || { echo "$var must be set" >&2; exit 1; }
+done
 for var in JAVA_HOME ANDROID_HOME NDK_HOME; do
-  [[ -n "${!var:-}" && -d "${!var}" ]] || { echo "$var is not set or is not a directory" >&2; exit 1; }
+  [[ -d "${!var}" ]] || { echo "$var is not a directory" >&2; exit 1; }
 done
 export PATH="$JAVA_HOME/bin:$PATH"
 export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$NDK_HOME}
 export CI=${CI:-1}
 
 TORBOR_KEYSTORE=${TORBOR_KEYSTORE:-$HOME/.android/torbor-release.keystore}
-TORBOR_KEYSTORE_PASSWORD=${TORBOR_KEYSTORE_PASSWORD:-torbor-release}
 TORBOR_KEY_ALIAS=${TORBOR_KEY_ALIAS:-torbor}
-TORBOR_KEY_PASSWORD=${TORBOR_KEY_PASSWORD:-torbor-release}
 [[ -f "$TORBOR_KEYSTORE" ]] || { echo "keystore not found: $TORBOR_KEYSTORE" >&2; exit 1; }
+export TORBOR_KEYSTORE_PASSWORD TORBOR_KEY_PASSWORD
 
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "apksigner not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
@@ -78,8 +80,8 @@ APK="$OUT/torbor-$VERSION-arm64-v8a.apk"
 "$BUILD_TOOLS/apksigner" sign \
   --ks "$TORBOR_KEYSTORE" \
   --ks-key-alias "$TORBOR_KEY_ALIAS" \
-  --ks-pass "pass:$TORBOR_KEYSTORE_PASSWORD" \
-  --key-pass "pass:$TORBOR_KEY_PASSWORD" \
+  --ks-pass env:TORBOR_KEYSTORE_PASSWORD \
+  --key-pass env:TORBOR_KEY_PASSWORD \
   --out "$APK" \
   "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" verify "$APK"

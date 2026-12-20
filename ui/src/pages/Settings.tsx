@@ -6,6 +6,9 @@ import { backend } from "../bridge";
 import { parseListen } from "../format";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
+import type { ThemeMode } from "../theme";
+import { themeLabel } from "../theme";
+import { AppearancePanel } from "../components/Appearance";
 import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
 import {
   Badge,
@@ -17,7 +20,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance"];
 const engines = ["aether","proton","tor","psiphon",...proxyKinds];
 const routes: string[][] = [];
 for (const first of engines) {
@@ -45,12 +48,16 @@ export function SettingsPage({
   onDiscard,
   onOpenConfig,
   onCopied,
+  theme,
+  onTheme,
 }: {
   initialBypass: boolean;
   onConnectAfterSave: () => void;
   onDone: () => void;
   onLogs: () => void;
   t: Translate;
+  theme: ThemeMode;
+  onTheme: (mode: ThemeMode) => void;
   data: UiState;
   draft: Settings;
   dirty: boolean;
@@ -237,6 +244,8 @@ export function SettingsPage({
             {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
+        <h3>Personalization</h3>
+        <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Diagnostics and support</h3>
         {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
@@ -254,7 +263,8 @@ export function SettingsPage({
         )}
       </div>
       <div className="settings-grid">
-        {panel >= 8 && <Support key={panel} panel={panel} data={data}/>}
+        {panel >= 8 && panel <= 10 && <Support key={panel} panel={panel} data={data}/>}
+        {panel === 11 && <AppearancePanel key={panel} theme={theme} onChange={onTheme}/>}
         {panel === 0 && (
         <section className="card form-card engine-card">
           <div className="card-head">
@@ -592,6 +602,32 @@ export function SettingsPage({
               max={16}
               onChange={(lanes) => onPatch({ lanes })}
             />
+          </div>
+
+          <div className="form-field">
+            <label htmlFor="tor-exit-country" className="field-label">
+              {t("settings.exitCountry")}
+            </label>
+            <input
+              id="tor-exit-country"
+              className="input mono"
+              dir="ltr"
+              maxLength={2}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="auto"
+              value={draft.exit_country ?? ""}
+              onChange={(event) =>
+                onPatch({
+                  exit_country:
+                    event.target.value
+                      .toUpperCase()
+                      .replace(/[^A-Z]/g, "")
+                      .slice(0, 2) || null,
+                })
+              }
+            />
+            <p className="hint">{t("settings.exitCountry.desc")}</p>
           </div>
 
           <div className="form-field">

@@ -55,7 +55,6 @@ async fn run_engine<F>(mut cfg: Config, shutdown: F) -> Result<()>
 where F: Future<Output = ()> + Send + 'static,
 {
     install_crypto_provider();
-    warn_unsupported(&cfg);
     if cfg.tun.enabled && !tun::has_net_admin() {
         anyhow::bail!(
             "TUN mode is enabled, but the engine lacks CAP_NET_ADMIN: run it as root, grant the capability with `sudo setcap cap_net_admin=ep $(command -v torbor)`, or disable TUN mode (`--no-tun` or [tun] enabled = false)"
@@ -150,7 +149,14 @@ where F: Future<Output = ()> + Send + 'static,
             }
         }
 
-        let lanes = Arc::new(lanes::LaneSet::new(cfg.tor.lanes));
+        let exit_country = cfg
+            .tor
+            .exit_country
+            .as_deref()
+            .map(str::parse::<arti_client::CountryCode>)
+            .transpose()
+            .context("invalid tor.exit_country")?;
+        let lanes = Arc::new(lanes::LaneSet::with_exit_country(cfg.tor.lanes, exit_country));
         let _prewarm_guard = if cfg.tor.prewarm {
             let client = client.clone();
             let lanes = lanes.clone();
@@ -476,12 +482,6 @@ fn build_tor_config(cfg: &Config, lines: &[String]) -> Result<TorClientConfig> {
     }
 
     builder.build().context("invalid Tor configuration")
-}
-
-fn warn_unsupported(cfg: &Config) {
-    if cfg.tor.exit_country.is_some() {
-        warn!("tor.exit_country is configured but not applied yet; using Tor's default exit selection");
-    }
 }
 
 async fn shutdown_signal() {

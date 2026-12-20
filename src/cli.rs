@@ -18,6 +18,8 @@ request_timeout_s = 20
 request_max_retries = 3
 prewarm = true
 prewarm_target = "example.com:443"
+# Prefer Tor exits from one country (ISO 3166-1 alpha-2, e.g. "NL").
+# exit_country = "NL"
 
 [socks]
 # Loopback is required unless allow_non_loopback is true.
