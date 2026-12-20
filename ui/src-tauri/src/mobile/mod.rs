@@ -369,7 +369,7 @@ pub async fn stop_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     // A concurrent stop only waits for the owner of this generation; it must
     // never finalize while the engine task may still be unwinding.
     if already_stopping {
-        return tokio::time::timeout(Duration::from_secs(6), wait_settled)
+        return tokio::time::timeout(Duration::from_secs(15), wait_settled)
             .await
             .map_err(|_| "the engine is still stopping".to_owned());
     }
@@ -419,7 +419,7 @@ pub async fn stop_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
             // Most aborts unwind in milliseconds. Wait briefly so the common
             // case returns with a fully settled engine, but never finalize
             // early on timeout.
-            tokio::time::timeout(Duration::from_secs(2), wait_settled)
+            tokio::time::timeout(Duration::from_secs(6), wait_settled)
                 .await
                 .map_err(|_| "the engine is still stopping".to_owned())?;
             if log_stop {

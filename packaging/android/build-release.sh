@@ -52,7 +52,7 @@ install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/torbor/PSIPHON-SOURCE
 
 # Keep the generated Android project in sync with the sources under packaging/.
 cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
-cp "$ROOT"/packaging/android/res/drawable/ic_torbor_vpn.xml "$MAIN/res/drawable/"
+cp -r "$ROOT"/packaging/android/res/. "$MAIN/res/"
 for abi in arm64-v8a; do
   mkdir -p "$MAIN/jniLibs/$abi"
   for so in "$ROOT"/packaging/android/jniLibs/$abi/*.so; do

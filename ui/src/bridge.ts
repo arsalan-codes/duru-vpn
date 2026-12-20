@@ -176,7 +176,7 @@ const tauriBackend: Backend = {
       // engine shutdown never leaves the VPN up (and vice versa).
       const [vpnResult, engineResult] = await Promise.allSettled([
         stopSystemVpn(),
-        call<void>("stop_engine"),
+        stopEngineCommand(),
       ]);
       if (engineResult.status === "rejected") throw engineResult.reason;
       if (vpnResult.status === "rejected") throw vpnResult.reason;
@@ -263,11 +263,33 @@ async function startSystemVpn(epoch: number): Promise<void> {
 
 async function stopSystemVpn(): Promise<void> {
   let status = await call<VpnStatus>("vpn_stop");
-  const deadline = Date.now() + 4_000;
+  const deadline = Date.now() + 12_000;
+  let nextNudge = Date.now() + 1_500;
   while (status.running || status.stopping) {
     if (Date.now() >= deadline) throw new Error("Android VPN is still stopping");
     await sleep(100);
     status = await vpnStatus();
+    if ((status.running || status.stopping) && Date.now() >= nextNudge) {
+      // The service can miss the first stop request during a lifecycle race;
+      // nudge it again while the teardown is still in progress.
+      nextNudge = Date.now() + 1_500;
+      status = await call<VpnStatus>("vpn_stop");
+    }
+  }
+}
+
+/** Retry the in-process engine stop while a previous teardown settles. */
+async function stopEngineCommand(): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    try {
+      await call<void>("stop_engine");
+      return;
+    } catch (error) {
+      const text = errorMessage(error).toLowerCase();
+      if (!text.includes("still stopping") || Date.now() >= deadline) throw error;
+      await sleep(250);
+    }
   }
 }
 

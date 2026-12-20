@@ -1,5 +1,6 @@
 import { serverRows, type Sample, type Feed } from "../servers";
 import { useEffect, useState, useMemo } from "react";
+import { flag } from "../countries";
 import { isTauri, native } from "../bridge";
 import { UpdateCenter } from "./UpdateCenter";
 
@@ -351,12 +352,21 @@ function useRequest() {
   );
   return { run, busy, notice };
 }
+type ProtonServer = {
+  name: string;
+  load?: number;
+  country?: string;
+  city?: string;
+};
 type Login = {
   guest?: boolean;
-  installed?: string;
+  signed_in?: boolean;
+  installed?: string | null;
   code?: string;
-  servers?: string[];
+  servers?: ProtonServer[];
 };
+const serverFlag = (server?: ProtonServer) =>
+  server?.country ? flag(server.country) + " " : "";
 export function ProtonLogin({
   changed,
 }: {
@@ -364,19 +374,31 @@ export function ProtonLogin({
 }) {
   const [state, set] = useState<Login>({}),
     [index, select] = useState(-1),
-    [query, filter] = useState(""),
-    [selected, show] = useState("");
+    [query, filter] = useState("");
   const { run, busy, notice } = useRequest();
   useEffect(() => {
     void native<Login>("proton_account", { action: "status", index: 0 })
       .then(set)
       .catch(() => undefined);
   }, []);
-  const act = (action: string) =>
+  const servers = state.servers ?? [];
+  const installed = state.installed
+    ? servers.find((server) => server.name === state.installed)
+    : undefined;
+  const installedLabel = installed?.name ?? state.installed ?? "";
+  const needle = query.trim().toLowerCase();
+  const visible = servers.filter(
+    (server) =>
+      !needle ||
+      [server.name, server.country, server.city]
+        .filter(Boolean)
+        .some((value) => String(value).toLowerCase().includes(needle)),
+  );
+  const act = (action: string, chosen = index) =>
     run(async () => {
       const s = await native<Login>("proton_account", {
         action,
-        index: Math.max(index, 0),
+        index: action === "select" ? Math.max(chosen, 0) : 0,
       }).catch(async (error) => {
         set(
           await native<Login>("proton_account", { action: "status", index: 0 }),
@@ -386,31 +408,22 @@ export function ProtonLogin({
       set(s);
       select(-1);
       filter("");
-      if (action === "guest") {
-        show(s.installed ?? "");
-        changed(true, true);
-      }
-      if (action === "select") {
-        show(s.servers?.[index] ?? "");
-        changed(true);
-      }
-      if (action === "logout") {
-        show("");
-        changed(false);
-      }
+      if (action === "guest") changed(true, true);
+      if (action === "select" || action === "auto") changed(true);
+      if (action === "logout") changed(false);
     });
+  const choose = () => act(index < 0 ? "auto" : "select");
   return (
     <div className="form-field services">
       <h3>Proton VPN account</h3>
       <p className="hint">
         Experimental device sign-in. Approve only your own code at Proton. Your
-        session token stays in memory. Selecting a server saves its WireGuard
-        profile locally until it expires and backs up any manual profile.
+        session is stored in an owner-only file on this device and stays signed
+        in until you sign out. Selecting a server saves its WireGuard profile
+        locally until it expires and backs up any manual profile.
       </p>
-      {state.guest && (
-        <strong>Guest session · {state.installed || "Choose a server"}</strong>
-      )}
-      {!state.code && !state.servers && (
+      {state.guest && <strong>Guest session</strong>}
+      {!state.code && !state.signed_in && (
         <>
           <p className="hint">
             Guest access requires Proton approval. Torbor picks the least loaded
@@ -446,7 +459,7 @@ export function ProtonLogin({
           </button>
         </>
       )}
-      {(state.code || state.servers) && (
+      {(state.code || state.signed_in || servers.length > 0) && (
         <button
           className="btn btn-quiet"
           disabled={busy}
@@ -455,12 +468,34 @@ export function ProtonLogin({
           {state.code ? "I approved the code" : "Refresh servers"}
         </button>
       )}
-      {state.servers && state.servers.length > 0 && (
+      {installedLabel && (
+        <div className="proton-config">
+          <span className="proton-config-flag" aria-hidden="true">
+            {installed?.country ? flag(installed.country) : "🌐"}
+          </span>
+          <div>
+            <strong>{installedLabel}</strong>
+            <small>
+              {[
+                installed?.city,
+                installed?.load !== undefined ? `${installed.load}% load` : "",
+                "WireGuard profile installed",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </div>
+        </div>
+      )}
+      {servers.length > 0 && (
         <>
+          <label className="field-label" htmlFor="proton-server">
+            Proton VPN server
+          </label>
           <input
             className="input"
             type="search"
-            placeholder="Country or server name"
+            placeholder="Filter by country, city or server name"
             value={query}
             onChange={(e) => {
               filter(e.target.value);
@@ -468,33 +503,40 @@ export function ProtonLogin({
             }}
           />
           <select
+            id="proton-server"
             aria-label="Proton VPN server"
             className="input"
             value={index}
             onChange={(e) => select(Number(e.target.value))}
           >
-            <option value={-1} disabled>
-              Choose a server by load
-            </option>
-            {state.servers.map(
-              (s, i) =>
-                s.toLowerCase().includes(query.toLowerCase()) && (
-                  <option key={i} value={i}>
-                    {s}
-                  </option>
-                ),
-            )}
+            <option value={-1}>⚡ Automatic — best server</option>
+            {visible.map((server) => {
+              const original = servers.indexOf(server);
+              return (
+                <option key={`${server.name}-${original}`} value={original}>
+                  {serverFlag(server)}
+                  {server.name} · {server.load ?? 0}%
+                  {server.city ? ` · ${server.city}` : ""}
+                </option>
+              );
+            })}
           </select>
+          <p className="hint">
+            Automatic re-ranks Proton's current server directory and picks the
+            least loaded eligible server. Choose any server from the list to pin
+            it instead.
+          </p>
           <button
             className="btn btn-primary"
-            disabled={busy || index < 0}
-            onClick={() => act("select")}
+            disabled={busy}
+            onClick={choose}
           >
-            Use this server
+            {index < 0
+              ? "Use best server automatically"
+              : `Use ${servers[index]?.name ?? "this server"}`}
           </button>
         </>
       )}
-      {selected && <p>Installed {selected}</p>}
       <button
         className="btn btn-quiet"
         disabled={busy}

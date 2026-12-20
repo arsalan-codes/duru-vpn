@@ -8,6 +8,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{Ed25519KeyPair, KeyPair},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{net::Ipv4Addr, time::Duration};
 use tokio::sync::Mutex;
@@ -41,31 +42,106 @@ fn client(app_version: &str, user_agent: &str, locale: Option<&str>) -> Result<r
         .user_agent(user_agent)
         .build()?)
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Server {
     name: String,
+    #[serde(default)]
     load: u64,
     ip: Ipv4Addr,
     key: String,
     port: u16,
     domain: String,
+    #[serde(default)]
     label: Option<String>,
+    #[serde(default)]
+    country: String,
+    #[serde(default)]
+    city: String,
 }
+#[derive(Clone, Serialize, Deserialize)]
 struct Session {
+    #[serde(default)]
     code: String,
+    #[serde(default)]
     selector: String,
+    #[serde(default)]
     deadline: u64,
+    #[serde(default)]
     uid: String,
+    #[serde(default)]
     token: String,
+    #[serde(default)]
     guest: bool,
+    #[serde(default)]
     tv: bool,
+    #[serde(default)]
     installed: Option<String>,
+    #[serde(default)]
     refresh: String,
+    #[serde(default)]
     token_until: u64,
+    #[serde(default)]
     servers: Vec<Server>,
+    #[serde(default)]
     seed: [u8; 32],
 }
 static LOGIN: Mutex<Option<Session>> = Mutex::const_new(None);
+
+/// Owner-only file that keeps the Proton session across restarts until the
+/// user signs out. It holds the session tokens, refresh token and profile seed.
+fn session_path(cfg: &Config) -> std::path::PathBuf {
+    cfg.paths.data_dir.join("proton-account.json")
+}
+fn valid_country(code: &str) -> bool {
+    code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())
+}
+fn save_session(cfg: &Config, s: &Session) {
+    if s.token.is_empty() && s.refresh.is_empty() {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(s) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&cfg.paths.data_dir);
+    if let Err(err) = super::psiphon::write_private(&session_path(cfg), &bytes) {
+        tracing::warn!(error = %err, "could not save the Proton session");
+    }
+}
+fn load_session(cfg: &Config) -> Option<Session> {
+    let raw = std::fs::read(session_path(cfg)).ok()?;
+    let mut s: Session = serde_json::from_slice(&raw).ok()?;
+    if (s.token.is_empty() && s.refresh.is_empty())
+        || s.uid.is_empty()
+        || s.seed.iter().all(|b| *b == 0)
+    {
+        return None;
+    }
+    // Pending device-code state is not restored; a completed session is.
+    s.code.clear();
+    s.selector.clear();
+    s.deadline = 0;
+    // Reject tampered cached peers before they can become a WireGuard profile.
+    s.servers.retain(|n| {
+        !n.name.is_empty()
+            && n.name.len() <= 64
+            && !n.name.chars().any(char::is_control)
+            && public_v4(&n.ip)
+            && n.port > 0
+            && valid_domain(&n.domain)
+            && valid_key(&n.key)
+            && valid_country(&n.country)
+            && n.label.as_deref().is_none_or(valid_label)
+    });
+    if let Some(name) = &s.installed {
+        if !s.servers.iter().any(|n| &n.name == name) {
+            s.installed = None;
+        }
+    }
+    Some(s)
+}
+fn clear_session(cfg: &Config) {
+    let _ = std::fs::remove_file(session_path(cfg));
+}
 
 fn field<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
@@ -119,7 +195,7 @@ async fn send(req: reqwest::RequestBuilder, polling: bool) -> Result<Value> {
     ensure!(data["Code"] == 1000, "Proton did not accept the request");
     Ok(data)
 }
-async fn refresh(c: &reqwest::Client, s: &mut Session) -> Result<()> {
+async fn refresh(c: &reqwest::Client, cfg: &Config, s: &mut Session) -> Result<()> {
     ensure!(
         !s.refresh.is_empty(),
         "Session expired. Sign out and sign in again"
@@ -137,12 +213,16 @@ async fn refresh(c: &reqwest::Client, s: &mut Session) -> Result<()> {
         false,
     )
     .await?;
-    accept(s, &data)
+    accept(s, &data)?;
+    // Proton rotates refresh tokens: store the replacement before anything else.
+    save_session(cfg, s);
+    Ok(())
 }
 /// Authenticated request for the current session. A 401 rotates the token
 /// once through the stored refresh token and retries the request.
 async fn authed(
     c: &reqwest::Client,
+    cfg: &Config,
     s: &mut Session,
     path: &str,
     method: reqwest::Method,
@@ -157,7 +237,7 @@ async fn authed(
     };
     match send(request(s), false).await {
         Err(err) if err.downcast_ref::<Unauthorized>().is_some() => {
-            refresh(c, s).await?;
+            refresh(c, cfg, s).await?;
             send(request(s), false).await
         }
         result => result,
@@ -250,6 +330,17 @@ fn available(data: &Value, tier: u64, defaults: &Value) -> Result<Vec<Server>> {
         }) else {
             continue;
         };
+        let Some(country) = logical["ExitCountry"]
+            .as_str()
+            .filter(|code| valid_country(code))
+        else {
+            continue;
+        };
+        let city = logical["City"]
+            .as_str()
+            .filter(|city| city.len() <= 128 && !city.chars().any(char::is_control))
+            .unwrap_or_default()
+            .to_owned();
         for node in logical["Servers"].as_array().into_iter().flatten() {
             if node.get("Status").and_then(Value::as_u64) != Some(1) {
                 continue;
@@ -303,6 +394,8 @@ fn available(data: &Value, tier: u64, defaults: &Value) -> Result<Vec<Server>> {
                 label,
                 domain: domain.into(),
                 load: logical["Load"].as_u64().unwrap_or(100).min(100),
+                country: country.to_owned(),
+                city: city.clone(),
             });
             break;
         }
@@ -330,9 +423,19 @@ fn keys(seed: &[u8; 32]) -> Result<(String, String)> {
 }
 fn summary(s: &Session) -> Value {
     if s.token.is_empty() {
-        json!({"code":s.code})
+        json!({"code": s.code})
     } else {
-        json!({"guest":s.guest,"installed":s.installed,"servers":s.servers.iter().map(|n|format!("{} · {}%",n.name,n.load)).collect::<Vec<_>>()})
+        json!({
+            "guest": s.guest,
+            "signed_in": true,
+            "installed": s.installed,
+            "servers": s.servers.iter().map(|n| json!({
+                "name": n.name,
+                "load": n.load,
+                "country": n.country,
+                "city": n.city,
+            })).collect::<Vec<_>>(),
+        })
     }
 }
 // Credentialless provisioning follows the public sessions → guest → scopes flow.
@@ -438,8 +541,8 @@ async fn enroll(c: &reqwest::Client) -> Result<Session> {
     }
     Ok(s)
 }
-async fn directory(c: &reqwest::Client, s: &mut Session) -> Result<()> {
-    let plan = authed(c, s, "vpn/v2", reqwest::Method::GET, None).await?;
+async fn directory(c: &reqwest::Client, cfg: &Config, s: &mut Session) -> Result<()> {
+    let plan = authed(c, cfg, s, "vpn/v2", reqwest::Method::GET, None).await?;
     ensure!(
         plan["VPN"]["Status"] == 1
             && plan["VPN"]["MaxConnect"].as_u64().unwrap_or(0) > 0
@@ -449,20 +552,29 @@ async fn directory(c: &reqwest::Client, s: &mut Session) -> Result<()> {
     let tier = plan["VPN"]["MaxTier"]
         .as_u64()
         .context("Proton plan unavailable")?;
-    let config = authed(c, s, "vpn/v2/clientconfig", reqwest::Method::GET, None).await?;
+    let config = authed(c, cfg, s, "vpn/v2/clientconfig", reqwest::Method::GET, None).await?;
     let data = authed(
         c,
+        cfg,
         s,
         "vpn/v2/logicals?WithEntriesForProtocols=WireGuardUDP&WithState=true",
         reqwest::Method::GET,
         None,
     )
     .await?;
-    s.servers = available(
+    let servers = available(
         &data,
         if s.guest { 0 } else { tier },
         &config["DefaultPorts"]["WireGuard"]["UDP"],
     )?;
+    s.servers = servers;
+    // The refreshed directory may no longer contain the installed name.
+    if let Some(name) = &s.installed {
+        if !s.servers.iter().any(|n| &n.name == name) {
+            s.installed = None;
+        }
+    }
+    save_session(cfg, s);
     Ok(())
 }
 fn agent(s: &Session, n: &Server, cert: &Value, expiry: u64) -> Result<String> {
@@ -489,25 +601,34 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
     {
         *state = None;
     }
+    // Restore the saved Proton session so the user stays signed in across app
+    // restarts until they explicitly sign out.
+    if state.is_none() {
+        *state = load_session(cfg);
+    }
     if action == "status" {
         return Ok(state.as_ref().map(summary).unwrap_or(json!({})));
     }
     if action == "logout" {
         let mut old = state.take();
+        clear_session(cfg);
         let path = proton::profile_path(cfg);
         if std::fs::read_to_string(&path).is_ok_and(|s| s.starts_with(PREFIX)) {
             std::fs::remove_file(path)?;
         }
+        let mut revoked = true;
         if let Some(s) = old.as_mut().filter(|s| !s.token.is_empty()) {
             let client = if s.tv { &tv_client } else { &guest_client };
-            let ok = authed(client, s, "auth/v4", reqwest::Method::DELETE, None)
+            revoked = authed(client, cfg, s, "auth/v4", reqwest::Method::DELETE, None)
                 .await
                 .is_ok();
-            ensure!(
-                ok,
-                "Local session cleared. Check active sessions in your Proton account."
-            );
         }
+        // A token refresh during the DELETE must not resurrect the saved file.
+        clear_session(cfg);
+        ensure!(
+            revoked,
+            "Local session cleared. Check active sessions in your Proton account."
+        );
         return Ok(json!({}));
     }
     if action == "guest" {
@@ -516,7 +637,9 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             cfg.engine.proton_profile.is_none(),
             "Remove the proton_profile override first"
         );
-        *state = Some(enroll(&guest_client).await?);
+        let session = enroll(&guest_client).await?;
+        save_session(cfg, &session);
+        *state = Some(session);
     }
     if action == "start" {
         ensure!(
@@ -557,10 +680,12 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
     let s = state.as_mut().context("Start Proton sign-in again")?;
     let client = if s.tv { &tv_client } else { &guest_client };
     if !s.token.is_empty() && s.token_until <= unix_now() + 60 {
-        refresh(client, s).await?;
+        refresh(client, cfg, s).await?;
     }
-    if action == "guest" {
-        directory(client, s).await?;
+    // Guest enrollment always loads the directory; the automatic server option
+    // refreshes it so the best server is chosen from current load values.
+    if action == "guest" || action == "auto" {
+        directory(client, cfg, s).await?;
     }
     match action {
         "start" => {}
@@ -572,24 +697,26 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 )
                 .await?;
                 accept(s, &data)?;
+                // Keep the approved session even if fetching servers fails.
+                save_session(cfg, s);
             }
-            directory(client, s).await?;
+            directory(client, cfg, s).await?;
         }
-        "select" | "guest" => {
+        "select" | "guest" | "auto" => {
             ensure!(
                 cfg.engine.proton_profile.is_none(),
                 "Remove the proton_profile override before signing in"
             );
+            // `auto` (and guest) pick the first server of the list, which is
+            // ranked by load ascending; `select` uses the user's choice.
+            let choice = if action == "select" { index } else { 0 };
             // Clone the selected peer so the session can be mutably borrowed
             // for the authenticated certificate request below.
-            let n = s
-                .servers
-                .get(if action == "guest" { 0 } else { index })
-                .cloned()
-                .context("Select a server")?;
+            let n = s.servers.get(choice).cloned().context("Select a server")?;
             let (pem, secret) = keys(&s.seed)?;
             let cert = authed(
                 client,
+                cfg,
                 s,
                 "vpn/v1/certificate",
                 reqwest::Method::POST,
@@ -616,6 +743,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 ),
             )?;
             s.installed = Some(n.name.clone());
+            save_session(cfg, s);
         }
         _ => bail!("Unknown account action"),
     }
@@ -634,10 +762,12 @@ fn tv_identity_matches_proton_tv_child_client() {
 #[test]
 fn filter_plan_and_offline_servers() {
     let node = json!({"Status":1,"Features":16,"Domain":"free.protonvpn.net","EntryIP":"89.187.180.55","X25519PublicKey":STANDARD.encode([1;32])});
-    let list = json!({"LogicalServers":[{"Name":"paid","Status":1,"Tier":2,"Features":16,"Servers":[node]},{"Name":"free","Status":1,"Tier":0,"Features":16,"Servers":[node]},{"Name":"off","Status":0,"Tier":0,"Features":16,"Servers":[node]}]});
+    let list = json!({"LogicalServers":[{"Name":"paid","Status":1,"Tier":2,"Features":16,"ExitCountry":"US","City":"New York","Servers":[node]},{"Name":"free","Status":1,"Tier":0,"Features":16,"ExitCountry":"DE","City":"Frankfurt","Servers":[node]},{"Name":"off","Status":0,"Tier":0,"Features":16,"ExitCountry":"US","Servers":[node]}]});
     let servers = available(&list, 0, &json!([51820])).unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].name, "free");
+    assert_eq!(servers[0].country, "DE");
+    assert_eq!(servers[0].city, "Frankfurt");
 }
 
 #[test]
@@ -645,20 +775,22 @@ fn directory_without_logical_status_is_accepted() {
     // Proton's v2 directory omits `Status` on logicals and sends only
     // `StatusReference`; those servers must stay selectable.
     let node = json!({"Status":1,"Domain":"node-us-72.protonvpn.net","EntryIP":"89.187.185.161","X25519PublicKey":STANDARD.encode([3;32]),"Label":"0"});
-    let list = json!({"LogicalServers":[{"Name":"US-FREE#46","Tier":0,"Features":16,"StatusReference":{"Index":51,"Cost":0,"Penalty":3},"Servers":[node]}]});
+    let list = json!({"LogicalServers":[{"Name":"US-FREE#46","Tier":0,"Features":16,"ExitCountry":"US","City":"Miami","StatusReference":{"Index":51,"Cost":0,"Penalty":3},"Servers":[node]}]});
     let servers = available(&list, 0, &json!([443, 88, 1224, 51820, 500, 4500])).unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].port, 443);
     assert_eq!(servers[0].domain, "node-us-72.protonvpn.net");
     assert_eq!(servers[0].label.as_deref(), Some("0"));
+    assert_eq!(servers[0].country, "US");
 }
 
 #[test]
 fn protocol_specific_port_and_ip_take_priority() {
-    let mut directory = json!({"LogicalServers":[{"Name":"free","Status":1,"Tier":0,"Features":16,"Servers":[{"Status":1,"EntryIP":"89.187.180.55","Domain":"vpn.example","X25519PublicKey":STANDARD.encode([1;32]),"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"89.187.180.66","Ports":[443]}}}]}]});
+    let mut directory = json!({"LogicalServers":[{"Name":"free","Status":1,"Tier":0,"Features":16,"ExitCountry":"CH","City":"Zurich","Servers":[{"Status":1,"EntryIP":"89.187.180.55","Domain":"vpn.example","X25519PublicKey":STANDARD.encode([1;32]),"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"89.187.180.66","Ports":[443]}}}]}]});
     let nodes = available(&directory, 0, &json!([51820])).unwrap();
     assert_eq!(nodes[0].port, 443);
     assert_eq!(nodes[0].ip.to_string(), "89.187.180.66");
+    assert_eq!(nodes[0].country, "CH");
     directory["LogicalServers"][0]["Servers"][0]["EntryPerProtocol"]["WireGuardUDP"]["IPv4"] =
         json!("127.0.0.1");
     assert!(available(&directory, 0, &json!([51820])).is_err());
@@ -686,4 +818,62 @@ fn guest_device_hash_and_identity_match_usque_reference() {
         "me.proton.core.challenge.data.frame.ChallengeFrame.Device"
     );
     assert!(payload(false)["Payload"]["vpn-android-v4-challenge-0"]["type"].is_null());
+}
+
+#[test]
+fn session_persists_across_restarts_and_clears_on_logout() {
+    let dir = std::env::temp_dir().join(format!("torbor-account-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = Config::default();
+    cfg.paths.data_dir = dir.clone();
+    let session = Session {
+        code: "CODE".into(),
+        selector: "SEL".into(),
+        deadline: 123,
+        uid: "uid-1".into(),
+        token: "access".into(),
+        guest: false,
+        tv: true,
+        installed: Some("DE#1".into()),
+        refresh: "refresh".into(),
+        token_until: 9_999,
+        servers: vec![Server {
+            name: "DE#1".into(),
+            load: 12,
+            ip: "89.187.180.55".parse().unwrap(),
+            key: STANDARD.encode([1; 32]),
+            port: 443,
+            domain: "node.example".into(),
+            label: Some("0".into()),
+            country: "DE".into(),
+            city: "Frankfurt".into(),
+        }],
+        seed: [7; 32],
+    };
+    save_session(&cfg, &session);
+    let loaded = load_session(&cfg).expect("saved session is restored");
+    assert_eq!(loaded.uid, "uid-1");
+    assert_eq!(loaded.refresh, "refresh");
+    assert_eq!(loaded.installed.as_deref(), Some("DE#1"));
+    assert_eq!(loaded.servers[0].country, "DE");
+    assert_eq!(loaded.servers[0].city, "Frankfurt");
+    // Pending device-login state is not resurrected.
+    assert!(loaded.code.is_empty() && loaded.selector.is_empty() && loaded.deadline == 0);
+    let value = summary(&loaded);
+    assert_eq!(value["installed"], "DE#1");
+    assert_eq!(value["servers"][0]["country"], "DE");
+    assert_eq!(value["servers"][0]["load"], 12);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(session_path(&cfg))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "session file must stay owner-only");
+    }
+    clear_session(&cfg);
+    assert!(load_session(&cfg).is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

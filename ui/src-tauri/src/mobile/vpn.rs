@@ -46,10 +46,38 @@ fn handle<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PluginHandle<R>, Stri
 }
 
 pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
-    let port = socks_port()?;
-    let apps = super::super::load_engine_config()?.tun.bypass_apps.join(",");
+    let config = super::super::load_engine_config()?;
+    let port = config.socks.listen.port();
+    let apps = config.tun.bypass_apps.join(",");
+    // The Android service renders a live notification that shows the active
+    // route and engine details. Pass the configured engine summary (the
+    // dynamic runtime state is read from the engine status file).
+    let status_path = super::status_file_path();
+    let engine = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "backend": config.engine.backend.as_str(),
+        "aether_mode": config.engine.aether_mode.as_str(),
+        "aether_protocol": config.engine.aether_protocol.as_str(),
+        "aether_scan": config.engine.aether_scan.as_str(),
+        "aether_ip": config.engine.aether_ip.as_str(),
+        "aether_h2": config.engine.aether_h2,
+        "lanes": config.tor.lanes,
+        "connect_mode": config.tor.connect_mode.as_str(),
+        "chain": config.engine.chain.iter().map(|kind| kind.as_str()).collect::<Vec<_>>(),
+        "psiphon_region": config.engine.psiphon_region,
+        "psiphon_protocol": config.engine.psiphon_protocol,
+        "socks": config.socks.listen.to_string(),
+        "status_path": status_path.to_string_lossy(),
+    });
     handle(app)?
-        .run_mobile_plugin_async("start", serde_json::json!({ "socks_port": port, "apps": apps }))
+        .run_mobile_plugin_async(
+            "start",
+            serde_json::json!({
+                "socks_port": port,
+                "apps": apps,
+                "engine": engine.to_string(),
+            }),
+        )
         .await
         .map_err(|err| format!("VPN start failed: {err}"))
 }
@@ -66,13 +94,6 @@ pub async fn status<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, 
         .run_mobile_plugin_async("status", serde_json::json!({}))
         .await
         .map_err(|err| format!("VPN status failed: {err}"))
-}
-
-fn socks_port() -> Result<u16, String> {
-    let config = super::super::load_config_info();
-    let settings = super::super::settings_from(config.value.as_ref());
-    let listen = super::super::parse_listen(&settings.socks_listen)?;
-    Ok(listen.port())
 }
 
 // ---------------------------------------------------------------------------

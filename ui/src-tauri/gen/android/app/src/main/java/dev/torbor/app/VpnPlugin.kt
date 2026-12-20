@@ -113,12 +113,14 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         if (pendingStart !== invoke) return
         pendingStart = null
         val port = invoke.getArgs().getInteger("socks_port", 19050)
+        val engine = invoke.getArgs().optString("engine", "")
         val request = TorborVpnService.newStartRequest()
         try {
             val intent = Intent(activity, TorborVpnService::class.java).apply {
                 action = TorborVpnService.ACTION_START
                 putExtra(TorborVpnService.EXTRA_SOCKS_PORT, port)
                 putExtra("bypassApps", invoke.getArgs().optString("apps", ""))
+                putExtra(TorborVpnService.EXTRA_ENGINE, engine)
                 putExtra(TorborVpnService.EXTRA_REQUEST, request)
             }
             ContextCompat.startForegroundService(activity, intent)
@@ -135,6 +137,9 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         pendingStart = null
         pending?.reject("VPN start was cancelled")
         TorborVpnService.cancelStartRequests()
+        // Begin teardown immediately; stopService alone waits for the system
+        // lifecycle callback and can race a concurrent update of the tunnel.
+        TorborVpnService.requestStop()
         try {
             activity.stopService(Intent(activity, TorborVpnService::class.java))
             invoke.resolve(statusObject())
