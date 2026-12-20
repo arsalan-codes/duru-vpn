@@ -79,7 +79,7 @@ export function AppearancePanel({
       <div className="appearance-head">
         <h2>Theme &amp; appearance</h2>
         <p className="hint">
-          Choose how Torbor looks. The Speedify-inspired palette pairs bright
+          Choose how Duru VPN looks. The Speedify-inspired palette pairs bright
           azure and cyan accents with clean light surfaces, or deep navy
           surfaces with glowing highlights in dark mode. Your choice is saved on
           this device and applies instantly across every screen.

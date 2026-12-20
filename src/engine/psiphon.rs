@@ -222,7 +222,7 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
     }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(dir) = executable.parent() {
-            candidates.push(dir.join("../lib/torbor/torbor-psiphon"));
+            candidates.push(dir.join("../lib/duru-vpn/duru-vpn-psiphon"));
         }
         candidates.extend(
             executable
@@ -231,8 +231,8 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
         );
     }
     for path in [
-        "/usr/lib/torbor/torbor-psiphon",
-        "/usr/local/lib/torbor/torbor-psiphon",
+        "/usr/lib/duru-vpn/duru-vpn-psiphon",
+        "/usr/local/lib/duru-vpn/duru-vpn-psiphon",
     ] {
         candidates.push(PathBuf::from(path));
     }
@@ -276,13 +276,19 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     supervise(cfg, command, profile, shutdown, None).await
 }
 
+pub(super) enum Monitor {
+    Proxy(super::proxy::Attempt),
+    Proton(String),
+}
+
 pub(super) async fn supervise(
     cfg: Config,
     mut command: Command,
     profile: Vec<u8>,
     shutdown: impl Future<Output = ()>,
-    attempt: Option<super::proxy::Attempt>,
+    monitor: Option<Monitor>,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
     let name = cfg.engine.backend.as_str();
     let listen = cfg.socks.listen;
     command
@@ -326,7 +332,7 @@ pub(super) async fn supervise(
         let mut lines = BufReader::new(stderr).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.len() <= 160 && line.chars().all(|c| !c.is_control()) {
-                tracing::warn!(target: "torbor::engine::provider", "{name}: {line}");
+                tracing::warn!(target: "duru_vpn::engine::provider", "{name}: {line}");
             }
         }
     }));
@@ -373,6 +379,9 @@ pub(super) async fn supervise(
             tunnel = Some(handle);
             tun_active.store(true, Ordering::Release);
         }
+        if let Some(Monitor::Proton(peer)) = &monitor {
+            super::proton::observe(&cfg, peer, Some(started.elapsed()));
+        }
         ready.store(true, Ordering::Release);
         info!("{name} SOCKS proxy ready on {listen}");
         tokio::select! {
@@ -380,7 +389,7 @@ pub(super) async fn supervise(
             _ = &mut shutdown => Ok(()),
             status = child.wait() => bail!("{name} stopped unexpectedly ({})", status?),
             _ = async {
-                if let Some(attempt) = attempt { attempt.monitor(listen).await; }
+                if let Some(Monitor::Proxy(attempt)) = &monitor { attempt.monitor(listen).await; }
                 else { std::future::pending::<()>().await; }
             } => bail!("Repeated server health checks failed"),
             exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
@@ -388,6 +397,11 @@ pub(super) async fn supervise(
     }
     .await;
 
+    if outcome.is_err() && !cfg.tun.enabled {
+        if let Some(Monitor::Proton(peer)) = &monitor {
+            super::proton::observe(&cfg, peer, None);
+        }
+    }
     ready.store(false, Ordering::Release);
     tokio::join!(child.stop(), async {
         if let Some(tunnel) = tunnel.take() {

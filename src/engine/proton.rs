@@ -13,6 +13,61 @@ use tokio::process::Command;
 
 const LIMIT: usize = 32768;
 
+// A private, bounded history of authenticated starts. Never send a probe to
+// every VPN peer or request new certificates just to estimate availability.
+type Peers = BTreeMap<String, super::quality::Record>;
+fn measurements(cfg: &Config) -> PathBuf {
+    cfg.profile_root
+        .as_ref()
+        .unwrap_or(&cfg.paths.data_dir)
+        .join("proton-quality.json")
+}
+fn records(cfg: &Config) -> Peers {
+    std::fs::read(measurements(cfg))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Peers>(&b).ok())
+        .unwrap_or_default()
+}
+pub(super) fn pick<'a>(cfg: &Config, choices: impl Iterator<Item = (&'a str, u64)>) -> usize {
+    let peers = records(cfg);
+    let now = super::unix_now();
+    choices
+        .enumerate()
+        .map(|(i, (key, load))| {
+            let live = 120. + load.min(100) as f64 * 8.;
+            let score = peers
+                .get(&super::bridges::fnv1a_hex(key))
+                .map_or(live, |r| r.estimate(live, now));
+            (i, score)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(i, _)| i)
+}
+pub(super) fn observe(cfg: &Config, peer: &str, startup: Option<std::time::Duration>) {
+    let now = super::unix_now();
+    let mut peers = records(cfg);
+    peers.retain(|_, r| now.checked_sub(r.at).is_some_and(|age| age < 86400));
+    let entry = peers.entry(peer.to_owned()).or_default();
+    if let Some(duration) = startup {
+        entry.observe(Some(duration.as_secs_f64() * 100.), now);
+    } else {
+        entry.lost(now);
+    }
+    if peers.len() > 128 {
+        if let Some(key) = peers
+            .iter()
+            .filter(|(k, _)| k.as_str() != peer)
+            .min_by_key(|(_, r)| r.at)
+            .map(|(k, _)| k.clone())
+        {
+            peers.remove(&key);
+        }
+    }
+    if let Ok(bytes) = serde_json::to_vec(&peers) {
+        let _ = super::psiphon::write_private(&measurements(cfg), &bytes);
+    }
+}
+
 #[derive(serde::Serialize)]
 struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,12 +275,31 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     if let Some(dir) = super::bridges::android_native_lib_dir() {
         cmd.env("LD_LIBRARY_PATH", dir);
     }
-    super::psiphon::supervise(cfg, cmd, serde_json::to_vec(&profile)?, shutdown, None).await
+    let monitor = profile.agent.as_ref().map(|_| {
+        super::psiphon::Monitor::Proton(super::bridges::fnv1a_hex(&STANDARD.encode(profile.public)))
+    });
+    super::psiphon::supervise(cfg, cmd, serde_json::to_vec(&profile)?, shutdown, monitor).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auto_avoids_recently_failed_peer_without_storing_keys() {
+        let mut cfg = Config::default();
+        cfg.paths.data_dir = std::env::temp_dir().join(format!("duru-peer-{}", std::process::id()));
+        std::fs::create_dir_all(&cfg.paths.data_dir).unwrap();
+        let peers = [("first-public-key", 5), ("second-public-key", 30)];
+        assert_eq!(pick(&cfg, peers.into_iter()), 0);
+        observe(&cfg, &crate::engine::bridges::fnv1a_hex(peers[0].0), None);
+        assert_eq!(pick(&cfg, peers.into_iter()), 1);
+        assert!(
+            !std::fs::read_to_string(measurements(&cfg))
+                .unwrap()
+                .contains(peers[0].0)
+        );
+        std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+    }
     #[test]
     fn full_tunnel_only() {
         let raw = format!(

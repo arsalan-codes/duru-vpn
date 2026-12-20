@@ -4,7 +4,7 @@ Android does not let an app execute files from its data directory. Tor Browser
 for Android solves this by shipping the pluggable-transport clients as
 `lib<name>.so` files inside the APK's `lib/arm64-v8a/` directory: the package
 manager extracts them into `nativeLibraryDir`, where execution is allowed.
-Torbor uses the same mechanism.
+Duru VPN uses the same mechanism.
 
 The two files in `jniLibs/arm64-v8a/` were extracted unmodified from the
 official Tor Browser for Android 16.0.4 (aarch64) APK:

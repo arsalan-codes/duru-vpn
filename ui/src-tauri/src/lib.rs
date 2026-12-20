@@ -1,6 +1,6 @@
-//! Torbor desktop backend.
+//! Duru VPN desktop backend.
 //!
-//! The GUI is a thin controller: it spawns `torbor core --config <file>`,
+//! The GUI is a thin controller: it spawns `duru-vpn core --config <file>`,
 //! mirrors its status file, keeps a live log buffer and edits the shared TOML
 //! configuration in place. No engine logic lives here on purpose, so the CLI
 //! and the desktop app always behave the same.
@@ -34,8 +34,8 @@ static ANDROID_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 #[cfg(target_os = "android")]
 static ANDROID_STATUS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-const DEFAULT_CONFIG: &str = r#"# Torbor configuration.
-# The desktop app and `torbor core` both read this file.
+const DEFAULT_CONFIG: &str = r#"# Duru VPN configuration.
+# The desktop app and `duru-vpn core` both read this file.
 
 [tor]
 # Independent circuit lanes. 1 = share circuits, 2+ = isolate destinations.
@@ -441,10 +441,10 @@ fn home_dir() -> PathBuf {
 fn user_config_path() -> PathBuf {
     if let Some(value) = std::env::var_os("XDG_CONFIG_HOME") {
         if !value.is_empty() {
-            return PathBuf::from(value).join("torbor/config.toml");
+            return duru_vpn::config::default_config_path(Path::new(&value));
         }
     }
-    home_dir().join(".config/torbor/config.toml")
+    duru_vpn::config::default_config_path(&home_dir().join(".config"))
 }
 
 fn default_status_path() -> PathBuf {
@@ -479,30 +479,31 @@ fn find_upward(start: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 /// Mirrors the resolution order documented in the README:
-/// TORBOR_CONFIG → /etc/torbor → examples/torbor.toml → ~/.config/torbor.
+/// DURU_VPN_CONFIG → /etc/duru-vpn → examples/duru-vpn.toml → ~/.config/duru-vpn.
 fn resolve_config() -> Result<PathBuf, String> {
     #[cfg(target_os = "android")]
     if let Some(path) = ANDROID_CONFIG.get() {
         return Ok(path.clone());
     }
 
-    if let Some(value) = std::env::var_os("TORBOR_CONFIG") {
+    for key in ["DURU_VPN_CONFIG", "TORBOR_CONFIG"] {
+        let Some(value) = std::env::var_os(key) else { continue };
         let path = PathBuf::from(value);
         if path.is_file() {
             return Ok(path);
         }
         return Err(format!(
-            "TORBOR_CONFIG points to {}, which does not exist",
+            "{key} points to {}, which does not exist",
             path.display()
         ));
     }
 
-    let system = PathBuf::from("/etc/torbor/config.toml");
+    let system = duru_vpn::config::default_config_path(Path::new("/etc"));
     if system.is_file() {
         return Ok(system);
     }
 
-    let example = Path::new("examples/torbor.toml");
+    let example = Path::new("examples/duru-vpn.toml");
     for root in search_roots() {
         if let Some(found) = find_upward(&root, example) {
             return Ok(found);
@@ -858,16 +859,16 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// Finds `torbor`, preferring a release build (Arti is much faster there).
+/// Finds `duru-vpn`, preferring a release build (Arti is much faster there).
 fn find_binary() -> Option<PathBuf> {
-    if let Some(value) = std::env::var_os("TORBOR_BIN") {
+    if let Some(value) = std::env::var_os("DURU_VPN_BIN").or_else(|| std::env::var_os("TORBOR_BIN")) {
         let path = PathBuf::from(value);
         if is_executable(&path) {
             return Some(path);
         }
     }
 
-    let relatives = ["target/release/torbor", "target/debug/torbor"];
+    let relatives = ["target/release/duru-vpn", "target/debug/duru-vpn"];
     for root in search_roots() {
         for ancestor in root.ancestors() {
             for relative in relatives {
@@ -879,7 +880,7 @@ fn find_binary() -> Option<PathBuf> {
         }
     }
 
-    for fixed in ["/usr/local/bin/torbor", "/usr/bin/torbor"] {
+    for fixed in ["/usr/local/bin/duru-vpn", "/usr/bin/duru-vpn"] {
         let path = PathBuf::from(fixed);
         if is_executable(&path) {
             return Some(path);
@@ -888,7 +889,7 @@ fn find_binary() -> Option<PathBuf> {
 
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join("torbor");
+            let candidate = dir.join("duru-vpn");
             if is_executable(&candidate) {
                 return Some(candidate);
             }
@@ -914,9 +915,9 @@ fn pid_alive(pid: u32) -> bool {
     !matches!(state, "Z" | "X" | "x")
 }
 
-fn pid_is_torbor(pid: u32) -> bool {
+fn pid_is_engine(pid: u32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/comm"))
-        .map(|name| name.trim().starts_with("torbor"))
+        .map(|name| matches!(name.trim(), "duru-vpn" | "torbor"))
         .unwrap_or(false)
 }
 
@@ -951,7 +952,7 @@ fn push_log(inner: &mut Inner, message: impl AsRef<str>) {
     }
     inner
         .log
-        .push_back(format!("{}  INFO torbor-ui: {}", iso_now(), message.as_ref()));
+        .push_back(format!("{}  INFO duru-vpn-ui: {}", iso_now(), message.as_ref()));
 }
 
 fn log_line(inner: &Arc<Mutex<Inner>>, message: impl AsRef<str>) {
@@ -983,7 +984,7 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     if let Some(snapshot) = read_snapshot(&status_path) {
         if snapshot.pid != std::process::id()
             && pid_alive(snapshot.pid)
-            && pid_is_torbor(snapshot.pid)
+            && pid_is_engine(snapshot.pid)
         {
             return Err(
                 "the engine is already running outside the app; stop it from the dashboard first"
@@ -993,7 +994,7 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     }
 
     let binary = find_binary().ok_or_else(|| {
-        "cannot find the torbor binary; build it with `cargo build --release`".to_owned()
+        "cannot find the duru-vpn binary; build it with `cargo build --release`".to_owned()
     })?;
 
     let mut child = Command::new(&binary)
@@ -1036,7 +1037,7 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     };
     let pid = managed_pid.or_else(|| {
         read_snapshot(&path)
-            .filter(|snapshot| snapshot.pid != std::process::id() && pid_is_torbor(snapshot.pid))
+            .filter(|snapshot| snapshot.pid != std::process::id() && pid_is_engine(snapshot.pid))
             .map(|snapshot| snapshot.pid)
     });
 
@@ -1091,7 +1092,7 @@ fn wait_for_exit(
                 guard.child = None;
                 return Ok(true);
             }
-        } else if !pid_alive(pid) || !pid_is_torbor(pid) {
+        } else if !pid_alive(pid) || !pid_is_engine(pid) {
             return Ok(true);
         }
         if Instant::now() >= deadline {
@@ -1154,7 +1155,7 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
     let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
         snapshot.pid != std::process::id()
             && pid_alive(snapshot.pid)
-            && pid_is_torbor(snapshot.pid)
+            && pid_is_engine(snapshot.pid)
     });
 
     let (managed, managed_pid, engine_error) = {
@@ -1476,7 +1477,7 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     }
 
     let serialized = document.to_string();
-    let mut config: torbor::config::Config = toml::from_str(&serialized)
+    let mut config: duru_vpn::config::Config = toml::from_str(&serialized)
         .map_err(|err| format!("invalid configuration: {err}"))?;
     config.validate_settings().map_err(|err| err.to_string())?;
     #[cfg(target_os = "android")]
@@ -1801,9 +1802,9 @@ async fn bridges_json(probe: bool, update: bool) -> Result<serde_json::Value, St
     #[cfg(target_os = "android")]
     {
         let path = resolve_config()?;
-        let cfg = torbor::config::Config::load(&path)
+        let cfg = duru_vpn::config::Config::load(&path)
             .map_err(|err| format!("invalid configuration: {err:#}"))?;
-        let report = torbor::engine::bridges::report_with(&cfg, probe, update)
+        let report = duru_vpn::engine::bridges::report_with(&cfg, probe, update)
             .await
             .map_err(|err| format!("bridge ranking failed: {err:#}"))?;
         serde_json::to_value(report)
@@ -1872,9 +1873,9 @@ async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value,
     }
 }
 
-/// Run `torbor bridges [--probe] --json --config <path>` and return its JSON.
+/// Run `duru-vpn bridges [--probe] --json --config <path>` and return its JSON.
 fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_json::Value, String> {
-    let binary = find_binary().ok_or_else(|| "the torbor binary was not found".to_owned())?;
+    let binary = find_binary().ok_or_else(|| "the duru-vpn binary was not found".to_owned())?;
     let path = resolve_config()?;
     let mut command = Command::new(&binary);
     command
@@ -1901,41 +1902,41 @@ fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_j
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         return Err(if detail.is_empty() {
-            "torbor bridges failed".to_owned()
+            "duru-vpn bridges failed".to_owned()
         } else {
             detail
         });
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|err| format!("unexpected output from torbor bridges: {err}"))
+        .map_err(|err| format!("unexpected output from duru-vpn bridges: {err}"))
 }
 
-fn load_engine_config() -> Result<torbor::config::Config, String> {
+fn load_engine_config() -> Result<duru_vpn::config::Config, String> {
     let path = resolve_config()?;
-    torbor::config::Config::load(&path).map_err(|error| format!("invalid configuration: {error:#}"))
+    duru_vpn::config::Config::load(&path).map_err(|error| format!("invalid configuration: {error:#}"))
 }
 
 #[tauri::command(async)]
 fn proton_profile_ready() -> Result<bool, String> {
-    Ok(torbor::engine::proton::check_profile(&load_engine_config()?).is_ok())
+    Ok(duru_vpn::engine::proton::check_profile(&load_engine_config()?).is_ok())
 }
 
 #[tauri::command(async)]
 fn import_proton_profile(profile: String) -> Result<(), String> {
-    torbor::engine::proton::install_profile(&load_engine_config()?, &profile)
+    duru_vpn::engine::proton::install_profile(&load_engine_config()?, &profile)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
 fn psiphon_profile_ready() -> Result<bool, String> {
     let config = load_engine_config()?;
-    Ok(torbor::engine::psiphon::profile_exists(&config))
+    Ok(duru_vpn::engine::psiphon::profile_exists(&config))
 }
 
 #[tauri::command(async)]
 fn import_psiphon_profile(profile: String, server_list: String) -> Result<(), String> {
     let config = load_engine_config()?;
-    torbor::engine::psiphon::install_profile(&config, &profile, server_list)
+    duru_vpn::engine::psiphon::install_profile(&config, &profile, server_list)
         .map_err(|err| err.to_string())
 }
 
@@ -1950,7 +1951,7 @@ async fn maintain_bridge_cache() {
             .and_then(|result| result.map(|_| ()));
         #[cfg(target_os = "android")]
         let result = match load_engine_config() {
-            Ok(config) => torbor::engine::bridge_monitor::run_daily(&config)
+            Ok(config) => duru_vpn::engine::bridge_monitor::run_daily(&config)
                 .await
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error),
@@ -1958,7 +1959,7 @@ async fn maintain_bridge_cache() {
         if let Err(error) = result {
             eprintln!("bridge maintenance: {error}");
         }
-        torbor::engine::bridge_monitor::wait_for_scheduler().await;
+        duru_vpn::engine::bridge_monitor::wait_for_scheduler().await;
     }
 }
 
@@ -2033,7 +2034,7 @@ pub fn run() {
             list_installed_apps
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Torbor");
+        .expect("error while running Duru VPN");
 }
 
 #[cfg(test)]
@@ -2075,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a running torbor core on the configured SOCKS port"]
+    #[ignore = "requires a running duru-vpn core on the configured SOCKS port"]
     fn live_exit_check_reaches_tor() {
         let result = tauri::async_runtime::block_on(run_exit_check()).expect("exit check");
         assert!(!result.ip.is_empty(), "exit IP should not be empty");
@@ -2083,7 +2084,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_preserves_comments() {
-        let dir = std::env::temp_dir().join(format!("torbor-ui-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("duru-vpn-ui-test-{}", std::process::id()));
         let path = dir.join("config.toml");
         fs::create_dir_all(&dir).unwrap();
         fs::write(

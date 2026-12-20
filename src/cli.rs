@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 /// Config created on first run when no system or repository config exists.
 /// Kept identical to the desktop app's template.
-pub const DEFAULT_CONFIG: &str = r#"# Torbor configuration.
-# The desktop app and `torbor core` both read this file.
+pub const DEFAULT_CONFIG: &str = r#"# Duru VPN configuration.
+# The desktop app and `duru-vpn core` both read this file.
 
 [tor]
 # Independent circuit lanes. 1 = share circuits, 2+ = isolate destinations.
@@ -34,7 +34,7 @@ log_targets = false
 
 [tun]
 # TUN mode routes the system's TCP traffic through Tor. It needs root or
-# CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v torbor)`).
+# CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v duru-vpn)`).
 enabled = false
 name = "torbor0"
 # "virtual" answers DNS locally with fake IPs, so names are resolved at the
@@ -59,11 +59,11 @@ mode = "auto"
 # Also include Tor Browser's built-in bridges as candidates.
 include_builtin = true
 # Extra bridge lines can be added under [tor] as: bridges = ["Bridge ..."]
-# Run `torbor bridges --probe` to probe and rank candidates now.
+# Run `duru-vpn bridges --probe` to probe and rank candidates now.
 "#;
 
 #[derive(Parser, Debug)]
-#[command(name = "torbor", version, about = "A Tor-based VPN client for Linux")]
+#[command(name = "duru-vpn", version, about = "Duru VPN · Multi-engine VPN client")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -71,9 +71,9 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Run the Tor engine and the local SOCKS5 listener in the foreground
+    /// Run the selected engine and the local SOCKS5 listener in the foreground
     Core(ConfigArgs),
-    /// Show the status of a running Tor engine
+    /// Show the status of the running VPN engine
     Status(StatusArgs),
     /// Validate and print the configuration
     Check(ConfigArgs),
@@ -86,7 +86,7 @@ pub enum Command {
 #[derive(Args, Debug)]
 pub struct BridgesArgs {
     /// Path to the configuration file
-    #[arg(short, long, env = "TORBOR_CONFIG")]
+    #[arg(short, long, env = "DURU_VPN_CONFIG")]
     pub config: Option<PathBuf>,
 
     /// Probe every candidate now and update the ranking
@@ -118,7 +118,7 @@ impl BridgesArgs {
 #[derive(Args, Debug)]
 pub struct ConfigArgs {
     /// Path to the configuration file
-    #[arg(short, long, env = "TORBOR_CONFIG")]
+    #[arg(short, long, env = "DURU_VPN_CONFIG")]
     pub config: Option<PathBuf>,
 
     /// Force TUN mode on (overrides [tun] enabled)
@@ -142,7 +142,7 @@ impl ConfigArgs {
 #[derive(Args, Debug)]
 pub struct StatusArgs {
     /// Path to the configuration file
-    #[arg(short, long, env = "TORBOR_CONFIG")]
+    #[arg(short, long, env = "DURU_VPN_CONFIG")]
     pub config: Option<PathBuf>,
 
     /// Print the raw status as JSON
@@ -159,19 +159,22 @@ impl StatusArgs {
     }
 }
 
-/// Mirrors the desktop app: explicit path → /etc/torbor → a repository
-/// checkout → ~/.config/torbor (created from the default template).
+/// Mirrors the desktop app: explicit path → /etc/duru-vpn → a repository
+/// checkout → ~/.config/duru-vpn (created from the default template).
 fn resolve_default_config() -> Result<PathBuf> {
-    let system = PathBuf::from("/etc/torbor/config.toml");
+    if let Some(path) = std::env::var_os("TORBOR_CONFIG") {
+        return Ok(path.into());
+    }
+    let system = crate::config::default_config_path(Path::new("/etc"));
     if system.is_file() {
         return Ok(system);
     }
 
-    if let Some(found) = find_upward(Path::new("examples/torbor.toml")) {
+    if let Some(found) = find_upward(Path::new("examples/duru-vpn.toml")) {
         return Ok(found);
     }
 
-    let user = xdg_config_home().join("torbor/config.toml");
+    let user = crate::config::default_config_path(&xdg_config_home());
     if !user.is_file() {
         if let Some(parent) = user.parent() {
             std::fs::create_dir_all(parent)

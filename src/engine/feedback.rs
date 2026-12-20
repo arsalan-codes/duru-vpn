@@ -11,10 +11,12 @@ use tokio::sync::Mutex;
 static LOCK: Mutex<()> = Mutex::const_new(());
 const API: &str = "https://api.github.com/repos/arsalan-codes/torbor/issues";
 const USER_API: &str = "https://api.github.com/user";
-const TITLE: &str = "Torbor automatic diagnostics";
+const TITLE: &str = "Duru VPN automatic diagnostics";
 fn issue_belongs_to(issue: &Value, login: &str) -> bool {
-    issue["title"].as_str() == Some(TITLE)
-        && issue["user"]["login"].as_str() == Some(login)
+    matches!(
+        issue["title"].as_str(),
+        Some(TITLE | "Torbor automatic diagnostics")
+    ) && issue["user"]["login"].as_str() == Some(login)
         && issue["pull_request"].is_null()
 }
 const CATEGORIES: [(&str, &[&str]); 12] = [
@@ -159,7 +161,7 @@ impl Preferences {
             .collect::<Vec<_>>()
             .join("\n\n");
         format!(
-            "Torbor {} · {}\n\nRecent route snapshots, oldest first. Counts use overlapping local log windows.\n\n{rows}",
+            "Duru VPN {} · {}\n\nRecent route snapshots, oldest first. Counts use overlapping local log windows.\n\n{rows}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS
         )
@@ -167,7 +169,7 @@ impl Preferences {
     async fn upload(&self) -> Result<u64> {
         super::install_crypto_provider();
         let client = reqwest::Client::builder()
-            .user_agent("Torbor")
+            .user_agent("DuruVPN")
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(12))
@@ -175,11 +177,7 @@ impl Preferences {
         let request = if let Some(id) = self.issue {
             // The issue number is stored locally, so verify the target is still
             // the token owner's own diagnostics issue before editing it.
-            let me = client
-                .get(USER_API)
-                .bearer_auth(&self.token)
-                .send()
-                .await?;
+            let me = client.get(USER_API).bearer_auth(&self.token).send().await?;
             ensure!(me.status().is_success(), "GitHub declined the report");
             let me: Value = me.json().await?;
             let login = me["login"].as_str().context("Missing account login")?;
@@ -314,6 +312,9 @@ mod tests {
     fn only_own_diagnostics_issues_are_edited() {
         let issue = json!({"title": TITLE, "user": {"login": "alice"}});
         assert!(issue_belongs_to(&issue, "alice"));
+        let previous = json!({"title":"Torbor automatic diagnostics","user":{"login":"alice"}});
+        assert!(issue_belongs_to(&previous, "alice"));
+        assert!(!issue_belongs_to(&previous, "mallory"));
         assert!(!issue_belongs_to(&issue, "mallory"));
         assert!(!issue_belongs_to(
             &json!({"title": "Another issue", "user": {"login": "alice"}}),
@@ -327,7 +328,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_opt_in_no_storage_or_upload() {
-        let dir = std::env::temp_dir().join(format!("torbor-feedback-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("duru-vpn-feedback-{}", std::process::id()));
         let cfg = Config::default();
         let tick = manage(&dir, &cfg, "tick", String::new(), &[], None, None)
             .await

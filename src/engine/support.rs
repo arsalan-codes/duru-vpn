@@ -26,7 +26,7 @@ fn parse(tag: &str) -> Result<(Version, u32)> {
 fn client() -> Result<reqwest::Client> {
     super::install_crypto_provider();
     Ok(reqwest::Client::builder()
-        .user_agent("Torbor")
+        .user_agent("DuruVPN")
         .https_only(true)
         .timeout(Duration::from_secs(180))
         .redirect(reqwest::redirect::Policy::custom(|a| {
@@ -57,6 +57,10 @@ async fn latest() -> Result<Value> {
         .error_for_status()?
         .json()
         .await?;
+    release_info(&release)
+}
+
+fn release_info(release: &Value) -> Result<Value> {
     ensure!(
         release["draft"] == false && release["prerelease"] == false,
         "Expected a published stable release"
@@ -66,13 +70,19 @@ async fn latest() -> Result<Value> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let rev = option_env!("PKGREL").unwrap_or("1").parse::<u32>()?;
     let file = if cfg!(target_os = "android") {
-        format!("torbor-{v}-arm64-v8a.apk")
+        format!("duru-vpn-{v}-arm64-v8a.apk")
     } else {
-        format!("torbor-{v}-{r}-x86_64.pkg.tar.zst")
+        format!("duru-vpn-{v}-{r}-x86_64.pkg.tar.zst")
     };
     let assets = release["assets"]
         .as_array()
         .context("Release has no files")?;
+    // The last pre-rebrand release may still be the latest stable build.
+    let file = if assets.iter().any(|a| a["name"] == file) {
+        file
+    } else {
+        file.replacen("duru-vpn-", "torbor-", 1)
+    };
     let asset = assets
         .iter()
         .find(|a| a["name"] == file)
@@ -229,7 +239,7 @@ pub fn page(page: &str, body: &str) -> Result<String> {
     if page == "feedback" {
         ensure!(body.chars().count() <= 1600, "Please shorten your report");
         url.query_pairs_mut()
-            .append_pair("title", "Torbor app feedback")
+            .append_pair("title", "Duru VPN app feedback")
             .append_pair("body", body);
     }
     Ok(url.to_string())
@@ -251,4 +261,24 @@ fn rejects_unsafe_tags_and_encodes_drafts() {
             .unwrap()
             .ends_with("%26token%3D123")
     );
+}
+
+#[test]
+fn update_accepts_previous_asset_names_and_prefers_duru() {
+    let suffix = if cfg!(target_os = "android") {
+        "1.0.0-arm64-v8a.apk"
+    } else {
+        "1.0.0-1-x86_64.pkg.tar.zst"
+    };
+    let legacy = format!("torbor-{suffix}");
+    let modern = format!("duru-vpn-{suffix}");
+    let mut r = json!({"draft":false,"prerelease":false,"tag_name":"v1.0.0-1","assets":[{"name":"SHA256SUMS"},{"name":legacy}]});
+    assert_eq!(release_info(&r).unwrap()["file"], legacy);
+    r["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":modern}));
+    assert_eq!(release_info(&r).unwrap()["file"], modern);
+    r["assets"] = json!([{"name":"SHA256SUMS"},{"name":"unrelated.apk"}]);
+    assert!(release_info(&r).is_err());
 }

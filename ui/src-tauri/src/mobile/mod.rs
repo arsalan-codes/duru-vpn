@@ -1,6 +1,6 @@
 //! Android glue for the app backend.
 //!
-//! The desktop app spawns `torbor core` as a child process. Android forbids
+//! The desktop app spawns `duru-vpn core` as a child process. Android forbids
 //! spawning binaries from the app data directory, so the exact same engine
 //! runs in-process on a Tauri runtime instead. This module owns the Android
 //! paths, the in-process lifecycle, and a tracing sink that feeds the UI log
@@ -165,7 +165,7 @@ fn android_logcat(text: &str) {
     }
     let cleaned = text.replace('\0', "");
     if let (Ok(tag), Ok(message)) = (
-        CString::new("torbor"),
+        CString::new("duru-vpn"),
         CString::new(cleaned.trim_end_matches('\n')),
     ) {
         if !message.as_bytes().is_empty() {
@@ -254,11 +254,11 @@ fn finalize_engine(state: &'static EngineState, generation: u64) {
     let _ = state.settled_tx.send_replace(generation);
 }
 
-pub(super) fn validate_proxy(config: &torbor::config::Config) -> Result<(), String> {
+pub(super) fn validate_proxy(config: &duru_vpn::config::Config) -> Result<(), String> {
     if config.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST {
         return Err("Android VPN requires the SOCKS listener on 127.0.0.1".to_owned());
     }
-    if config.engine.backend != torbor::config::BackendKind::Aether
+    if config.engine.backend != duru_vpn::config::BackendKind::Aether
         && (config.socks.password.is_some() || config.socks.password_file.is_some())
     {
         return Err("Android VPN requires a local SOCKS listener without password authentication".to_owned());
@@ -277,7 +277,7 @@ pub fn start_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     }
 
     let config = resolve_config()?;
-    let cfg = torbor::config::Config::load(&config)
+    let cfg = duru_vpn::config::Config::load(&config)
         .map_err(|err| format!("invalid configuration: {err:#}"))?;
     validate_proxy(&cfg)?;
     let status = status_file_path();
@@ -300,7 +300,7 @@ pub fn start_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
 
     let inner_task = inner.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let outcome = torbor::engine::run_until(cfg, async move {
+        let outcome = duru_vpn::engine::run_until(cfg, async move {
             let _ = shutdown_rx.await;
         })
         .await;

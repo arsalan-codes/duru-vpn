@@ -17,7 +17,7 @@ export function LogLines({
     <div className={`log-lines${compact ? " is-compact" : ""}`}>
       {lines.map((line, index) => {
         const parts = parseLogLine(line);
-        const ui = line.includes("torbor-ui:");
+        const ui = line.includes("duru-vpn-ui:");
         const level = parts.level?.toLowerCase();
         return (
           <div

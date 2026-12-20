@@ -77,7 +77,7 @@ fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(Duration::from_secs(6))
-        .user_agent(format!("Torbor/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("DuruVPN/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|err| anyhow!("http client: {err}"))
 }
@@ -344,7 +344,7 @@ pub async fn update(
     }
 
     info!(
-        target: "torbor::engine::bridges",
+        target: "duru_vpn::engine::bridges",
         "refreshing fresh bridge feed from Tor Moat/Onionoo"
     );
     let fetched = match tokio::time::timeout(FETCH_TIMEOUT, fetch(cfg)).await {
@@ -370,7 +370,7 @@ pub async fn update(
         state.feed_failed_at = now;
         state.feed_error = Some(message.clone());
         let _ = state.save(cfg);
-        warn!(target: "torbor::engine::bridges", error = %message, "fresh bridge feed update produced nothing");
+        warn!(target: "duru_vpn::engine::bridges", error = %message, "fresh bridge feed update produced nothing");
         return Err(anyhow!(message));
     }
 
@@ -384,7 +384,7 @@ pub async fn update(
     state.feed_error = None;
     state.save(cfg)?;
     info!(
-        target: "torbor::engine::bridges",
+        target: "duru_vpn::engine::bridges",
         fetched = fetched_count,
         fresh = state.fresh.len(),
         country = ?state.feed_country,

@@ -9,7 +9,7 @@ use tracing::{info, warn};
 
 use crate::config::{BridgeMode, Config};
 
-use super::{bridges, create_client, runtime::EngineRuntime, status::BridgesStatus};
+use super::{bridges, create_client, quality, runtime::EngineRuntime, status::BridgesStatus};
 
 const ROUTE_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_BRIDGES: usize = 3;
@@ -103,12 +103,27 @@ pub(super) async fn select(cfg: &Config, state: &bridges::ProbeState) -> Result<
             let result = tokio::time::timeout(ROUTE_TIMEOUT, async {
                 let client = create_client(&candidate, &lines).await?;
                 client.bootstrap().await.context("bootstrap failed")?;
-                // Verify an exit stream through this exact client before using it.
-                let _stream = client
-                    .connect(("example.com", 443))
+                let bootstrap = started.elapsed().as_secs_f64() * 1000.;
+                // Measure real exit streams separately from bootstrap. One
+                // unreachable origin must not eliminate a working Tor client.
+                let mut samples = Vec::new();
+                for host in ["example.com", "speed.cloudflare.com"] {
+                    let before = Instant::now();
+                    let budget = if samples.is_empty() { 10 } else { 3 };
+                    if let Ok(Ok(_stream)) = tokio::time::timeout(
+                        Duration::from_secs(budget),
+                        client.connect((host, 443)),
+                    )
                     .await
-                    .context("exit stream failed")?;
-                Ok::<_, anyhow::Error>(client)
+                    {
+                        samples.push(before.elapsed().as_secs_f64() * 1000.);
+                    }
+                }
+                if samples.is_empty() {
+                    bail!("exit streams failed");
+                }
+                let score = quality::live(&samples, bootstrap, 2 - samples.len());
+                Ok::<_, anyhow::Error>((client, score))
             })
             .await
             .context("route timed out")
@@ -117,31 +132,56 @@ pub(super) async fn select(cfg: &Config, state: &bridges::ProbeState) -> Result<
         });
     }
 
-    while let Some(attempt) = attempts.join_next().await {
+    let mut best = None;
+    let mut deadline = tokio::time::Instant::now() + ROUTE_TIMEOUT + Duration::from_secs(1);
+    while let Ok(Some(attempt)) = tokio::time::timeout_at(deadline, attempts.join_next()).await {
         match attempt {
-            Ok((kind, lines, elapsed, Ok(client))) => {
-                attempts.shutdown().await;
-                info!(route = %kind, elapsed_ms = elapsed.as_millis(), "selected fastest working Tor route");
-                let active = !lines.is_empty();
-                let mut status = BridgesStatus {
-                    enabled: active,
-                    active,
-                    mode: "auto".to_owned(),
-                    count: lines.len(),
-                    transports: if active {
-                        vec![kind.clone()]
-                    } else {
-                        Vec::new()
-                    },
-                    summary: kind,
-                    ..BridgesStatus::default()
-                };
-                bridges::sync_status_from_state(cfg, state, &mut status);
-                return Ok((client, Arc::new(Mutex::new(status)), lines));
+            Ok((kind, lines, elapsed, Ok((client, live)))) => {
+                let penalty = lines
+                    .first()
+                    .and_then(|line| state.records.get(line))
+                    .filter(|records| {
+                        records.last().is_some_and(|last| {
+                            super::unix_now().saturating_sub(last.at) <= bridges::PROBE_TTL_S
+                        })
+                    })
+                    .and_then(|records| bridges::score(records))
+                    .map_or(0., |score| f64::from(100 - score.clamp(0, 100)) * 3.);
+                let score = live + penalty;
+                if best.is_none() {
+                    deadline =
+                        deadline.min(tokio::time::Instant::now() + Duration::from_millis(1250));
+                }
+                if best
+                    .as_ref()
+                    .is_none_or(|(current, _, _, _, _)| score < *current)
+                {
+                    best = Some((score, kind, lines, elapsed, client));
+                }
             }
             Ok((kind, _, _, Err(error))) => warn!(route = %kind, %error, "Tor route failed"),
             Err(error) => warn!(%error, "Tor route check stopped unexpectedly"),
         }
+    }
+    attempts.shutdown().await;
+    if let Some((score, kind, lines, elapsed, client)) = best {
+        info!(route=%kind,elapsed_ms=elapsed.as_millis(),cost_ms=score as u64,"selected verified Tor route");
+        let active = !lines.is_empty();
+        let mut status = BridgesStatus {
+            enabled: active,
+            active,
+            mode: "auto".to_owned(),
+            count: lines.len(),
+            transports: if active {
+                vec![kind.clone()]
+            } else {
+                Vec::new()
+            },
+            summary: kind,
+            ..BridgesStatus::default()
+        };
+        bridges::sync_status_from_state(cfg, state, &mut status);
+        return Ok((client, Arc::new(Mutex::new(status)), lines));
     }
     bail!(
         "Auto could not establish an exit stream through any available Tor route. Check the network or configure a bridge."

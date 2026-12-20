@@ -10,7 +10,7 @@ The build pins the official Psiphon Labs v2.0.44 source and compiles against its
 
 For Android use `packaging/psiphon/build-engine.sh android` with `NDK_HOME` set to the Android NDK. It builds an arm64 PIE with 16 KiB page alignment and puts it in the packaged native library directory.
 
-The sidecar exposes only a loopback SOCKS5 listener. It reads a trusted provider profile through stdin and writes only tunnel counts to stdout. Torbor stores the imported profile privately and the sidecar keeps separate server databases for different profiles. Linux TUN uses the existing Torbor routing mark on Psiphon sockets. Upstream DNS servers come from the system resolver configuration or the space-separated `TORBOR_PSIPHON_DNS` override when using TUN.
+The sidecar exposes only a loopback SOCKS5 listener. It reads a trusted provider profile through stdin and writes only tunnel counts to stdout. Duru VPN stores the imported profile privately and the sidecar keeps separate server databases for different profiles. Linux TUN uses the existing Duru VPN routing mark on Psiphon sockets. Upstream DNS servers come from the system resolver configuration or the space-separated `TORBOR_PSIPHON_DNS` override when using TUN.
 
 Upstream source and licensing:
 

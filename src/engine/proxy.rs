@@ -72,7 +72,7 @@ async fn download(url: String, x: bool) -> Result<Feed> {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
-        .user_agent("Torbor")
+        .user_agent("DuruVPN")
         .build()?;
     let mut res = client.get(&url).send().await.map_err(|_| err())?;
     ensure!(
@@ -233,7 +233,7 @@ fn binary(kind: BackendKind) -> Result<PathBuf> {
             "libsingbox.so"
         }));
     }
-    paths.push(PathBuf::from("/usr/lib/torbor").join(kind.as_str()));
+    paths.push(PathBuf::from("/usr/lib/duru-vpn").join(kind.as_str()));
     #[cfg(debug_assertions)]
     paths.push(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -243,7 +243,7 @@ fn binary(kind: BackendKind) -> Result<PathBuf> {
     paths
         .into_iter()
         .find(|p| super::aether::is_executable(p))
-        .context("Missing proxy core. Reinstall Torbor")
+        .context("Missing proxy core. Reinstall Duru VPN")
 }
 
 fn command(kind: BackendKind) -> Result<Command> {
@@ -364,12 +364,17 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
             cmd,
             serde_json::to_vec(&conf)?,
             shutdown.as_mut(),
-            attempt,
+            attempt.map(super::psiphon::Monitor::Proxy),
         )
         .await
         {
             Ok(()) => return Ok(()),
-            Err(err) => last = Some(err),
+            Err(err) => {
+                if automatic {
+                    latency::failed(&cfg, &c, [i, index]).await;
+                }
+                last = Some(err);
+            }
         }
     }
     Err(last.context("No supported server selected")?)

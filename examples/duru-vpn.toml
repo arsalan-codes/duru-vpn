@@ -55,7 +55,7 @@ log_targets = false
 
 [tun]
 # TUN mode routes the system's TCP traffic through Tor. It needs root or
-# CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v torbor)`), or
+# CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v duru-vpn)`), or
 # start the engine with `--tun`.
 enabled = false
 name = "torbor0"

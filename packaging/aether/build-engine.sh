@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the vendored Aether engine (third_party/aether) for Torbor.
+# Build the vendored Aether engine (third_party/aether) for Duru VPN.
 #
 #   packaging/aether/build-engine.sh host     -> target/aether/release/aether
 #   packaging/aether/build-engine.sh android  -> packaging/android/jniLibs/arm64-v8a/libaether.so

@@ -1,4 +1,4 @@
-// Torbor's standalone adapter for Psiphon Tunnel Core.
+// Duru VPN's standalone adapter for Psiphon Tunnel Core.
 package main
 
 import (
@@ -63,7 +63,7 @@ func dnsServers() resolver {
 }
 
 func run() error {
-	port := flag.Int("port", 0, "Torbor SOCKS port")
+	port := flag.Int("port", 0, "Duru VPN SOCKS port")
 	data := flag.String("data", "", "private state directory")
 	mark := flag.Int("mark", 0, "Linux socket routing mark")
 	upstream := flag.Int("upstream-port", 0, "local SOCKS5 carrier port")
@@ -85,7 +85,7 @@ func run() error {
 	}
 
 	// Emit only operational state. Provider URLs, server entries and other
-	// details in upstream notices must stay out of Torbor's logs.
+	// details in upstream notices must stay out of Duru VPN's logs.
 	receiver := psiphon.NewNoticeReceiver(func(raw []byte) {
 		var notice struct {
 			Type string `json:"noticeType"`
@@ -123,7 +123,7 @@ func run() error {
 		return errors.New("Psiphon rejected the provider configuration")
 	}
 	// Separate server databases across profiles and keep the only listener
-	// on Torbor's configured loopback address.
+	// on Duru VPN's configured loopback address.
 	digest := sha256.Sum256(raw)
 	config.DataRootDirectory = filepath.Join(*data, fmt.Sprintf("%x", digest))
 	if err := os.MkdirAll(config.DataRootDirectory, 0700); err != nil {

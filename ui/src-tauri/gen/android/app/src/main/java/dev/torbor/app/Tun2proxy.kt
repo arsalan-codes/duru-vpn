@@ -6,7 +6,7 @@ package dev.torbor.app
  */
 object Tun2proxy {
     init {
-        System.loadLibrary("torbor_ui_lib")
+        System.loadLibrary("duru_vpn_ui_lib")
     }
 
     /**

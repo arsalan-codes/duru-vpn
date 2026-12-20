@@ -86,7 +86,7 @@ jobs:
         with:
           name: linux-package
           path: |
-            release/torbor-*.pkg.tar.zst
+            release/duru-vpn-*.pkg.tar.zst
             release/SHA256SUMS
           if-no-files-found: error
 
@@ -193,7 +193,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-apk
-          path: release/torbor-*.apk
+          path: release/duru-vpn-*.apk
           if-no-files-found: error
 
   release:
@@ -218,12 +218,16 @@ jobs:
           mkdir -p release
           cp artifacts/linux/*.pkg.tar.zst release/
           cp artifacts/android/*.apk release/
+          # Old installed updaters look for the original asset names in SHA256SUMS.
+          for file in release/duru-vpn-*; do
+            cp "$file" "${file/duru-vpn-/torbor-}"
+          done
           (cd release && sha256sum *.pkg.tar.zst *.apk | sort -k2 > SHA256SUMS)
           cat release/SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: torbor-release
+          name: duru-vpn-release
           path: release/*
 
       - name: Publish release
@@ -240,6 +244,6 @@ jobs:
             gh release upload "$TAG" release/* --clobber
           else
             gh release create "$TAG" release/* \
-              --title "Torbor $TAG" \
+              --title "Duru VPN $TAG" \
               --notes "Automated release built by GitHub Actions from ${GITHUB_SHA}."
           fi

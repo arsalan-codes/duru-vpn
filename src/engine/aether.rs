@@ -1,16 +1,16 @@
 //! Aether tunnel backend.
 //!
-//! Instead of running Arti, Torbor can supervise the Aether engine
+//! Instead of running Arti, Duru VPN can supervise the Aether engine
 //! (<https://github.com/QW-AI-Code/Aether>, AGPL-3.0): a Rust client that
 //! connects to Cloudflare WARP over MASQUE (HTTP/3 or HTTP/2) or WireGuard,
 //! and can carry Tor inside that tunnel (`aether -> warp -> tor`) or dial WARP
 //! through Tor (`tor -> warp`). Aether exposes its own authenticated-less
 //! local SOCKS5 proxy; tun2proxy (Linux TUN and Android `VpnService`) points at
-//! that listener and Torbor mirrors the engine state into its status file.
+//! that listener and Duru VPN mirrors the engine state into its status file.
 //!
 //! The engine ships as a sidecar executable (`aether`) on Linux and as
 //! `libaether.so` in the APK's native library directory on Android, exactly
-//! as Torbor already ships `lyrebird` for pluggable transports.
+//! as Duru VPN already ships `lyrebird` for pluggable transports.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -53,7 +53,7 @@ where
 
     // Bridge selection only applies when Tor faces the local network
     // (`--tor-reverse`). With `--tor` Tor is dialled inside the WARP tunnel and
-    // needs no bridges. We hand Aether the same ranked/selected lines Torbor
+    // needs no bridges. We hand Aether the same ranked/selected lines Duru VPN
     // uses, so the Bridges screen stays meaningful in this mode.
     let mut bridge_lines: Vec<String> = Vec::new();
     if mode == AetherMode::TorAether && cfg.bridges.enabled {
@@ -64,7 +64,7 @@ where
                 let mut state = bridges::ProbeState::load(&cfg);
                 if let Err(err) = super::bridge_feed::update(&cfg, &mut state, false).await {
                     warn!(
-                        target: "torbor::engine::aether",
+                        target: "duru_vpn::engine::aether",
                         error = %err,
                         "could not refresh the fresh bridge feed; continuing with cached/built-in bridges"
                     );
@@ -122,7 +122,7 @@ where
         bridge_lines = tokio::select! {
             biased;
             _ = &mut shutdown => {
-                info!(target: "torbor::engine::aether", "shutdown requested while preparing bridges");
+                info!(target: "duru_vpn::engine::aether", "shutdown requested while preparing bridges");
                 return Ok(());
             }
             chosen = prep => chosen,
@@ -308,7 +308,7 @@ where
             command.env("AETHER_TOR_DIRECT_SECS", "0");
         }
 
-        // Point Aether's Tor at the pluggable transports Torbor knows about
+        // Point Aether's Tor at the pluggable transports Duru VPN knows about
         // (bundled lyrebird, optional conjure-client, user overrides).
         let mut pt_paths: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         for transport in [
@@ -363,7 +363,7 @@ where
     }
 
     info!(
-        target: "torbor::engine::aether",
+        target: "duru_vpn::engine::aether",
         "starting Aether engine mode={} protocol={} binary={}",
         mode.as_str(),
         cfg.engine.aether_protocol.as_str(),
@@ -426,7 +426,7 @@ where
             _ = wait_for_socks(target, &listening) => {}
         }
         info!(
-            target: "torbor::engine::aether",
+            target: "duru_vpn::engine::aether",
             "Aether is ready on {}",
             target
         );
@@ -483,7 +483,7 @@ where
                     return Err(anyhow!(message));
                 }
                 _ = &mut shutdown => {
-                    info!(target: "torbor::engine::aether", "shutdown requested");
+                    info!(target: "duru_vpn::engine::aether", "shutdown requested");
                     return Ok(());
                 }
             }
@@ -547,7 +547,7 @@ fn spawn_reader<R>(
             if trimmed.is_empty() {
                 continue;
             }
-            info!(target: "torbor::engine::aether", "{trimmed}");
+            info!(target: "duru_vpn::engine::aether", "{trimmed}");
             let address = trimmed.split_once("socks5 server listening on ")
                 .or_else(|| trimmed.split_once("socks5 listening on "))
                 .and_then(|(_, tail)| tail.split_whitespace().next());
@@ -638,7 +638,7 @@ async fn status_writer(
             bridges: bridges_now,
         };
         if let Err(err) = publisher.write(&snapshot) {
-            warn!(target: "torbor::engine::aether", error = %err, "failed to write the status file");
+            warn!(target: "duru_vpn::engine::aether", error = %err, "failed to write the status file");
         }
     }
 }
@@ -726,16 +726,16 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("aether"));
             candidates.push(dir.join("libaether.so"));
-            candidates.push(dir.join("../lib/torbor/aether"));
-            candidates.push(dir.join("../libexec/torbor/aether"));
+            candidates.push(dir.join("../lib/duru-vpn/aether"));
+            candidates.push(dir.join("../libexec/duru-vpn/aether"));
             candidates.push(dir.join("../lib/aether/aether"));
         }
     }
     for fixed in [
-        "/usr/lib/torbor/aether",
-        "/usr/local/lib/torbor/aether",
-        "/usr/libexec/torbor/aether",
-        "/opt/torbor/aether",
+        "/usr/lib/duru-vpn/aether",
+        "/usr/local/lib/duru-vpn/aether",
+        "/usr/libexec/duru-vpn/aether",
+        "/opt/duru-vpn/aether",
     ] {
         candidates.push(PathBuf::from(fixed));
     }
@@ -769,7 +769,7 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
         .find(|path| is_executable(path))
         .ok_or_else(|| {
             anyhow!(
-                "the Aether engine binary was not found; build it with packaging/aether/build-engine.sh, install the `aether` sidecar in /usr/lib/torbor/aether, or set engine.aether_binary / {AETHER_BIN_ENV}"
+                "the Aether engine binary was not found; build it with packaging/aether/build-engine.sh, install the `aether` sidecar in /usr/lib/duru-vpn/aether, or set engine.aether_binary / {AETHER_BIN_ENV}"
             )
         })
 }

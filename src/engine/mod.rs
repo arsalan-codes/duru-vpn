@@ -1,6 +1,7 @@
 pub mod aether;
 mod auto;
 mod smart;
+mod quality;
 pub mod bridge_feed;
 pub mod bridge_monitor;
 pub mod bridges;
@@ -57,7 +58,7 @@ where F: Future<Output = ()> + Send + 'static,
     install_crypto_provider();
     if cfg.tun.enabled && !tun::has_net_admin() {
         anyhow::bail!(
-            "TUN mode is enabled, but the engine lacks CAP_NET_ADMIN: run it as root, grant the capability with `sudo setcap cap_net_admin=ep $(command -v torbor)`, or disable TUN mode (`--no-tun` or [tun] enabled = false)"
+            "TUN mode is enabled, but the engine lacks CAP_NET_ADMIN: run it as root, grant the capability with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`, or disable TUN mode (`--no-tun` or [tun] enabled = false)"
         );
     }
     let mut shutdown = Box::pin(shutdown);

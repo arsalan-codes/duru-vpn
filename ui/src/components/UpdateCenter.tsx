@@ -195,29 +195,29 @@ function demoInfo(version: string): UpdateInfo {
     "- The compact shell now spans the full window width on the right edge",
     "",
     "```",
-    "torbor core --config /etc/torbor/config.toml",
+    "duru-vpn core --config /etc/duru-vpn/config.toml",
     "```",
   ].join("\n");
   const next = "0.9.0-1";
   return {
     tag: `v${next}`,
-    name: `Torbor v${next}`,
+    name: `Duru VPN v${next}`,
     available: true,
     current: `v${version}-1`,
-    file: `torbor-${next}-x86_64.pkg.tar.zst`,
+    file: `duru-vpn-${next}-x86_64.pkg.tar.zst`,
     size: 96_400_000,
     published_at: date(0),
     notes,
     history: [
       {
         tag: `v${next}`,
-        name: `Torbor v${next}`,
+        name: `Duru VPN v${next}`,
         published_at: date(0),
         notes,
       },
       {
         tag: `v${version}-1`,
-        name: `Torbor v${version}-1`,
+        name: `Duru VPN v${version}-1`,
         published_at: date(1),
         current: true,
         notes:
@@ -225,13 +225,13 @@ function demoInfo(version: string): UpdateInfo {
       },
       {
         tag: "v0.8.2-1",
-        name: "Torbor v0.8.2-1",
+        name: "Duru VPN v0.8.2-1",
         published_at: date(2),
         notes: "- Android TV device sign-in identity fix",
       },
       {
         tag: "v0.8.1-1",
-        name: "Torbor v0.8.1-1",
+        name: "Duru VPN v0.8.1-1",
         published_at: date(3),
         notes: "- Accepted external-vpn identity for device sign-in",
       },
@@ -432,7 +432,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
           <div className="update-hero-copy">
             <h2>App updates</h2>
             <p>
-              Installed <strong>Torbor {data.version}</strong>
+              Installed <strong>Duru VPN {data.version}</strong>
               {checkedAt ? ` · checked ${formatAge(checkedAt)}` : ""}
             </p>
           </div>
@@ -562,7 +562,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
             <p className="update-hint">
               {data.mobile
                 ? "Follow the Android installer to finish the update."
-                : "Installed. Restart Torbor to use the new version."}
+                : "Installed. Restart Duru VPN to use the new version."}
             </p>
           )}
         </div>

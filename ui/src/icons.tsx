@@ -178,50 +178,5 @@ export function Icon({
 }
 
 export function Logo({ size = 24 }: { size?: number }) {
-  return (
-    <svg
-      viewBox="0 0 64 64"
-      width={size}
-      height={size}
-      className="logo"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <defs>
-        <linearGradient id="torbor-mark" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
-          <stop stopColor="#c4b5fd" />
-          <stop offset="0.5" stopColor="#8b5cf6" />
-          <stop offset="1" stopColor="#2dd4bf" />
-        </linearGradient>
-        <radialGradient id="torbor-mark-core" cx="0.35" cy="0.3" r="0.85">
-          <stop stopColor="#ffffff" stopOpacity="0.5" />
-          <stop offset="1" stopColor="#ffffff" stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      <circle
-        cx="32"
-        cy="32"
-        r="25"
-        fill="none"
-        stroke="currentColor"
-        strokeOpacity="0.22"
-        strokeWidth="1.4"
-        strokeDasharray="2 6"
-        strokeLinecap="round"
-      />
-      <circle
-        cx="32"
-        cy="32"
-        r="19"
-        fill="none"
-        stroke="url(#torbor-mark)"
-        strokeWidth="5"
-        strokeLinecap="round"
-        strokeDasharray="88 32"
-        transform="rotate(-48 32 32)"
-      />
-      <circle cx="32" cy="32" r="9.5" fill="url(#torbor-mark)" />
-      <circle cx="32" cy="32" r="9.5" fill="url(#torbor-mark-core)" />
-    </svg>
-  );
+  return <img src="/logo.svg" className="logo" width={size} height={size} alt="" draggable={false} />;
 }

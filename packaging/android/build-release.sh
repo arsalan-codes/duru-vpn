@@ -74,7 +74,7 @@ UNSIGNED="$GEN/app/build/outputs/apk/universal/release/app-universal-release-uns
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-apk.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT"
-APK="$OUT/torbor-$VERSION-arm64-v8a.apk"
+APK="$OUT/duru-vpn-$VERSION-arm64-v8a.apk"
 
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED" "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" sign \

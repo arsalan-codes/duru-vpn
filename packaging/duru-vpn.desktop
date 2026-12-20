@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Duru VPN
+GenericName=VPN Client
+Comment=Choose a secure connection automatically or configure a personal route
+Exec=duru-vpn-ui
+Icon=duru-vpn
+Terminal=false
+Categories=Network;
+Keywords=vpn;proxy;socks5;privacy;tor;wireguard;xray;sing-box;
+StartupNotify=true
+StartupWMClass=duru-vpn-ui

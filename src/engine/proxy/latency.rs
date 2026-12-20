@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::{
     psiphon::write_private,
+    quality::Record,
     sidecar::{ChildProcess, wait_for_socks},
     unix_now,
 };
@@ -19,6 +20,8 @@ pub(super) struct Sample {
     ping: Option<u64>,
     latency: Option<u64>,
     score: u64,
+    #[serde(default)]
+    trend: Record,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct History {
@@ -26,7 +29,19 @@ struct History {
     samples: Vec<Sample>,
 }
 fn file(cfg: &Config) -> PathBuf {
-    path(cfg).with_extension("latency")
+    if cfg.upstream.is_some() {
+        // Chain detours have different costs and transport constraints.
+        let hops = cfg
+            .engine
+            .chain
+            .iter()
+            .map(|k| k.as_str())
+            .collect::<Vec<_>>()
+            .join("-");
+        path(cfg).with_extension(format!("via-{hops}.latency"))
+    } else {
+        path(cfg).with_extension("latency")
+    }
 }
 pub(super) fn read(cfg: &Config, c: &Catalog) -> Vec<Sample> {
     std::fs::read(file(cfg))
@@ -36,7 +51,7 @@ pub(super) fn read(cfg: &Config, c: &Catalog) -> Vec<Sample> {
         .map(|h| {
             h.samples
                 .into_iter()
-                .filter(|s| unix_now().saturating_sub(s.time) < 300)
+                .filter(|s| unix_now().checked_sub(s.time).is_some_and(|age| age < 300))
                 .collect()
         })
         .unwrap_or_default()
@@ -94,40 +109,48 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
     child.stop().await;
     result
 }
-async fn batch(cfg: &Config, c: &Catalog, keys: &[Id]) -> Result<Vec<Sample>> {
-    binary(cfg.engine.backend)?;
-    let mut jobs = JoinSet::new();
-    for &[i, j] in keys {
-        let cfg = cfg.clone();
-        let node = c.feeds[i].nodes[j].clone();
-        jobs.spawn(async move { ([i, j], measure(cfg, node).await.ok()) });
+fn observed(id: Id, times: Option<(u64, u64)>, old: Option<&Sample>, dropped: bool) -> Sample {
+    let time = unix_now();
+    let mut trend = old.map(|s| s.trend.clone()).unwrap_or_default();
+    let score = if let Some((ping, latency)) = times {
+        let value = (ping as f64 + 2. * latency as f64) / 3.;
+        let score = trend.estimate(value, time);
+        trend.observe(Some(value), time);
+        score.min(29_999.) as u64
+    } else {
+        if dropped {
+            trend.lost(time)
+        } else {
+            trend.observe(None, time)
+        }
+        60_000
+    };
+    Sample {
+        id,
+        time,
+        ping: times.map(|t| t.0),
+        latency: times.map(|t| t.1),
+        trend,
+        score,
     }
-    let mut fresh = vec![];
-    while let Some(r) = jobs.join_next().await {
-        let (id, times) = r?;
-        fresh.push(Sample {
-            id,
-            time: unix_now(),
-            ping: times.map(|t| t.0),
-            latency: times.map(|t| t.1),
-            score: times.map(|(p, l)| (p + 2 * l) / 3).unwrap_or(60_000),
-        });
-    }
+}
+
+async fn merge(
+    cfg: &Config,
+    c: &Catalog,
+    results: Vec<(Id, Option<(u64, u64)>)>,
+    dropped: bool,
+) -> Result<Vec<Sample>> {
     let _guard = CACHE.lock().await;
     ensure!(load(cfg)?.revision == c.revision, "Server list changed");
     let mut samples = read(cfg, c);
-    for s in &mut fresh {
-        if let Some(pos) = samples.iter().position(|v| v.id == s.id) {
-            let old = samples.swap_remove(pos);
-            if s.latency.is_some() {
-                // Keep some history and penalize unstable routes.
-                s.score = if old.latency.is_some() {
-                    (old.score + 2 * s.score + old.score.abs_diff(s.score)) / 3
-                } else {
-                    s.score + 400
-                };
-            }
-        }
+    let mut fresh = Vec::new();
+    for (id, times) in results {
+        let old = samples
+            .iter()
+            .position(|v| v.id == id)
+            .map(|pos| samples.swap_remove(pos));
+        fresh.push(observed(id, times, old.as_ref(), dropped));
     }
     samples.extend_from_slice(&fresh);
     write_private(
@@ -138,6 +161,37 @@ async fn batch(cfg: &Config, c: &Catalog, keys: &[Id]) -> Result<Vec<Sample>> {
         })?,
     )?;
     Ok(fresh)
+}
+pub(super) async fn failed(cfg: &Config, c: &Catalog, id: Id) {
+    let _ = merge(cfg, c, vec![(id, None)], true).await;
+}
+
+async fn batch(cfg: &Config, c: &Catalog, keys: &[Id], startup: bool) -> Result<Vec<Sample>> {
+    binary(cfg.engine.backend)?;
+    let mut jobs = JoinSet::new();
+    let mut pending = keys.iter().copied();
+    let mut results = vec![];
+    let mut until =
+        tokio::time::Instant::now() + Duration::from_secs(if startup { 10 } else { 30 });
+    loop {
+        while jobs.len() < BATCH {
+            let Some([i, j]) = pending.next() else { break };
+            let cfg = cfg.clone();
+            let node = c.feeds[i].nodes[j].clone();
+            jobs.spawn(async move { ([i, j], measure(cfg, node).await.ok()) });
+        }
+        let Ok(Some(r)) = tokio::time::timeout_at(until, jobs.join_next()).await else {
+            break;
+        };
+        let (id, times) = r?;
+        if startup && times.is_some() {
+            // Don't discard a fast result while another server stalls.
+            until = until.min(tokio::time::Instant::now() + Duration::from_millis(1100));
+        }
+        results.push((id, times));
+    }
+    jobs.shutdown().await;
+    merge(cfg, c, results, false).await
 }
 pub(super) async fn probe(
     cfg: &Config,
@@ -151,7 +205,7 @@ pub(super) async fn probe(
         "Server list changed"
     );
     let end = (offset + BATCH).min(all.len());
-    let samples = batch(cfg, c, &all[offset..end]).await?;
+    let samples = batch(cfg, c, &all[offset..end], false).await?;
     Ok(json!({"samples":samples,"next":end%all.len()}))
 }
 fn rank(mut all: Vec<Id>, samples: &[Sample]) -> Vec<Id> {
@@ -159,26 +213,44 @@ fn rank(mut all: Vec<Id>, samples: &[Sample]) -> Vec<Id> {
     all.sort_by_key(|id| scores.get(id).copied().unwrap_or(30_000));
     all
 }
+// Interleave subscriptions so a single long or broken feed cannot monopolize
+// the startup budget. Keep the highest ranked candidate first.
+fn spread(order: &[Id]) -> Vec<Id> {
+    let mut seen = std::collections::HashMap::<usize, usize>::new();
+    let mut indexed = Vec::with_capacity(order.len());
+    for id in order {
+        let n = seen.entry(id[0]).or_default();
+        indexed.push((*n, *id));
+        *n += 1;
+    }
+    indexed.sort_by_key(|(n, _)| *n);
+    indexed.into_iter().map(|(_, id)| id).collect()
+}
 pub(super) async fn best(cfg: &Config, c: &Catalog) -> Vec<Id> {
-    let all = ids(c);
     let history = read(cfg, c);
-    let mut order = rank(all, &history);
-    if !history.iter().any(|s| s.latency.is_some()) {
-        // Don't stall startup for minutes on long subscriptions. The live list
-        // continues checking every server and future starts use its results.
-        let _ = timeout(Duration::from_secs(10), async {
-            for keys in order.chunks(BATCH).take(4) {
-                match batch(cfg, c, keys).await {
-                    Ok(list) if list.iter().all(|s| s.latency.is_none()) => continue,
-                    _ => break,
-                }
-            }
-        })
-        .await;
-        order = rank(order, &read(cfg, c));
+    let mut order = rank(ids(c), &history);
+    let now = unix_now();
+    if !history
+        .iter()
+        .any(|s| s.latency.is_some() && now.saturating_sub(s.time) < 60)
+    {
+        let candidates = spread(&order);
+        let _ = batch(cfg, c, &candidates[..candidates.len().min(12)], true).await;
+        order = rank(candidates, &read(cfg, c));
     }
     order.truncate(4);
     order
+}
+#[test]
+fn startup_diversifies_feeds_and_remembers_drops() {
+    assert_eq!(
+        spread(&[[0, 0], [0, 2], [0, 1], [1, 0], [1, 1], [2, 1]]),
+        [[0, 0], [1, 0], [2, 1], [0, 2], [1, 1], [0, 1]]
+    );
+    let failed = observed([0, 0], None, None, true);
+    let recovered = observed([0, 0], Some((20, 40)), Some(&failed), false);
+    let steady = observed([1, 1], Some((80, 100)), None, false);
+    assert!(recovered.score > steady.score);
 }
 #[test]
 fn ranks_across_feeds_and_puts_failures_last() {
@@ -187,6 +259,7 @@ fn ranks_across_feeds_and_puts_failures_last() {
         Sample {
             id: [0, 0],
             time: 1,
+            trend: Record::default(),
             ping: None,
             latency: None,
             score: 60000,
@@ -194,6 +267,7 @@ fn ranks_across_feeds_and_puts_failures_last() {
         Sample {
             id: [0, 1],
             time: 1,
+            trend: Record::default(),
             ping: Some(95),
             latency: Some(102),
             score: 100,
@@ -201,6 +275,7 @@ fn ranks_across_feeds_and_puts_failures_last() {
         Sample {
             id: [1, 1],
             time: 1,
+            trend: Record::default(),
             ping: Some(30),
             latency: Some(45),
             score: 40,

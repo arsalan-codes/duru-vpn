@@ -250,7 +250,7 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
     let raw = match std::fs::read(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            println!("torbor is not running (no status at {})", path.display());
+            println!("Duru VPN is not running (no status at {})", path.display());
             return Ok(());
         }
         Err(err) => {
@@ -267,7 +267,7 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!("Torbor {}", snapshot.version);
+    println!("Duru VPN {}", snapshot.version);
     println!("state:      {}", snapshot.state);
     if let Some(reason) = &snapshot.blocked_reason {
         println!("blockage:   {reason}");

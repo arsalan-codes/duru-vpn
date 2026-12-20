@@ -26,7 +26,7 @@ const en = {
   "state.stopped.sub": "The Tor engine is stopped.",
   "state.starting.sub": "Bootstrapping the Tor network. This can take a moment.",
   "state.running.sub": "The SOCKS proxy is ready for traffic.",
-  "state.external.sub": "The engine is running outside Torbor.",
+  "state.external.sub": "The engine is running outside Duru VPN.",
   "state.error.sub": "The engine exited unexpectedly. Check the logs.",
   "state.blocked.sub": "Tor reports the network is blocked. Bridges are the next milestone.",
 
@@ -88,7 +88,7 @@ const en = {
   "tun.subtitle": "Route every app on this machine through Tor, not only SOCKS-aware ones.",
   "tun.enable": "Enable TUN mode",
   "tun.enable.desc":
-    "Creates a TUN device, installs policy routing and answers DNS with fake IPs that Tor resolves at the exit. Needs the torbor capability (set by the package) or root.",
+    "Creates a TUN device, installs policy routing and answers DNS with fake IPs that Tor resolves at the exit. Needs the duru-vpn capability (set by the package) or root.",
   "tun.killSwitch": "Kill switch",
   "tun.killSwitch.desc":
     "Fail closed with nftables: any traffic that is not tunnelled, marked for the engine or explicitly bypassed is dropped.",
@@ -96,7 +96,7 @@ const en = {
   "tun.killOn": "kill switch on",
   "tun.killOff": "kill switch off",
   "tun.failed":
-    "TUN mode did not start. The engine needs CAP_NET_ADMIN (reinstall the package or run `sudo setcap cap_net_admin=ep $(command -v torbor)`), and nftables plus iproute2 must be installed.",
+    "TUN mode did not start. The engine needs CAP_NET_ADMIN (reinstall the package or run `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`), and nftables plus iproute2 must be installed.",
 
   "bridges.title": "Bridges",
   "bridges.subtitle":
@@ -252,7 +252,7 @@ const en = {
   "toast.exitWarpOk": "WARP exit verified",
   "toast.error": "Something went wrong",
 
-  loading: "Loading Torbor…",
+  loading: "Loading Duru VPN…",
   retry: "Retry",
   "fatal.title": "Cannot reach the engine",
   "fatal.body": "The UI could not read the engine state.",
@@ -276,7 +276,7 @@ const en = {
   "hero.running.title": "Connected through Tor",
   "hero.starting.title": "Connecting to Tor",
   "hero.stopped.title": "You are not protected",
-  "hero.external.title": "Engine running outside Torbor",
+  "hero.external.title": "Engine running outside Duru VPN",
   "hero.error.title": "The engine stopped",
   "hero.blocked.title": "Network looks blocked",
 
@@ -321,7 +321,7 @@ const en = {
   "settings.nonLoopback": "This address is not loopback. Anyone who can reach it can use your proxy.",
   "settings.configPathDesc": "The engine and this app read the same file.",
   "settings.binary": "Engine binary",
-  "settings.binaryDesc": "Used to run `torbor core`.",
+  "settings.binaryDesc": "Used to run `duru-vpn core`.",
   "settings.binaryMissing": "Binary not found — build it with `cargo build`.",
   "settings.lanesHint": "1 shares circuits; 2+ isolates destinations.",
   "settings.restartNote": "Saving restarts the running engine.",
@@ -331,7 +331,7 @@ const en = {
 
   "toast.cleared": "Logs cleared",
   "toast.copyFailed": "Clipboard is unavailable",
-  "toast.binaryMissing": "Cannot find the torbor binary. Build it with `cargo build` first.",
+  "toast.binaryMissing": "Cannot find the duru-vpn binary. Build it with `cargo build` first.",
 
   "bridges.fresh": "Fresh bridge feed",
   "bridges.fresh.desc":

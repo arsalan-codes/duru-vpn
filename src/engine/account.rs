@@ -707,9 +707,11 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 cfg.engine.proton_profile.is_none(),
                 "Remove the proton_profile override before signing in"
             );
-            // `auto` (and guest) pick the first server of the list, which is
-            // ranked by load ascending; `select` uses the user's choice.
-            let choice = if action == "select" { index } else { 0 };
+            let choice = if action == "select" {
+                index
+            } else {
+                proton::pick(cfg, s.servers.iter().map(|n| (n.key.as_str(), n.load)))
+            };
             // Clone the selected peer so the session can be mutably borrowed
             // for the authenticated certificate request below.
             let n = s.servers.get(choice).cloned().context("Select a server")?;
@@ -720,7 +722,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 s,
                 "vpn/v1/certificate",
                 reqwest::Method::POST,
-                Some(json!({"ClientPublicKey":pem,"ClientPublicKeyMode":"EC","DeviceName":"Torbor","Mode":"session","Features":[]})),
+                Some(json!({"ClientPublicKey":pem,"ClientPublicKeyMode":"EC","DeviceName":"Duru VPN","Mode":"session","Features":[]})),
             )
             .await?;
             let expiry = cert["ExpirationTime"]

@@ -226,8 +226,8 @@ export function AppBypassPanel({
         />
         <p className="hint">
           {mode === "only"
-            ? "Only selected apps are routed through the VPN. Every other app, including Torbor, uses your normal connection."
-            : "Selected apps use your normal internet connection outside the VPN. Every other app is routed through Torbor."}
+            ? "Only selected apps are routed through the VPN. Every other app, including Duru VPN, uses your normal connection."
+            : "Selected apps use your normal internet connection outside the VPN. Every other app is routed through Duru VPN."}
         </p>
       </div>
 
@@ -250,8 +250,8 @@ export function AppBypassPanel({
         <Icon name="info" size={15} />
         <span>
           {mode === "only"
-            ? "Torbor is never routed through itself; its engine always uses the normal connection."
-            : "Torbor is always excluded automatically so its Tor engine can reach the network safely."}
+            ? "Duru VPN is never routed through itself; its engine always uses the normal connection."
+            : "Duru VPN is always excluded automatically so its Tor engine can reach the network safely."}
         </span>
       </div>
 

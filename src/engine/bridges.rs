@@ -1,5 +1,5 @@
 //! Bridge candidates, probing and ranking.
-//! Bridges are not in the public consensus. Torbor knows three sources:
+//! Bridges are not in the public consensus. Duru VPN knows three sources:
 //! the built-in Tor Browser bridges below, lines the user pastes, and
 //! lines it probes itself. Probing measures bootstrap time and stream
 //! latency through each candidate with an isolated Arti client; the
@@ -78,7 +78,7 @@ pub struct Candidate {
     pub source: Source,
 }
 
-/// Normalize a bridge line from Moat/BridgeDB/Onionoo into Torbor's canonical
+/// Normalize a bridge line from Moat/BridgeDB/Onionoo into Duru VPN's canonical
 /// `Bridge ...` form and verify that Arti can parse it.
 pub fn normalize_line(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
@@ -227,13 +227,13 @@ fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
     if let Some(dir) = android_native_lib_dir() {
         dirs.push(dir);
     }
-    dirs.push(PathBuf::from("/usr/lib/torbor/pt"));
-    dirs.push(PathBuf::from("/usr/libexec/torbor/pt"));
-    dirs.push(PathBuf::from("/usr/local/lib/torbor/pt"));
+    dirs.push(PathBuf::from("/usr/lib/duru-vpn/pt"));
+    dirs.push(PathBuf::from("/usr/libexec/duru-vpn/pt"));
+    dirs.push(PathBuf::from("/usr/local/lib/duru-vpn/pt"));
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             dirs.push(bin_dir.join("pt"));
-            dirs.push(bin_dir.join("../lib/torbor/pt"));
+            dirs.push(bin_dir.join("../lib/duru-vpn/pt"));
         }
     }
     dirs
@@ -666,7 +666,7 @@ pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
         .collect()
 }
 
-/// JSON/text report of `torbor bridges [--probe] [--update]`.
+/// JSON/text report of `duru-vpn bridges [--probe] [--update]`.
 #[derive(Debug, Serialize)]
 pub struct BridgeReport {
     pub enabled: bool,
@@ -752,7 +752,7 @@ pub async fn report_with(cfg: &Config, probe: bool, update: bool) -> Result<Brid
     Ok(report_from(cfg, &state))
 }
 
-/// `torbor bridges`: optionally probe all candidates, then print ranking.
+/// `duru-vpn bridges`: optionally probe all candidates, then print ranking.
 pub async fn run_cli(cfg: &Config, probe: bool, update: bool, json: bool) -> Result<()> {
     let report = report_with(cfg, probe, update).await?;
     if json {

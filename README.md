@@ -1,8 +1,10 @@
-# Torbor
+# Duru VPN
 
-A Tor-based VPN client for Linux and Android, written in Rust on top of [Arti](https://arti.torproject.org/).
+<img src="ui/public/logo.svg" align="right" width="104" alt="Duru VPN">
 
-Torbor is being built for one goal: the fastest, most stable Tor tunnel possible, including on censored networks.
+Duru VPN is a multi-engine VPN client for Android and Linux. Choose Auto to compare live routes, use a personal server, or build a chain with Tor, Aether, Psiphon, Proton VPN, Xray and sing-box.
+
+The app keeps the existing Android identifier, signing keys, configuration paths and stored profiles across the rename. Use `duru-vpn` for the CLI and `duru-vpn-ui` for the desktop app. The Arch package includes the previous command names as aliases. The GitHub repository remains [arsalan-codes/torbor](https://github.com/arsalan-codes/torbor) for update and feedback continuity.
 
 ## Status
 
@@ -14,9 +16,9 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [x] Optimistic connect mode (reply first, connect through Tor in parallel)
 - [x] Lane prewarming and status file
 - [x] Tauri desktop app (live logs, exit check, autosaved settings)
-- [x] Android app: the same Arti engine runs in-process behind a `VpnService` + tun2proxy tunnel that routes every app through Tor
+- [x] Android app: the selected route runs behind a `VpnService` and tun2proxy, with per-app exclusions
 - [x] TUN mode: tun2proxy forwarder, policy routing, fake-IP DNS, IPv6 fail-fast and an nftables kill switch
-- [x] `torbor recover` to clear leftover TUN state after a crash
+- [x] `duru-vpn recover` to clear leftover TUN state after a crash
 - [x] Bridges: built-in Tor Browser obfs4/Snowflake lines, custom lines, Lyrebird/obfs4proxy/snowflake-client, automatic probing + ranking, auto and manual selection
 - [x] Aether engine: Cloudflare WARP over MASQUE (HTTP/3, HTTP/2) or WireGuard, plus `Aether → Tor` and `Tor → Aether` chains, on Linux and Android
 - [x] Android app exclusions and Linux TUN IP/CIDR exclusions
@@ -26,32 +28,34 @@ Early development. The Tor engine, SOCKS5 front-end, TUN mode (policy routing, f
 - [ ] Privilege-separated system daemons
 - [ ] C Tor backend for Conflux (decision pending benchmarks)
 
+The vector app icon lives in `ui/public/logo.svg`. Run `packaging/render-icons.sh` with Inkscape and ImageMagick to rebuild the desktop and Android raster sizes.
+
 ## Quick start (development)
 
 ```sh
-cargo run -- core --config examples/torbor.toml
+cargo run -- core --config examples/duru-vpn.toml
 ```
 
 In another terminal:
 
 ```sh
 curl --socks5-hostname 127.0.0.1:19050 https://check.torproject.org/api/ip
-cargo run -- status --config examples/torbor.toml
+cargo run -- status --config examples/duru-vpn.toml
 ```
 
 Expected: `{"IsTor":true,...}`. The first run bootstraps Tor and can take anywhere from a few seconds to a minute.
 
-Without `--config`, the CLI looks for `/etc/torbor/config.toml`, then a repository checkout's `examples/torbor.toml`, then `~/.config/torbor/config.toml` (created on first run). `TORBOR_CONFIG` overrides all of them.
+Without `--config`, the CLI looks for `/etc/duru-vpn/config.toml`, then a repository checkout's `examples/duru-vpn.toml`, then `~/.config/duru-vpn/config.toml` (created on first run). `DURU_VPN_CONFIG` overrides these defaults. Existing torbor configuration, data and cache paths remain in use when present. Legacy `TORBOR_CONFIG` and `TORBOR_BIN` overrides still work.
 
 ## Desktop app
 
-The Tauri 2 shell lives in [`ui/`](ui/). It controls the same `torbor core` process and edits the same TOML file, so the CLI stays authoritative.
+The Tauri 2 shell lives in [`ui/`](ui/). It controls the same `duru-vpn core` process and edits the same TOML file, so the CLI stays authoritative.
 
 Prerequisites: Rust 1.92+, Node 20+, and the WebKitGTK stack. On Debian/Ubuntu: `sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev`. On Arch: `sudo pacman -S webkit2gtk-4.1 libsoup3 gtk3 librsvg openssl`.
 
 ```sh
 cargo build --release            # the app prefers the release binary
-sudo install -Dm755 target/release/torbor /usr/local/bin/torbor
+sudo install -Dm755 target/release/duru-vpn /usr/local/bin/duru-vpn
 cd ui
 npm install
 npm run tauri dev                # development window (live Vite server)
@@ -81,11 +85,11 @@ The desktop app defaults to WebKitGTK's shared-memory renderer (`WEBKIT_DISABLE_
 
 Choose **Auto** in **Settings → Connection Mode**. From 0.7 onward this can send traffic through **non-Tor exits**, including imported services. Choose **Tor (Arti)** when Tor-only routing is required. A manually pinned Tor bridge or a nonstandard or authenticated local listener keeps Auto on Tor.
 
-Torbor races direct Tor and up to three available bridges as one group, Psiphon, Aether and the configured Proton, Xray and sing-box profiles. Each personal engine starts with its selected server and honors its own fallback policy. Multi-hop chains remain explicit. Aether tests MASQUE over HTTP/3 and HTTP/2 plus WireGuard in separate working directories. A saved GOOL or MIM preference adds that candidate. These trials preserve explicit gateway and IP-family constraints.
+Duru VPN races direct Tor and up to three available bridges as one group, Psiphon, Aether and the configured Proton, Xray and sing-box profiles. Manual pins and explicit fallback policies remain in force. Automatic personal libraries compare eligible servers across subscriptions. Multi-hop chains remain explicit. Aether tests MASQUE over HTTP/3 and HTTP/2 plus WireGuard in separate working directories. A saved GOOL or MIM preference adds that candidate. These trials preserve explicit gateway and IP-family constraints.
 
-The first verified result opens a four-second comparison window. Two successful HTTPS responses are required. Scoring combines startup, time to first response, a bounded 32 KiB download, timing variation and recent failures. Tests use speed.cloudflare.com and example.com through the trial SOCKS listeners. Recent scores are local, keyed by route type, and expire after a day. Slow candidates may miss the window. No route is guaranteed to work in a total outage.
+The Tor group compares exit streams and recent bridge results for up to 1.25 seconds after its first success. The full race requires two successful HTTPS requests and repeats a request over a new socket. After a verified result, Auto allows two to six seconds to compare contenders. The window depends on speed and missed checks. Scoring combines startup, a bounded 32 KiB download, average and peak response time, timing variation and missed requests. Tests use speed.cloudflare.com and example.com through the trial SOCKS listeners. Route history is local. Its weight halves each hour and expires after a day. Losing an active route adds a two-minute penalty. Slow candidates may miss the window. No route is guaranteed to work in a total outage.
 
-Android and local proxy sessions keep the verified listener and re-evaluate after three consecutive failed health checks or an unexpected exit, up to two re-selections. Linux system TUN reopens just the winner with routing marks so competing engines never install conflicting routes. The Tor group can reselect its bridge at that point.
+Android and local proxy sessions keep the verified listener, shorten the health-check interval after slow responses and re-evaluate after three consecutive failed checks against both origins or an unexpected exit, up to two re-selections. Linux system TUN reopens just the winner with routing marks so competing engines never install conflicting routes. The Tor group can reselect its bridge at that point.
 
 The dashboard obtains the exit IP and country together from Cloudflare's HTTPS trace through the selected SOCKS proxy on connection and periodically while visible. The Latency tab also samples the trace every six seconds while open. A different destination may see a different exit, particularly on Tor. If no valid trace is available no location is inferred from the requested region.
 
@@ -115,11 +119,11 @@ startup_probe_limit = 0     # 0 = rank in background; no blocking probes at star
 # bridges = ["Bridge obfs4 192.0.2.1:443 FINGERPRINT cert=... iat-mode=0"]
 ```
 
-**Candidates.** Torbor gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. Moat chooses the distribution unless `bridges.fetch_country` is set. If the feed is unavailable, the working local cache remains available.
+**Candidates.** Duru VPN gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. Moat chooses the distribution unless `bridges.fetch_country` is set. If the feed is unavailable, the working local cache remains available.
 
-**Pluggable transports.** Arti's PT manager launches external binaries: Torbor's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$TORBOR_PT_DIR`, `/usr/lib/torbor/pt`, `/usr/libexec/torbor/pt`, `/usr/local/lib/torbor/pt`, a `pt/` directory next to the `torbor` binary, then `PATH`. The Arch package ships Lyrebird at `/usr/lib/torbor/pt/lyrebird`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
+**Pluggable transports.** Arti's PT manager launches external binaries: Duru VPN's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$TORBOR_PT_DIR`, `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`, a `pt/` directory next to the `duru-vpn` binary, then `PATH`. The Arch package ships Lyrebird at `/usr/lib/duru-vpn/pt/lyrebird`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
 
-**How ranking works.** For each candidate Torbor runs an isolated Arti client (separate state/cache under `data_dir/probe/<hash>`) through that bridge and measures:
+**How ranking works.** For each candidate Duru VPN runs an isolated Arti client (separate state/cache under `data_dir/probe/<hash>`) through that bridge and measures:
 
 - **bootstrap time** — seconds until the Tor client is ready through the bridge;
 - **stream latency** — median time to open three streams to `example.com:80` through the resulting circuits;
@@ -136,11 +140,11 @@ The score is 0–100: a working bridge starts at 100 and loses up to 50 points f
 **CLI:**
 
 ```sh
-torbor bridges                 # list candidates ranked, with scores and last probe
-torbor bridges --json          # same as JSON (used by the app)
-torbor bridges --probe         # probe every candidate now and refresh the ranking
-torbor bridges --update        # fetch fresh Moat/BridgeDB + Onionoo bridges now
-torbor bridges --update --probe --json   # refresh, probe and print JSON
+duru-vpn bridges                 # list candidates ranked, with scores and last probe
+duru-vpn bridges --json          # same as JSON (used by the app)
+duru-vpn bridges --probe         # probe every candidate now and refresh the ranking
+duru-vpn bridges --update        # fetch fresh Moat/BridgeDB + Onionoo bridges now
+duru-vpn bridges --update --probe --json   # refresh, probe and print JSON
 ```
 
 Example (real output from a probe with Lyrebird):
@@ -156,7 +160,7 @@ probing 9 bridge candidate(s), timeout 90s each...
 
 **With TUN mode.** When TUN + kill switch are active, the PT helper's own sockets carry no engine mark, so the literal IP endpoints of the selected bridges are added automatically to the TUN bypass (routing rule + nftables accept). Domain-fronted bridges (WebTunnel/Snowflake) resolve their front hostname separately; if they are blocked in TUN mode, add the resolved front IPs to `tun.bypass`.
 
-**Status.** `torbor status` and the dashboard show the active bridges, e.g. `bridges: auto (obfs4, 3 bridge(s))`. The status JSON contains `[bridges] enabled/mode/active/count/transports/summary` plus `fresh`, `feed_at`, `feed_source`, `feed_country`, `feed_error`, `monitor_at` and `monitor_interval_s`; `torbor bridges --json` adds every candidate with its source (`builtin`, `user`, `fresh`), score, chosen flag and last probe time.
+**Status.** `duru-vpn status` and the dashboard show the active bridges, e.g. `bridges: auto (obfs4, 3 bridge(s))`. The status JSON contains `[bridges] enabled/mode/active/count/transports/summary` plus `fresh`, `feed_at`, `feed_source`, `feed_country`, `feed_error`, `monitor_at` and `monitor_interval_s`; `duru-vpn bridges --json` adds every candidate with its source (`builtin`, `user`, `fresh`), score, chosen flag and last probe time.
 
 ## TUN mode
 
@@ -168,7 +172,7 @@ enabled = true
 kill_switch = true
 ```
 
-or for one run: `torbor core --tun` (and `--no-tun` to override a config that enables it).
+or for one run: `duru-vpn core --tun` (and `--no-tun` to override a config that enables it).
 
 How traffic flows:
 
@@ -181,14 +185,14 @@ apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (127.0.0.1:19050) -> Arti -> Tor -> e
 - **Kill switch.** An nftables table (`inet torbor`) marks DNS/DHCP and, with `kill_switch = true`, drops every outgoing packet that is not loopback, is not the TUN device, does not carry the engine's or DHCP mark, or is not in a bypass range. Blocked connections fail with `EPERM`; routing changes made by other software cannot leak traffic.
 - **Bypass.** With `bypass_lan = true` (default) private ranges (`10/8`, `172.16/12`, `192.168/16`, link-local, multicast) go directly through the normal table so routers, printers and NAS stay reachable. Add more with `bypass = ["203.0.113.0/24", ...]`. The fake-IP pool must not overlap a bypass range.
 - **IPv6 fails fast.** Table 202 has an `unreachable` IPv6 default route and the catch-all v6 rule points at it, so IPv6 sockets fail immediately instead of leaking or hanging.
-- **Privileges.** The engine needs `CAP_NET_ADMIN` (TUN, routes, rules, nftables) plus the `nftables` and `iproute2` tools. The Arch package sets the capability on `/usr/bin/torbor` in its post-install script, so the app can turn TUN mode on as your user. Without the package: `sudo setcap cap_net_admin=ep $(command -v torbor)` or run `sudo torbor core ...`. `sudo setcap -r /usr/bin/torbor` removes it again. The engine raises the capability into the ambient set for its `ip`/`nft` helpers, since file capabilities alone do not survive `execve` into those tools.
-- **Crash recovery.** The engine removes its routes, rules and nftables table on normal exit. If it is killed hard (or the kill switch is left behind), the next start clears stale state automatically; to clear it by hand run `sudo torbor recover` (or `torbor recover` when the capability is set).
+- **Privileges.** The engine needs `CAP_NET_ADMIN` (TUN, routes, rules, nftables) plus the `nftables` and `iproute2` tools. The Arch package sets the capability on `/usr/bin/duru-vpn` in its post-install script, so the app can turn TUN mode on as your user. Without the package: `sudo setcap cap_net_admin=ep $(command -v duru-vpn)` or run `sudo duru-vpn core ...`. `sudo setcap -r /usr/bin/duru-vpn` removes it again. The engine raises the capability into the ambient set for its `ip`/`nft` helpers, since file capabilities alone do not survive `execve` into those tools.
+- **Crash recovery.** The engine removes its routes, rules and nftables table on normal exit. If it is killed hard (or the kill switch is left behind), the next start clears stale state automatically; to clear it by hand run `sudo duru-vpn recover` (or `duru-vpn recover` when the capability is set).
 
-Reserved names: routing table `202`, ip rule priorities `20000–20099`, nft table `inet torbor`, packet marks `0x7a01–0x7a03`, TUN address `10.0.0.33/24`. `torbor status` and the desktop dashboard show the TUN device and kill-switch state when it is active.
+Reserved names: routing table `202`, ip rule priorities `20000–20099`, nft table `inet torbor`, packet marks `0x7a01–0x7a03`, TUN address `10.0.0.33/24`. `duru-vpn status` and the desktop dashboard show the TUN device and kill-switch state when it is active.
 
 ## Aether engine (WARP, MASQUE, WireGuard)
 
-Torbor can run the [Aether](https://github.com/QW-AI-Code/Aether) engine instead of, or around, Arti. Aether connects to Cloudflare WARP with MASQUE (HTTP/3 or HTTP/2) or WireGuard, can hide Tor inside that tunnel when Tor itself is blocked, and can carry WARP over Tor. The engine is vendored in `third_party/aether` and built with its `tor` feature.
+Duru VPN can run the [Aether](https://github.com/QW-AI-Code/Aether) engine instead of, or around, Arti. Aether connects to Cloudflare WARP with MASQUE (HTTP/3 or HTTP/2) or WireGuard, can hide Tor inside that tunnel when Tor itself is blocked, and can carry WARP over Tor. The engine is vendored in `third_party/aether` and built with its `tor` feature.
 
 Choose it in **Settings → Tunnel engine** (or edit `[engine]` in the configuration):
 
@@ -214,32 +218,32 @@ Routes:
 | --- | --- | --- |
 | `aether` | device → WARP → internet | Fastest; WARP exit IP |
 | `aether-tor` | device → WARP → Tor → internet | Aether runs Tor inside the WARP tunnel; useful where Tor is blocked; bridges are not needed |
-| `tor-aether` | device → Tor → WARP → internet | Aether's Tor faces the network directly; Torbor's bridge settings (built-in/custom lines, probe ranking, `auto`/`manual`) are passed to Aether and their endpoints bypass the Linux TUN kill switch |
+| `tor-aether` | device → Tor → WARP → internet | Aether's Tor faces the network directly; Duru VPN's bridge settings (built-in/custom lines, probe ranking, `auto`/`manual`) are passed to Aether and their endpoints bypass the Linux TUN kill switch |
 
-How it fits Torbor:
+How it fits Duru VPN:
 
-- **SOCKS proxy.** Aether serves its own local SOCKS5 proxy on `socks.listen` (no authentication, so it must stay on loopback; Torbor rejects non-loopback listeners in Aether mode). The SOCKS username/password settings are ignored in this mode.
-- **TUN mode (Linux).** Aether is spawned with `--mark 0x7a01` so its sockets bypass the nftables kill switch; Torbor's tun2proxy and routing are otherwise unchanged. Aether's `--tor-pt` helpers (lyrebird) connect outside the mark, so selected bridge endpoints are added to the bypass list.
-- **Android.** The engine ships in the APK as `libaether.so` (plus `libc++_shared.so`) next to `libLyrebird.so`. The Android app's `VpnService` excludes the Torbor app from the tunnel, so Aether's sockets go straight out while all other apps are captured by tun2proxy. No second VPN app is needed.
-- **Status and logs.** Torbor mirrors Aether's stdout/stderr into the live log and writes the same status file (`state = ready` once Aether announces its SOCKS5 listener), so the desktop dashboard, `torbor status` and the Android VPN orchestration work unchanged.
+- **SOCKS proxy.** Aether serves its own local SOCKS5 proxy on `socks.listen` (no authentication, so it must stay on loopback; Duru VPN rejects non-loopback listeners in Aether mode). The SOCKS username/password settings are ignored in this mode.
+- **TUN mode (Linux).** Aether is spawned with `--mark 0x7a01` so its sockets bypass the nftables kill switch; Duru VPN's tun2proxy and routing are otherwise unchanged. Aether's `--tor-pt` helpers (lyrebird) connect outside the mark, so selected bridge endpoints are added to the bypass list.
+- **Android.** The engine ships in the APK as `libaether.so` (plus `libc++_shared.so`) next to `libLyrebird.so`. The Android app's `VpnService` excludes the Duru VPN app from the tunnel, so Aether's sockets go straight out while all other apps are captured by tun2proxy. No second VPN app is needed.
+- **Status and logs.** Duru VPN mirrors Aether's stdout/stderr into the live log and writes the same status file (`state = ready` once Aether announces its SOCKS5 listener), so the desktop dashboard, `duru-vpn status` and the Android VPN orchestration work unchanged.
 - Aether covers WARP and its built-in Tor chaining. Psiphon runs as a separate engine.
 
 Build the engine sidecar/toolchain binaries:
 
 ```sh
-packaging/aether/build-engine.sh host     # Linux: target/aether/release/aether (arch package installs it to /usr/lib/torbor/aether)
+packaging/aether/build-engine.sh host     # Linux: target/aether/release/aether (arch package installs it to /usr/lib/duru-vpn/aether)
 packaging/aether/build-engine.sh android  # cross-compile arm64-v8a: packaging/android/jniLibs/arm64-v8a/libaether.so (+ libc++_shared.so)
 ```
 
-The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/torbor/aether` and its licence texts. Torbor looks for the desktop engine at `engine.aether_binary`, `$TORBOR_AETHER_BIN`, next to itself, `/usr/lib/torbor/aether`, `/usr/libexec/torbor/aether`, the Cargo target directory, or `PATH`.
+The Arch package (`packaging/arch/build-release.sh`) bundles `/usr/lib/duru-vpn/aether` and its licence texts. Duru VPN looks for the desktop engine at `engine.aether_binary`, `$TORBOR_AETHER_BIN`, next to itself, `/usr/lib/duru-vpn/aether`, `/usr/libexec/duru-vpn/aether`, the Cargo target directory, or `PATH`.
 
-**License.** Aether is licensed under AGPL-3.0-only. Because Torbor links and distributes it, the combined work is distributed under AGPL-3.0-only; see `LICENSE`, `third_party/aether/LICENSE` and `third_party/aether/THIRD_PARTY_NOTICES.md`.
+**License.** Aether is licensed under AGPL-3.0-only. Because Duru VPN links and distributes it, the combined work is distributed under AGPL-3.0-only; see `LICENSE`, `third_party/aether/LICENSE` and `third_party/aether/THIRD_PARTY_NOTICES.md`.
 
 ## Psiphon
 
-Choose **Psiphon** in Settings. Torbor ships a signed bootstrap list from [PattN 8.0.5-P49](https://github.com/patterniha/PattN/releases/tag/8.0.5-P49) and the public verification key used by [Hiddify](https://github.com/hiddify/hiddify-sing-box/blob/077dbab/protocol/psiphon/outbound.go). Packaging verifies the original signed payload with OpenSSL. The Psiphon core can fetch signed updates. Custom JSON profiles take priority. Restore defaults in Settings to back up the local override. A configured CLI path must be removed from TOML separately. The signed list and custom profiles can also participate in Auto.
+Choose **Psiphon** in Settings. Duru VPN ships a signed bootstrap list from [PattN 8.0.5-P49](https://github.com/patterniha/PattN/releases/tag/8.0.5-P49) and the public verification key used by [Hiddify](https://github.com/hiddify/hiddify-sing-box/blob/077dbab/protocol/psiphon/outbound.go). Packaging verifies the original signed payload with OpenSSL. The Psiphon core can fetch signed updates. Custom JSON profiles take priority. Restore defaults in Settings to back up the local override. A configured CLI path must be removed from TOML separately. The signed list and custom profiles can also participate in Auto.
 
-Country, protocol and aggressive mode are applied in memory, including in chains. The [MahsaNG settings](https://github.com/GFW-knocker/MahsaNG/blob/master/V2rayNG/app/src/main/kotlin/com/v2ray/ang/service/PsiphonVpnService.kt) informed the region and transport controls. Torbor uses the [official core's worker controls](https://github.com/Psiphon-Labs/psiphon-tunnel-core/blob/v2.0.44/psiphon/config.go). Selecting a region restricts available servers. Conduit depends on provider broker support. Fronted transports require compatible servers. Auto honors the provider defaults. The local listener stays loopback-only.
+Country, protocol and aggressive mode are applied in memory, including in chains. The [MahsaNG settings](https://github.com/GFW-knocker/MahsaNG/blob/master/V2rayNG/app/src/main/kotlin/com/v2ray/ang/service/PsiphonVpnService.kt) informed the region and transport controls. Duru VPN uses the [official core's worker controls](https://github.com/Psiphon-Labs/psiphon-tunnel-core/blob/v2.0.44/psiphon/config.go). Selecting a region restricts available servers. Conduit depends on provider broker support. Fronted transports require compatible servers. Auto honors the provider defaults. The local listener stays loopback-only.
 
 For CLI use set `backend = "psiphon"` and `psiphon_profile = "/path/to/provider-profile.json"` in `[engine]`. A profile can be raw provider JSON or an object with `config` and an optional `server_list` string. The normal listener is `127.0.0.1:19050`. Rebuild the [sidecar](packaging/psiphon/README.md) for a development checkout.
 
@@ -247,26 +251,26 @@ For CLI use set `backend = "psiphon"` and `psiphon_profile = "/path/to/provider-
 
 The open app checks whether a bridge refresh or probe batch is due, including while disconnected. Tor also maintains the cache during connections when Auto or bridges are enabled. The default feed interval is 24 hours and each daily test run checks up to eight candidates. It gives new entries a chance alongside previously measured bridges. A candidate must pass two of three exit stream checks to count as working. Recent scores weigh bootstrap time, latency and prior failures. A failed refresh preserves the local ranking.
 
-To schedule maintenance on a headless machine, run `torbor bridges --daily --config /path/to/config.toml` from your scheduler. The open-app scheduler runs while the app process is available and catches up on the next launch. Fresh bridge availability depends on what the official feed returns. Optional Onionoo candidates are public Tor relays and are labeled separately.
+To schedule maintenance on a headless machine, run `duru-vpn bridges --daily --config /path/to/config.toml` from your scheduler. The open-app scheduler runs while the app process is available and catches up on the next launch. Fresh bridge availability depends on what the official feed returns. Optional Onionoo candidates are public Tor relays and are labeled separately.
 
 ## Android
 
-The Android release is `torbor-0.8.7-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android build produces `duru-vpn-0.9.0-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.8.7-arm64-v8a.apk
+adb install -r release/duru-vpn-0.9.0-arm64-v8a.apk
 ```
 
-Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. While connected, the ongoing notification is updated every second with the active route and engine (Tor, Aether, Proton VPN, Psiphon, Xray, sing-box or chains), bootstrap progress, live download/upload rates, uptime, bridge details and the local proxy address, with a one-tap **Disconnect** action. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
+Open Duru VPN and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Duru VPN first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. While connected, the ongoing notification is updated every second with the active route and engine (Tor, Aether, Proton VPN, Psiphon, Xray, sing-box or chains), bootstrap progress, live download/upload rates, uptime, bridge details and the local proxy address, with a one-tap **Disconnect** action. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
 
 How it works on Android:
 
-- **In-process engine.** The app can't execute a separate `torbor` binary from its data directory, so the same Rust engine is linked into the app as a library (`torbor` + `torbor_ui_lib`) and started on Tauri's Tokio runtime. Configuration, status and Tor state live under the app's config/data directories; the engine runs with `[tun] enabled = false` because system routing is the `VpnService`'s job.
+- **In-process engine.** The app can't execute a separate `duru-vpn` binary from its data directory, so the same Rust engine is linked into the app as a library (`torbor` + `duru_vpn_ui_lib`) and started on Tauri's Tokio runtime. Configuration, status and Tor state live under the app's config/data directories; the engine runs with `[tun] enabled = false` because system routing is the `VpnService`'s job.
 - **VPN tunnel.** A Kotlin `VpnService` (`TorborVpnService`) builds a TUN interface with IPv4 and IPv6 default routes, fake-IP DNS (`10.111.222.2`), MTU 1500, and passes its file descriptor to the embedded `tun2proxy` through a small JNI wrapper (`dev.torbor.app.Tun2proxy`). tun2proxy forwards TCP streams to the app's loopback SOCKS5 listener (port from `socks.listen`) where Arti sends them through Tor. Its virtual DNS resolver answers DNS from the `198.18.0.0/15` fake-IP pool and hands hostnames to the SOCKS front-end, so the exit resolves names and no DNS query leaks.
-- **Bypass for Tor itself.** The app calls `addDisallowedApplication(packageName)` on the VPN builder, so Torbor's own sockets, including Arti's relay/bridge connections and the tun2proxy-to-SOCKS loopback, are outside the tunnel. All other apps are captured.
-- **App Bypass (per-app split tunneling).** In **Settings → App Bypass**, choose **Bypass selected** to keep chosen apps on the normal connection, or **Only selected** to route only chosen apps through Tor. The picker lists installed apps with their icons, labels and package IDs, supports search, system-app filtering, select-all/clear, refresh, and manual package entry for hidden apps. Torbor is always excluded from the tunnel; packages uninstalled after selection are skipped safely instead of failing the connection. Selections are stored in `[tun] bypass_apps` and `bypass_mode`.
+- **Bypass for Tor itself.** The app calls `addDisallowedApplication(packageName)` on the VPN builder, so Duru VPN's own sockets, including Arti's relay/bridge connections and the tun2proxy-to-SOCKS loopback, are outside the tunnel. All other apps are captured.
+- **App Bypass (per-app split tunneling).** In **Settings → App Bypass**, choose **Bypass selected** to keep chosen apps on the normal connection, or **Only selected** to route only chosen apps through Tor. The picker lists installed apps with their icons, labels and package IDs, supports search, system-app filtering, select-all/clear, refresh, and manual package entry for hidden apps. Duru VPN is always excluded from the tunnel; packages uninstalled after selection are skipped safely instead of failing the connection. Selections are stored in `[tun] bypass_apps` and `bypass_mode`.
 - **Kill-switch behaviour.** The VPN is only started after Tor reports `ready`, and there is no fallback route. If Tor stops, `tun2proxy` can no longer reach SOCKS and packets are dropped; the UI's status polling also stops the VPN if the engine disappears.
 - **Bridges.** The built-in obfs4/Snowflake lines, custom bridge lines, probing/ranking and auto/manual modes work the same as on desktop. `lyrebird` (obfs4, WebTunnel, Snowflake, meek_lite) and `conjure` ship inside the APK as `libLyrebird.so` / `libConjure.so`, extracted from the official Tor Browser for Android 16.0.4 APK (`packaging/android/pt-provenance.md` has URLs and SHA-256 hashes). They are stored as native libraries so Android extracts them to `nativeLibraryDir`, the only app-owned location where executables may run.
 - **Aether engine.** Selecting `Aether` in Settings ships the Aether engine inside the APK as `libaether.so` alongside `libc++_shared.so`. It is spawned from `nativeLibraryDir` with its state under the app's data directory, exactly like the desktop sidecar, so `Aether`, `Aether → Tor` and `Tor → Aether` work on Android with the same `VpnService` + tun2proxy tunnel. The app is excluded from the VPN, so the engine's own sockets go straight out; every other app is captured. Build it with `packaging/aether/build-engine.sh android` before packaging.
@@ -297,20 +301,20 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.8.7-1-x86_64.pkg.tar.zst
+sudo pacman -U release/duru-vpn-0.9.0-1-x86_64.pkg.tar.zst
 ```
 
-The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
+The package includes the Aether and Psiphon sidecars in `/usr/lib/duru-vpn` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.7-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.0-1`).
 
-It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
+It installs `duru-vpn-ui` with a desktop launcher (search for *Duru VPN*), hicolor icons, documentation, the `duru-vpn` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/duru-vpn/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/duru-vpn/config.toml`, so the app itself runs as your user without root.
 
-The package's install script grants `/usr/bin/torbor` the `cap_net_admin` file capability (via `setcap`) so TUN mode works from the desktop app without a root password; it is re-applied on every upgrade. The engine clears stale TUN state at startup, and `torbor recover` removes leftovers manually. `nftables` and `iproute2` are declared as dependencies.
+The package's install script grants `/usr/bin/duru-vpn` the `cap_net_admin` file capability (via `setcap`) so TUN mode works from the desktop app without a root password; it is re-applied on every upgrade. The engine clears stale TUN state at startup, and `duru-vpn recover` removes leftovers manually. `nftables` and `iproute2` are declared as dependencies.
 
 | Package | Contents |
 | --- | --- |
-| `release/torbor-<version>-<rel>-x86_64.pkg.tar.zst` | the pacman package |
+| `release/duru-vpn-<version>-<rel>-x86_64.pkg.tar.zst` | the pacman package |
 | `release/SHA256SUMS` | checksums |
 
 The binaries are built for the current Arch `x86_64` package set and link against `gtk3`, `webkit2gtk-4.1`, `libsoup3`, `glib2`, `cairo`, `gdk-pixbuf2`, `dbus`, `openssl`, `sqlite`, `xz`, `glibc` and `libgcc`.
@@ -318,8 +322,8 @@ The binaries are built for the current Arch `x86_64` package set and link agains
 ## How it works
 
 ```
-apps -> SOCKS5 (torbor) -> Arti -> Tor network -> exit -> target
-apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (torbor) -> ...
+apps -> SOCKS5 (Duru VPN) -> Arti -> Tor network -> exit -> target
+apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (Duru VPN) -> ...
 ```
 
 - The SOCKS5 front-end receives hostnames, not just IPs, so the exit performs DNS resolution. No DNS leak.
@@ -328,7 +332,7 @@ apps -> TUN torbor0 -> tun2proxy -> SOCKS5 (torbor) -> ...
 
 ## Configuration
 
-See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
+See [`examples/duru-vpn.toml`](examples/duru-vpn.toml). Notable options:
 
 | Option | Meaning |
 | --- | --- |
@@ -368,7 +372,7 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 
 ## Roadmap
 
-1. **System integration:** `torbor-net` (narrow helper) and `torbor-core` (unprivileged) systemd units with a control socket and Linux per-app split tunneling.
+1. **System integration:** `duru-vpn-net` (narrow helper) and `duru-vpn-core` (unprivileged) systemd units with a control socket and Linux per-app split tunneling.
 2. **Performance:** health-aware lanes, dynamic prewarming, tuning against a benchmark harness.
 3. **Censorship:** outbound SOCKS chaining to another circumvention tool, background bridge rotation with automatic re-ranking, dnstt and additional fetched distributions.
 4. **Benchmarks:** Arti vs C Tor (Conflux) across bootstrap, connect latency, TTFB, throughput, and failure rate.
@@ -384,9 +388,9 @@ See [`examples/torbor.toml`](examples/torbor.toml). Notable options:
 
 ## Custom chains and Proton VPN
 
-Open **Settings → Connection Mode → Chain**. Select two or three distinct engines in entry-to-exit order. For WARP followed by Proton VPN, choose **Aether → Proton VPN**. Choose **Connect as guest**, approve a sign-in code, or use a manual profile. For manual setup, generate a full-tunnel WireGuard profile for the desired server under Downloads in your [Proton VPN account](https://account.protonvpn.com/). Import the .conf file in Settings. Torbor applies the route once the required profiles are present. For a single hop select **Proton VPN**.
+Open **Settings → Connection Mode → Chain**. Select two or three distinct engines in entry-to-exit order. For WARP followed by Proton VPN, choose **Aether → Proton VPN**. Choose **Connect as guest**, approve a sign-in code, or use a manual profile. For manual setup, generate a full-tunnel WireGuard profile for the desired server under Downloads in your [Proton VPN account](https://account.protonvpn.com/). Import the .conf file in Settings. Duru VPN applies the route once the required profiles are present. For a single hop select **Proton VPN**.
 
-Manual configuration uses the exported WireGuard key. Torbor stores the imported file with mode 0600 under the data directory as proton.conf or replaces the file at the configured path. The private key reaches the bundled Aether executable through stdin. Use a trusted executable and keep the exported file private. To switch servers, import another profile. The importer accepts one peer, a numeric endpoint, IPv4 /32, an optional IPv6 /128, IPv4 DNS and a default IPv4 route. Shell hooks and split routes are rejected.
+Manual configuration uses the exported WireGuard key. Duru VPN stores the imported file with mode 0600 under the data directory as proton.conf or replaces the file at the configured path. The private key reaches the bundled Aether executable through stdin. Use a trusted executable and keep the exported file private. To switch servers, import another profile. The importer accepts one peer, a numeric endpoint, IPv4 /32, an optional IPv6 /128, IPv4 DNS and a default IPv4 route. Shell hooks and split routes are rejected.
 
 For CLI use, build the matching sidecar with packaging/aether/build-engine.sh host and set the profile and binary paths.
 
@@ -404,7 +408,7 @@ WireGuard needs UDP. Place Proton first or immediately after Aether. The carrier
 
 ## Monitoring and bypass
 
-The dashboard samples established TCP connections on the local proxy. Short streams between polls can be missed. Daily totals in the webview cover observed interface traffic while connected, including other applications. Linux lets you select an interface to monitor. Android shows available transports and device totals. Transport labels follow the operating system. Torbor runs one route at a time.
+The dashboard samples established TCP connections on the local proxy. Short streams between polls can be missed. Daily totals in the webview cover observed interface traffic while connected, including other applications. Linux lets you select an interface to monitor. Android shows available transports and device totals. Transport labels follow the operating system. Duru VPN runs one route at a time.
 
 The optional download test retrieves 1 MB from speed.cloudflare.com through SOCKS. The UDP loss check sends ten DNS queries for example.com through the local UDP relay to 1.1.1.1. Missing replies can also reflect DNS filtering. Both tests run on request.
 
@@ -418,17 +422,17 @@ Run `packaging/proxies/fetch.sh host` for Linux development. Release packages in
 In **Settings → Connection Mode**, select Xray or sing-box, paste a link, a list, a base64 subscription, outbound JSON or a trusted HTTPS subscription URL, then import. The two libraries are independent. Refresh is manual and uses HTTPS without redirects. A failed refresh leaves the previous list in place. Credentials and URLs are stored unencrypted in owner-only files in the data directory. Removing a list does not terminate an already running session. Disconnect first.
 
 - Common link formats include VLESS, VMess, Trojan and Shadowsocks. WebSocket, gRPC, HTTPUpgrade and TLS/Reality parameters are supported. XHTTP requires Xray. TUIC, Hysteria2 and AnyTLS require sing-box. Place UDP-only transports first in chains.
-- Use matching native outbound JSON for advanced options. Torbor owns the listener, routing and upstream SOCKS detour. Inbound definitions, plugins, unsafe TLS flags and unsupported protocols are excluded. Check skipped counts. Only use sources you trust.
+- Use matching native outbound JSON for advanced options. Duru VPN owns the listener, routing and upstream SOCKS detour. Inbound definitions, plugins, unsafe TLS flags and unsupported protocols are excluded. Check skipped counts. Only use sources you trust.
 - Open a library to check all supported entries across its lists. While visible, it tests up to three at a time and starts a new round after 30 seconds. Ping is a tunneled HTTP HEAD round trip. Latency uses HTTPS HEAD including TLS verification. Both contact example.com. The server sees a connection from the device or its current route. Only import trusted lists.
-- Tap a row to select it manually. **Follow connection mode** uses automatic ranking in global Auto and the selected server in explicit modes. **Automatic** also ranks servers in explicit modes. It weights HTTPS latency, ping, variation and previous failures, using samples from the last five minutes. With no successful cached result, startup checks up to four batches within ten seconds and stops at the first successful batch. A full live round gives broader coverage. Auto tries up to four candidates. The library tests individual servers, so a chain's observed performance may differ.
+- Tap a row to select it manually. **Follow connection mode** uses automatic ranking in global Auto and the selected server in explicit modes. **Automatic** also ranks servers in explicit modes. It weights HTTPS latency, ping, variation and previous failures, using samples from the last five minutes. If there is no success from the last minute, startup interleaves subscriptions and tests up to twelve candidates, three at a time. It keeps completed measurements when the ten-second budget or the 1.1-second comparison window after the first success expires. A full live round gives broader coverage. Auto tries up to four candidates. Chain startup measurements are stored separately from direct server checks.
 - The initial readiness check sends an HTTP HEAD request to example.com through the selected server. Optional failover tries up to three additional servers in the same list. In proxy mode the last working candidate is preferred for a day. Three failed periodic checks trigger another attempt if candidates remain. Linux system TUN only performs startup failover. If the check site itself is unreachable, the route may be reported unavailable. This cannot restore connectivity during total network isolation.
 
 ## Accounts, updates and support
 
-**Proton guest access** is experimental. In Connection Mode choose Proton or an eligible chain and tap **Connect as guest**. Torbor asks Proton for a credentialless session, checks VPN permissions and selects the lowest-load eligible free logical server. When every hop is configured the app saves settings and starts the route. Use Refresh servers to select another exit. Select Proton first or directly after Aether. Linux system TUN has narrower chain support.
+**Proton guest access** is experimental. In Connection Mode choose Proton or an eligible chain and tap **Connect as guest**. Duru VPN asks Proton for a credentialless session, checks VPN permissions and selects an eligible free server using current load and recent startup performance. When every hop is configured the app saves settings and starts the route. Use Refresh servers to select another exit. Select Proton first or directly after Aether. Linux system TUN has narrower chain support.
 
 The reference is [usque-app at f0358c56](https://github.com/GeorgeXie2333/usque-app/tree/f0358c5638929e7ad76565fcbdf3a38270498bda/crates/usque-transport/src/proton_vpn). Guest enrollment uses the Android VPN client identity and device frame that Proton's credentialless flow accepts (`android-vpn@5.20.74.0+apk`), and device sign-in forks a session under the Android TV client identity (`android_tv-vpn@5.22.38.0+apk`). Proton may still decline third-party requests or require verification; use device sign-in or a manual WireGuard export in that case. The in-tunnel control agent uses mutual TLS with the [public VPN roots](third_party/aether/aether/src/proton-ca.pem) from that project ([MIT notice](third_party/aether/aether/src/proton-ca.LICENSE)). Only an authorized agent session opens the local listener for these generated profiles. On certificate expiry, select a server again from the saved session.
 
-Proton device sign-in is experimental. Approve your own code at Proton, return to Torbor and request the list of active servers available on your plan. The server picker shows each server with its country flag, city and load; **Automatic** re-ranks Proton's current directory and chooses the least loaded eligible server, or you can pin any server from the list. Selecting a server requests a session certificate and writes a local WireGuard profile that lasts until certificate expiry or removal. The session (tokens, refresh token and profile seed) is stored in an owner-only file under the app data directory and restored on the next launch, so you stay signed in across app restarts until you press **Sign out and remove session profile** (which revokes the session with Proton and deletes the profile). Disconnect before signing out. Manual WireGuard imports remain available if the provider declines third-party device sign-in.
+Proton device sign-in is experimental. Approve your own code at Proton, return to Duru VPN and request the list of active servers available on your plan. The server picker shows each server with its country flag, city and load; **Automatic** re-ranks Proton's current directory and balances server load with local records of connection times and recent failures, or you can pin any server from the list. Selecting a server requests a session certificate and writes a local WireGuard profile that lasts until certificate expiry or removal. The session (tokens, refresh token and profile seed) is stored in an owner-only file under the app data directory and restored on the next launch, so you stay signed in across app restarts until you press **Sign out and remove session profile** (which revokes the session with Proton and deletes the profile). Disconnect before signing out. Manual WireGuard imports remain available if the provider declines third-party device sign-in.
 
-**App Updates** checks stable GitHub Releases, shows recent release notes with a changelog timeline and downloads with live percentage and stage progress. It verifies both the GitHub asset digest and SHA256SUMS before handing off to Android or Arch Linux with polkit and pacman. Both hashes come from the same GitHub release. **Feedback** is off by default. To opt in, review the public snapshot and provide a dedicated expiring GitHub token that can create and edit issues in this repository. Prefer Issues read/write only. GitHub may restrict tokens for repositories you do not own. Never provide an administrator token. Enabling this feature creates a public issue attributed to your GitHub account and updates its body automatically. Torbor checks at launch, after route changes and once a minute while the app runs. It skips duplicates, groups up to eight recent snapshots, waits five minutes between uploads and backs off on errors. Overlapping windows count log categories, not distinct incidents. Only platform, version, route enums, error status and event counts are published. Raw logs, keys, subscription URLs and server addresses are excluded. The token and pending summaries are stored unencrypted in an owner-only file in the application data directory. Disable the feature to delete this file, then revoke the token on GitHub. Public issue history remains visible. **Service Access** checks public Google and Gemini pages through SOCKS without cookies. A refusal may depend on the exit, region or account and cannot always be resolved by changing routes.
+**App Updates** checks stable GitHub Releases, shows recent release notes with a changelog timeline and downloads with live percentage and stage progress. It verifies both the GitHub asset digest and SHA256SUMS before handing off to Android or Arch Linux with polkit and pacman. Both hashes come from the same GitHub release. **Feedback** is off by default. To opt in, review the public snapshot and provide a dedicated expiring GitHub token that can create and edit issues in this repository. Prefer Issues read/write only. GitHub may restrict tokens for repositories you do not own. Never provide an administrator token. Enabling this feature creates a public issue attributed to your GitHub account and updates its body automatically. Duru VPN checks at launch, after route changes and once a minute while the app runs. It skips duplicates, groups up to eight recent snapshots, waits five minutes between uploads and backs off on errors. Overlapping windows count log categories, not distinct incidents. Only platform, version, route enums, error status and event counts are published. Raw logs, keys, subscription URLs and server addresses are excluded. The token and pending summaries are stored unencrypted in an owner-only file in the application data directory. Disable the feature to delete this file, then revoke the token on GitHub. Public issue history remains visible. **Service Access** checks public Google and Gemini pages through SOCKS without cookies. A refusal may depend on the exit, region or account and cannot always be resolved by changing routes.

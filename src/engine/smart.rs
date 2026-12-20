@@ -1,4 +1,5 @@
 //! Race isolated local SOCKS listeners. Only the winner receives application traffic.
+use super::quality::{self, Record};
 use super::{
     aether, auto, proton, proxy, psiphon,
     status::{Snapshot, WriterGuard},
@@ -6,7 +7,6 @@ use super::{
 };
 use crate::config::{AetherMode, AetherProtocol, AetherScan, BackendKind, Config};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -22,45 +22,33 @@ use tokio::{
 };
 
 type History = BTreeMap<String, Record>;
-#[derive(Default, Serialize, Deserialize)]
-struct Record {
-    at: u64,
-    quality: f64,
-    failures: u32,
-}
 fn record(h: &mut History, name: &str, score: Option<f64>) {
-    let r = h.entry(name.into()).or_default();
-    if unix_now().saturating_sub(r.at) > 86400 {
-        *r = Record::default();
-    }
-    if let Some(value) = score {
-        r.quality = if r.quality == 0.0 {
-            value
-        } else {
-            r.quality * 0.65 + value * 0.35
-        };
-        r.failures = r.failures.saturating_sub(1);
-    } else {
-        r.failures = (r.failures + 1).min(5);
-    }
-    r.at = unix_now();
+    h.entry(name.into()).or_default().observe(score, unix_now());
 }
-fn cost(samples: &[f64], startup: f64, prior: Option<&Record>) -> f64 {
-    let avg = samples.iter().sum::<f64>() / samples.len() as f64;
-    let jitter = samples.iter().map(|n| (n - avg).abs()).sum::<f64>() / samples.len() as f64;
-    let live = avg + jitter + startup.min(30000.) * 0.035;
-    match prior.filter(|r| unix_now().saturating_sub(r.at) < 86400) {
-        Some(r) => {
-            live * 0.8
-                + if r.quality > 0. {
-                    r.quality * 0.2
-                } else {
-                    live * 0.2
-                }
-                + r.failures as f64 * 450.
-        }
-        None => live,
+fn save(path: &Path, history: &History) {
+    if let Ok(data) = serde_json::to_vec(history) {
+        let _ = psiphon::write_private(path, &data);
     }
+}
+#[derive(Debug)]
+struct Checks {
+    samples: Vec<f64>,
+    missed: usize,
+}
+impl Checks {
+    fn window(&self, raw: f64) -> Duration {
+        // A fast, consistent first result needs less tie-breaking time.
+        Duration::from_millis(if self.missed > 0 {
+            6000
+        } else {
+            (1600. + raw * 3.).clamp(2000., 5000.) as u64
+        })
+    }
+}
+#[cfg(test)]
+fn cost(samples: &[f64], startup: f64, prior: Option<&Record>) -> f64 {
+    let raw = quality::live(samples, startup, 0);
+    prior.map_or(raw, |r| r.estimate(raw, unix_now()))
 }
 
 struct Route {
@@ -186,27 +174,22 @@ async fn sample(c: &reqwest::Client, url: &str) -> Result<f64> {
 }
 const TEST: &str = "https://speed.cloudflare.com/__down?bytes=32768";
 const BACKUP: &str = "https://example.com/";
-async fn measure(path: &Path, addr: SocketAddr) -> Result<Vec<f64>> {
+async fn measure(path: &Path, addr: SocketAddr) -> Result<Checks> {
     while !snapshot(path, addr).is_some_and(|s| s.bootstrap_ready) {
         sleep(Duration::from_millis(120)).await;
     }
     let c = client(addr)?;
-    let mut samples = Vec::new();
-    for url in [TEST, BACKUP, TEST] {
-        if let Ok(value) = sample(&c, url).await {
-            samples.push(value);
-        }
-        if samples.len() == 2 {
-            break;
-        }
-    }
-    if samples.len() == 1 {
-        if let Ok(value) = sample(&c, BACKUP).await {
-            samples.push(value);
-        }
-    }
-    ensure!(samples.len() == 2, "Unable to verify two exit responses");
-    Ok(samples)
+    // Two independent origins and a repeat on a new socket to reveal jitter.
+    let (a, b) = tokio::join!(sample(&c, TEST), sample(&c, BACKUP));
+    ensure!(a.is_ok() || b.is_ok(), "Neither exit check succeeded");
+    let retry = if a.is_ok() { TEST } else { BACKUP };
+    let mut samples: Vec<_> = [a, b].into_iter().flatten().collect();
+    samples.extend(sample(&c, retry).await);
+    ensure!(samples.len() >= 2, "Unable to verify two exit responses");
+    Ok(Checks {
+        missed: 3 - samples.len(),
+        samples,
+    })
 }
 struct Candidate {
     route: Route,
@@ -217,7 +200,7 @@ struct Candidate {
 struct Race {
     entries: Vec<Candidate>,
     tasks: JoinSet<usize>,
-    rx: mpsc::Receiver<(usize, Vec<f64>)>,
+    rx: mpsc::Receiver<(usize, Checks)>,
 }
 impl Race {
     async fn launch(cfg: &Config) -> Result<Self> {
@@ -302,14 +285,13 @@ impl Race {
                     if dead[i] { continue; }
                     let name = &self.entries[i].route.name;
                     let startup = started.elapsed().as_secs_f64() * 1000.;
-                    let score = cost(&values, startup, history.get(name));
-                    record(history, name, Some(cost(&values, startup, None)));
+                    let raw=quality::live(&values.samples,startup,values.missed);
+                    let score=history.get(name).map_or(raw,|r|r.estimate(raw,unix_now()));
+                    record(history,name,Some(raw));
                     tracing::info!(route = %name, score_ms = score as u64, "Auto verified route");
                     // Prefer a stable route over the first listener to open,
                     // without making fast networks wait for blocked transports.
-                    if scores.is_empty() {
-                        until = until.min(Instant::now() + Duration::from_secs(4));
-                    }
+                    until = until.min(Instant::now() + values.window(score));
                     scores.insert(i, score);
                     done += 1;
                 }
@@ -358,22 +340,57 @@ async fn relay(listener: &TcpListener, target: SocketAddr) -> Result<()> {
         }
     }
 }
-async fn health(addr: SocketAddr) -> Result<()> {
+async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path) -> Result<()> {
     let c = client(addr)?;
     let mut failures = 0;
+    let mut interval = 45;
+    let mut count = 0;
     loop {
-        sleep(Duration::from_secs(if failures == 0 { 75 } else { 15 })).await;
-        if sample(&c, BACKUP).await.is_ok() || sample(&c, TEST).await.is_ok() {
-            failures = 0;
+        sleep(Duration::from_secs(interval)).await;
+        count += 1;
+        // Occasionally retest transfer speed. A single unreachable origin
+        // must never tear down a working session.
+        let (first, second) = if count % 4 == 0 {
+            (TEST, BACKUP)
         } else {
-            failures += 1;
-        }
+            (BACKUP, TEST)
+        };
+        let value = match sample(&c, first).await {
+            Ok(ms) => Some(ms),
+            Err(_) => sample(&c, second).await.ok().map(|ms| ms + 250.),
+        };
+        let r = history.entry(name.to_string()).or_default();
+        interval = match value {
+            Some(ms) => {
+                failures = 0;
+                if ms > 1500. && ms > r.quality * 2. {
+                    20
+                } else {
+                    75
+                }
+            }
+            None => {
+                failures += 1;
+                10
+            }
+        };
         if failures >= 3 {
             bail!("Repeated failure of both exit checks");
         }
+        r.observe(value, unix_now());
+        if failures > 0 || count % 4 == 0 {
+            save(path, history);
+        }
     }
 }
-async fn keep(race: &mut Race, i: usize, cfg: &Config, listener: &TcpListener) -> Result<()> {
+async fn keep(
+    race: &mut Race,
+    i: usize,
+    cfg: &Config,
+    listener: &TcpListener,
+    history: &mut History,
+    history_path: &Path,
+) -> Result<()> {
     race.cancel_except(Some(i));
     let entry = &race.entries[i];
     let addr = entry.addr;
@@ -392,7 +409,7 @@ async fn keep(race: &mut Race, i: usize, cfg: &Config, listener: &TcpListener) -
     });
     tokio::select! {
         result = relay(listener, addr) => result,
-        result = health(addr) => result,
+        result = health(addr,&entry.route.name,history,history_path) => result,
         _ = async {
             while let Some(done) = race.tasks.join_next().await {
                 if done.is_ok_and(|id| id == i) { break; }
@@ -436,7 +453,7 @@ pub(super) async fn run(
             }
             r = race.choose(&mut history) => r,
         };
-        let _ = psiphon::write_private(&history_path, &serde_json::to_vec(&history)?);
+        save(&history_path, &history);
         let i = match decision {
             Ok(i) => i,
             Err(e) => {
@@ -452,19 +469,28 @@ pub(super) async fn run(
             race.close().await;
             drop(listener);
             let mut winner = race.entries[i].route.cfg.clone();
-            winner.auto_route = Some(name);
-            return super::run_engine(winner, shutdown).await;
+            winner.auto_route = Some(name.clone());
+            let outcome = super::run_engine(winner, shutdown).await;
+            if outcome.is_err() {
+                history.entry(name).or_default().lost(unix_now());
+                save(&history_path, &history);
+            }
+            return outcome;
         }
         let outcome = tokio::select! {
             biased;
             _ = &mut shutdown => Ok(()),
-            r = keep(&mut race, i, &cfg, &listener) => r,
+            r = keep(&mut race, i, &cfg, &listener,&mut history,&history_path) => r,
         };
         race.close().await;
+        if outcome.is_err() {
+            history.entry(name.clone()).or_default().lost(unix_now());
+        }
+        save(&history_path, &history);
         if outcome.is_ok() || round == 2 {
             return outcome;
         }
-        record(&mut history, &name, None);
+
         tracing::warn!(route=%name,"Auto route lost, checking alternatives");
     }
     unreachable!()
@@ -565,6 +591,49 @@ mod tests {
         cfg.bridges.selected = Some("pinned".into());
         assert!(!eligible(&cfg));
     }
+    #[tokio::test]
+    async fn chooses_consistent_exit_over_faster_but_lossy_or_recently_dropped_routes() {
+        let (tx, rx) = mpsc::channel(4);
+        let mut race = Race {
+            entries: vec![],
+            tasks: JoinSet::new(),
+            rx,
+        };
+        let mut history = History::new();
+        for (i, (name, ms, missed)) in
+            [("lossy", 35., 1), ("unstable", 20., 0), ("steady", 120., 0)]
+                .into_iter()
+                .enumerate()
+        {
+            let (cancel, _) = watch::channel(false);
+            race.entries.push(Candidate {
+                route: Route {
+                    name: name.into(),
+                    cfg: Config::default(),
+                },
+                addr: "127.0.0.1:19050".parse().unwrap(),
+                path: "unused".into(),
+                cancel,
+            });
+            race.tasks.spawn(std::future::pending());
+            tx.send((
+                i,
+                Checks {
+                    samples: vec![ms, ms],
+                    missed,
+                },
+            ))
+            .await
+            .unwrap();
+        }
+        history
+            .entry("unstable".into())
+            .or_default()
+            .lost(unix_now());
+        assert_eq!(race.choose(&mut history).await.unwrap(), 2);
+        race.tasks.shutdown().await;
+    }
+
     #[tokio::test]
     async fn relay_forwards_data_and_releases_sessions() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

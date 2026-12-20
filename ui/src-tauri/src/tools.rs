@@ -8,18 +8,18 @@ pub async fn server_library(
     input: String,
     at: [usize; 2],
 ) -> Result<Value, String> {
-    torbor::engine::proxy::manage(load_engine_config()?, &kind, &action, input, at)
+    duru_vpn::engine::proxy::manage(load_engine_config()?, &kind, &action, input, at)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
 pub fn default_psiphon() -> Result<(), String> {
-    torbor::engine::psiphon::use_builtin(&load_engine_config()?).map_err(|e| e.to_string())
+    duru_vpn::engine::psiphon::use_builtin(&load_engine_config()?).map_err(|e| e.to_string())
 }
 
 use tauri::Manager;
-use torbor::engine::{account, support};
+use duru_vpn::engine::{account, support};
 
 #[tauri::command]
 pub async fn proton_account(action: String, index: usize) -> Result<Value, String> {
@@ -199,7 +199,7 @@ pub async fn feedback(
         return Ok(serde_json::json!({"enabled":false}));
     }
     let cfg = if action == "disable" {
-        torbor::config::Config::default()
+        duru_vpn::config::Config::default()
     } else {
         load_engine_config()?
     };
@@ -214,7 +214,7 @@ pub async fn feedback(
         .await
         .map_err(|_| "Could not read diagnostic counters".to_owned())??
     };
-    torbor::engine::feedback::manage(
+    duru_vpn::engine::feedback::manage(
         &dir,
         &cfg,
         &action,

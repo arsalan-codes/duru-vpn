@@ -35,7 +35,7 @@ use crate::config::{Config, LAN_BYPASS_V4, TunDns};
 
 /// Routing table used for the TUN default route.
 pub const TABLE: &str = "202";
-/// ip rule priorities reserved by Torbor.
+/// ip rule priorities reserved by Duru VPN.
 const RULE_BAND_START: u32 = 20_000;
 const RULE_BAND_END: u32 = 20_100;
 const RULE_ENGINE: u32 = 20_000;
@@ -432,7 +432,7 @@ async fn nft_run(script: &str) -> Result<()> {
     Ok(())
 }
 
-/// Remove every piece of network state Torbor may have installed: the nft
+/// Remove every piece of network state Duru VPN may have installed: the nft
 /// table, ip rules in the reserved priority band, and the routing table.
 /// Safe to call at any time; leftovers from a crashed engine are cleared too.
 pub async fn cleanup() -> Result<()> {
@@ -486,18 +486,18 @@ pub async fn cleanup() -> Result<()> {
     }
 }
 
-/// `torbor recover`: remove leftover TUN state, e.g. after the engine was
+/// `duru-vpn recover`: remove leftover TUN state, e.g. after the engine was
 /// killed with SIGKILL and the kill switch is still blocking the network.
 pub async fn recover() -> Result<()> {
     if !has_net_admin() {
         bail!(
-            "`torbor recover` requires CAP_NET_ADMIN: run it as root or grant the capability with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+            "`duru-vpn recover` requires CAP_NET_ADMIN: run it as root or grant the capability with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
         );
     }
     cleanup()
         .await
         .context("failed to clean up TUN network state")?;
-    println!("Torbor network state cleared (nft table, ip rules and routing table).");
+    println!("Duru VPN network state cleared (nft table, ip rules and routing table).");
     Ok(())
 }
 
@@ -506,7 +506,7 @@ pub async fn recover() -> Result<()> {
 pub async fn apply(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
     if !has_net_admin() {
         bail!(
-            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
         );
     }
     if bypass.len() > RULE_BYPASS_LIMIT {
@@ -614,7 +614,7 @@ pub async fn start(
 ) -> Result<TunHandle> {
     if !has_net_admin() {
         bail!(
-            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v torbor)`"
+            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
         );
     }
     let bypass = effective_bypass(cfg)?;
@@ -628,7 +628,7 @@ pub async fn start(
             .map(|password| UserKey::new(cfg.socks.username.clone(), password.to_owned())),
     };
     args.tun = Some(cfg.tun.name.clone());
-    // Torbor installs routing, DNS and the kill switch itself.
+    // Duru VPN installs routing, DNS and the kill switch itself.
     args.setup = false;
     args.dns = match cfg.tun.dns {
         TunDns::Virtual => ArgDns::Virtual,

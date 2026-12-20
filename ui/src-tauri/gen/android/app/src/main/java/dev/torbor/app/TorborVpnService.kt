@@ -48,7 +48,7 @@ class TorborVpnService : VpnService() {
         const val EXTRA_BYPASS_APPS = "bypass_apps"
         const val EXTRA_BYPASS_MODE = "bypass_mode"
 
-        private const val TAG = "TorborVpn"
+        private const val TAG = "DuruVpn"
         private const val CHANNEL_ID = "torbor-vpn"
         private const val NOTIFICATION_ID = 0x70B0
         private const val MTU = 1500
@@ -165,7 +165,7 @@ class TorborVpnService : VpnService() {
 
         try {
             val builder = Builder()
-                .setSession("Torbor")
+                .setSession("Duru VPN")
                 .setMtu(MTU)
                 .addAddress("10.111.222.1", 24)
                 .addAddress("fd00:0:0:0:0:0:0:1", 128)
@@ -184,7 +184,7 @@ class TorborVpnService : VpnService() {
                 .toList()
             if (bypassMode == "only") {
                 // VPN-only split tunneling: route just the chosen apps into
-                // the tunnel. Torbor itself is not in the allowed list, so its
+                // the tunnel. Duru VPN itself is not in the allowed list, so its
                 // engine and tun2proxy sockets stay on the normal network.
                 var applied = 0
                 for (app in selected) {
@@ -421,7 +421,7 @@ class TorborVpnService : VpnService() {
 
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_torbor_vpn)
-            .setContentTitle("Torbor · ${model.title}")
+            .setContentTitle("Duru VPN · ${model.title}")
             .setContentText(model.subtitle)
             .setColor(getColor(R.color.notif_accent))
             .setOngoing(true)

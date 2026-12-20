@@ -6,10 +6,10 @@
 #   (cd ui/src-tauri && cargo build --release --features custom-protocol)
 #   packaging/arch/build-release.sh
 #
-# The package installs /usr/bin/torbor (engine + CLI), /usr/bin/torbor-ui (the
+# The package installs /usr/bin/duru-vpn (engine + CLI), /usr/bin/duru-vpn-ui (the
 # desktop app), the pluggable transport helper (lyrebird, for obfs4/WebTunnel/
 # Snowflake bridges), the desktop entry, hicolor icons and documentation. No
-# system configuration is shipped: the app creates ~/.config/torbor/config.toml
+# system configuration is shipped: the app creates ~/.config/duru-vpn/config.toml
 # on first run, so it works without root.
 set -euo pipefail
 
@@ -17,10 +17,10 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 PKGREL=${PKGREL:-1}
 ARCH=x86_64
-PKGNAME=torbor
+PKGNAME=duru-vpn
 "$ROOT/packaging/proxies/fetch.sh" host
-CORE="$ROOT/target/release/torbor"
-GUI="$ROOT/ui/src-tauri/target/release/torbor-ui"
+CORE="$ROOT/target/release/duru-vpn"
+GUI="$ROOT/ui/src-tauri/target/release/duru-vpn-ui"
 AETHER="$ROOT/target/aether/release/aether"
 PSIPHON="$ROOT/target/psiphon/torbor-psiphon"
 ICONS="$ROOT/ui/src-tauri/icons"
@@ -45,28 +45,31 @@ STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-pkg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
 for name in xray sing-box; do
-  install -Dm755 "$ROOT/target/proxies/$name" "$STAGE/usr/lib/torbor/$name"
-  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$STAGE/usr/share/licenses/torbor/LICENSE.$name"
+  install -Dm755 "$ROOT/target/proxies/$name" "$STAGE/usr/lib/duru-vpn/$name"
+  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.$name"
 done
-install -Dm755 "$CORE" "$STAGE/usr/bin/torbor"
-install -Dm755 "$GUI" "$STAGE/usr/bin/torbor-ui"
-install -Dm755 "$AETHER" "$STAGE/usr/lib/torbor/aether"
-install -Dm755 "$PSIPHON" "$STAGE/usr/lib/torbor/torbor-psiphon"
-install -Dm644 "$ROOT/target/psiphon/LICENSE" "$STAGE/usr/share/licenses/torbor/LICENSE.psiphon"
-install -Dm644 "$ROOT/target/psiphon/SOURCE" "$STAGE/usr/share/doc/torbor/PSIPHON-SOURCE"
-install -Dm755 "$ROOT/packaging/pt/lyrebird" "$STAGE/usr/lib/torbor/pt/lyrebird"
-install -Dm644 "$ROOT/packaging/pt/README.md" "$STAGE/usr/share/doc/torbor/pt/README.md"
-install -Dm644 "$ROOT/third_party/aether/LICENSE" "$STAGE/usr/share/licenses/torbor/LICENSE.aether"
-cp -a "$ROOT/third_party/aether/license-texts" "$STAGE/usr/share/licenses/torbor/aether-license-texts"
-install -Dm644 "$ROOT/packaging/torbor.desktop" "$STAGE/usr/share/applications/torbor.desktop"
-install -Dm644 "$ROOT/README.md" "$STAGE/usr/share/doc/torbor/README.md"
+install -Dm755 "$CORE" "$STAGE/usr/bin/duru-vpn"
+install -Dm755 "$GUI" "$STAGE/usr/bin/duru-vpn-ui"
+# Existing scripts and desktop shortcuts may still use the old executable names.
+ln -s duru-vpn "$STAGE/usr/bin/torbor"
+ln -s duru-vpn-ui "$STAGE/usr/bin/torbor-ui"
+install -Dm755 "$AETHER" "$STAGE/usr/lib/duru-vpn/aether"
+install -Dm755 "$PSIPHON" "$STAGE/usr/lib/duru-vpn/duru-vpn-psiphon"
+install -Dm644 "$ROOT/target/psiphon/LICENSE" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.psiphon"
+install -Dm644 "$ROOT/target/psiphon/SOURCE" "$STAGE/usr/share/doc/duru-vpn/PSIPHON-SOURCE"
+install -Dm755 "$ROOT/packaging/pt/lyrebird" "$STAGE/usr/lib/duru-vpn/pt/lyrebird"
+install -Dm644 "$ROOT/packaging/pt/README.md" "$STAGE/usr/share/doc/duru-vpn/pt/README.md"
+install -Dm644 "$ROOT/third_party/aether/LICENSE" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.aether"
+cp -a "$ROOT/third_party/aether/license-texts" "$STAGE/usr/share/licenses/duru-vpn/aether-license-texts"
+install -Dm644 "$ROOT/packaging/duru-vpn.desktop" "$STAGE/usr/share/applications/duru-vpn.desktop"
+install -Dm644 "$ROOT/README.md" "$STAGE/usr/share/doc/duru-vpn/README.md"
 install -m644 "$ROOT/packaging/arch/install.sh" "$STAGE/.INSTALL"
 
-install -Dm644 "$ICONS/32x32.png" "$STAGE/usr/share/icons/hicolor/32x32/apps/torbor.png"
-install -Dm644 "$ROOT/packaging/torbor-64.png" "$STAGE/usr/share/icons/hicolor/64x64/apps/torbor.png"
-install -Dm644 "$ICONS/128x128.png" "$STAGE/usr/share/icons/hicolor/128x128/apps/torbor.png"
-install -Dm644 "$ICONS/128x128@2x.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/torbor.png"
-install -Dm644 "$ICONS/icon.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/torbor.png"
+install -Dm644 "$ICONS/32x32.png" "$STAGE/usr/share/icons/hicolor/32x32/apps/duru-vpn.png"
+install -Dm644 "$ROOT/packaging/duru-vpn-64.png" "$STAGE/usr/share/icons/hicolor/64x64/apps/duru-vpn.png"
+install -Dm644 "$ICONS/128x128.png" "$STAGE/usr/share/icons/hicolor/128x128/apps/duru-vpn.png"
+install -Dm644 "$ICONS/128x128@2x.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/duru-vpn.png"
+install -Dm644 "$ICONS/icon.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/duru-vpn.png"
 
 INSTALLED_SIZE=$(find "$STAGE/usr" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
 
@@ -75,9 +78,12 @@ cat > "$STAGE/.PKGINFO" <<EOF
 pkgname = $PKGNAME
 pkgbase = $PKGNAME
 pkgver = $VERSION-$PKGREL
-pkgdesc = A Tor-based VPN client for Linux with TUN mode, bridges, Aether WARP and Psiphon engines
+pkgdesc = Duru VPN multi-engine client with automatic routing, TUN mode and custom chains
+provides = torbor
+conflict = torbor
+replaces = torbor
 builddate = $(date +%s)
-packager = Torbor release script
+packager = Duru VPN release script
 size = $INSTALLED_SIZE
 arch = $ARCH
 license = MIT
@@ -114,7 +120,7 @@ mkdir -p "$OUT"
 (
   cd "$OUT"
   shopt -s nullglob
-  files=(torbor-*.pkg.tar.zst torbor-*.apk)
+  files=(duru-vpn-*.pkg.tar.zst duru-vpn-*.apk)
   if (( ${#files[@]} > 0 )); then
     sha256sum "${files[@]}" | sort -k2 > SHA256SUMS
   fi

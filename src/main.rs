@@ -1,6 +1,6 @@
 use anyhow::Context;
 use clap::Parser;
-use torbor::{cli, config, engine};
+use duru_vpn::{cli, config, engine};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -52,7 +52,7 @@ fn init_tracing(level: &str) {
     use std::io::IsTerminal;
 
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(format!("warn,torbor={level},tun2proxy={level}")));
+        .unwrap_or_else(|_| EnvFilter::new(format!("warn,duru_vpn={level},tun2proxy={level}")));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)

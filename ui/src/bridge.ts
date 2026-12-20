@@ -52,7 +52,7 @@ export async function native<T>(
   args: Record<string, unknown> = {},
 ): Promise<T> {
   if (!isTauri)
-    throw Error("Open Torbor on Android or Linux to use this feature.");
+    throw Error("Open Duru VPN on Android or Linux to use this feature.");
   return call<T>(command, args);
 }
 
@@ -544,11 +544,11 @@ function mockState(): UiState {
       interfaces:[{name:"wlan0",label:"Wi-Fi",primary:true},{name:"rmnet0",label:"Cellular",primary:false,metered:true}],
     },
     logs: [...mockLogs],
-    config_path: "examples/torbor.toml",
+    config_path: "examples/duru-vpn.toml",
     settings: { ...mockSettings },
     error: null,
     version: appVersion,
-    binary_path: "target/debug/torbor",
+    binary_path: "target/debug/duru-vpn",
     demo: true,
     mobile: false,
   };
@@ -567,11 +567,11 @@ const mockBackend: Backend = {
     if (mockBooting && mockBootAt !== null && Date.now() - mockBootAt > 5200) {
       mockBooting = false;
       mockBootAt = null;
-      pushLog("torbor: Tor is ready fraction=1.0");
+      pushLog("duru-vpn: Tor is ready fraction=1.0");
       pushLog(
-        `torbor: SOCKS5 listener ready listen=${mockSettings.socks_listen} lanes=${mockSettings.lanes} mode=Optimistic`,
+        `duru-vpn: SOCKS5 listener ready listen=${mockSettings.socks_listen} lanes=${mockSettings.lanes} mode=Optimistic`,
       );
-      pushLog("torbor: lane prewarmed lane=0");
+      pushLog("duru-vpn: lane prewarmed lane=0");
     }
     return mockState();
   },
@@ -582,20 +582,20 @@ const mockBackend: Backend = {
     mockBooting = true;
     mockBootAt = Date.now();
     mockStartedAt = nowSec();
-    pushLog("torbor-ui: engine starting");
-    pushLog("torbor: bootstrapping Tor (this can take a while)");
+    pushLog("duru-vpn-ui: engine starting");
+    pushLog("duru-vpn: bootstrapping Tor (this can take a while)");
   },
   async stopEngine() {
     if (!mockRunning) return;
     mockRunning = false;
     mockBooting = false;
     mockBootAt = null;
-    pushLog("torbor-ui: engine stopped");
+    pushLog("duru-vpn-ui: engine stopped");
   },
   async saveSettings(settings) {
     await wait(260);
     mockSettings = { ...settings };
-    pushLog("torbor-ui: settings saved");
+    pushLog("duru-vpn-ui: settings saved");
   },
   async lossCheck() { return Array.from({length:10},(_,i)=>i!==4); },
   async speedCheck() { return 12.4; },
@@ -627,7 +627,7 @@ const mockBackend: Backend = {
     mockLogs = [];
   },
   async openConfig() {
-    pushLog("torbor-ui: open config is only available in the desktop app");
+    pushLog("duru-vpn-ui: open config is only available in the desktop app");
   },
   async bridgesReport() {
     return mockBridgeReport();
@@ -635,13 +635,13 @@ const mockBackend: Backend = {
   async bridgesProbe() {
     await wait(2600);
     mockProbed = true;
-    pushLog("torbor: probed 4 bridge candidate(s), 3 working");
+    pushLog("duru-vpn: probed 4 bridge candidate(s), 3 working");
     return mockBridgeReport();
   },
   async bridgesUpdate() {
     await wait(1400);
     mockProbed = false;
-    pushLog("torbor: fetched 6 fresh bridge(s) from bridgedb+onionoo (IR)");
+    pushLog("duru-vpn: fetched 6 fresh bridge(s) from bridgedb+onionoo (IR)");
     return mockBridgeReport();
   },
   async installedApps() {

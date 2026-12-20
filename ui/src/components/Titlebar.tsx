@@ -33,7 +33,7 @@ export function Titlebar({
           <Logo size={18} />
         </span>
         <span className="titlebar-name" data-tauri-drag-region>
-          Torbor
+          Duru VPN
         </span>
         <span className="titlebar-version">v{version}</span>
         {demo && <span className="titlebar-preview">{t("preview")}</span>}

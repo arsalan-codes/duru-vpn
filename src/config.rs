@@ -49,7 +49,7 @@ impl Config {
     }
 }
 
-/// Which tunnel engine Torbor runs. `tor` is the built-in Arti front-end;
+/// Which tunnel engine Duru VPN runs. `tor` is the built-in Arti front-end;
 /// `aether` runs the bundled Aether engine (Cloudflare WARP MASQUE/WireGuard,
 /// optionally chained with Tor).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -222,12 +222,12 @@ pub struct EngineConfig {
     pub aether_exit_loc: Option<String>,
     /// Override the Aether engine binary path (sidecar on desktop, `libaether.so` on Android).
     pub aether_binary: Option<PathBuf>,
-    /// Trusted provider profile. By default Torbor uses data_dir/psiphon-profile.json.
+    /// Trusted provider profile. By default Duru VPN uses data_dir/psiphon-profile.json.
     pub psiphon_profile: Option<PathBuf>,
     pub psiphon_region: String,
     pub psiphon_protocol: String,
     pub psiphon_aggressive: bool,
-    /// Optional override for the Torbor Psiphon sidecar.
+    /// Optional override for the Duru VPN Psiphon sidecar.
     pub psiphon_binary: Option<PathBuf>,
 }
 
@@ -329,6 +329,34 @@ pub struct Paths {
     pub cache_dir: PathBuf,
 }
 
+/// New installations use the Duru name. Never move or merge a user's
+/// credentials, Arti guard state or selected paths during an upgrade.
+fn app_path(root: &Path, relative: &str) -> PathBuf {
+    let current = root.join("duru-vpn").join(relative);
+    let previous = root.join("torbor").join(relative);
+    if !current.exists() && previous.exists() { previous } else { current }
+}
+
+pub fn default_config_path(root: &Path) -> PathBuf {
+    app_path(root, "config.toml")
+}
+
+#[test]
+fn config_uses_existing_installation_before_creating_a_new_file() {
+    let root = std::env::temp_dir().join(format!("duru-path-{}", std::process::id()));
+    let old = root.join("torbor/config.toml");
+    let new = root.join("duru-vpn/config.toml");
+    assert_eq!(default_config_path(&root), new);
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "old").unwrap();
+    assert_eq!(default_config_path(&root), old);
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+    std::fs::write(&new, "new").unwrap();
+    assert_eq!(default_config_path(&root), new);
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 impl Default for Paths {
     fn default() -> Self {
         let data_home = std::env::var_os("XDG_DATA_HOME")
@@ -338,8 +366,8 @@ impl Default for Paths {
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".cache"));
         Self {
-            data_dir: data_home.join("torbor"),
-            cache_dir: cache_home.join("torbor"),
+            data_dir: app_path(&data_home, ""),
+            cache_dir: app_path(&cache_home, ""),
         }
     }
 }

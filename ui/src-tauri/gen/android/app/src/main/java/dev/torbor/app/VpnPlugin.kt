@@ -44,7 +44,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) {
                     activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         android.net.Uri.parse("package:" + activity.packageName)))
-                    invoke.reject("Allow installs for Torbor, then tap Download and install again.")
+                    invoke.reject("Allow installs for Duru VPN, then tap Download and install again.")
                     return
                 }
                 val uri = androidx.core.content.FileProvider.getUriForFile(

@@ -2,7 +2,7 @@
 
 `lyrebird` is the Tor Browser / Tor Project pluggable transport client. It
 implements obfs4, WebTunnel, Snowflake, meek_lite, obfs2/obfs3 and
-scramblesuit behind one binary. Torbor ships it unmodified from the official
+scramblesuit behind one binary. Duru VPN ships it unmodified from the official
 Tor Browser release so bridges work out of the box:
 
 - Source: https://dist.torproject.org/torbrowser/16.0.4/tor-expert-bundle-linux-x86_64-16.0.4.tar.gz
@@ -13,12 +13,12 @@ Tor Browser release so bridges work out of the box:
 - License: same as Tor Browser / Tor Project (see the Tor Browser license
   files and the tor-browser-build repository).
 
-Torbor looks for PT binaries in this order:
+Duru VPN looks for PT binaries in this order:
 
 1. `[bridges.pt_paths] <transport> = "/path/to/binary"` in the config
 2. `$TORBOR_PT_DIR`
-3. `/usr/lib/torbor/pt`, `/usr/libexec/torbor/pt`, `/usr/local/lib/torbor/pt`
-4. a `pt` directory next to the `torbor` executable or `../lib/torbor/pt`
+3. `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`
+4. a `pt` directory next to the `torbor` executable or `../lib/duru-vpn/pt`
 5. `PATH` (`lyrebird`, `obfs4proxy`, `snowflake-client`, `webtunnel-client`)
 
 System `obfs4proxy` or `snowflake-client` packages also work without this

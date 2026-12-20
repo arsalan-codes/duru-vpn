@@ -250,7 +250,7 @@ export function SettingsPage({
         <h3>Diagnostics and support</h3>
         {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
-        <p>Torbor {data.version}{data.demo && " · Browser preview"}</p>
+        <p>Duru VPN {data.version}{data.demo && " · Browser preview"}</p>
       </nav>}
       {data.error && (
         <Notice title={t("notice.attention")}>{data.error}</Notice>
@@ -301,7 +301,7 @@ export function SettingsPage({
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
                 : selected === "xray" || selected === "sing-box" ? "Select a personal server below. Place TUIC and Hysteria2 first in a chain."
                 : selected === "auto"
-                ? "Compares Tor, bridges, Aether transports, Psiphon and configured personal engines. Tests use Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
+                ? "Compares Tor, bridges, Aether, Psiphon and configured personal engines. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
                 : selected === "psiphon"
                   ? "Uses the signed built-in Psiphon list by default. Allow up to three minutes."
                   : t(selected === "aether"

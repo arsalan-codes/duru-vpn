@@ -1,3 +1,4 @@
+import { Logo } from "../icons";
 import { country, flag, type ExitLocation } from "../countries";
 import { native } from "../components/Services";
 import { useState, useEffect } from "react";
@@ -150,7 +151,7 @@ export function Dashboard({
         <button aria-label="Settings" onClick={onOpenSettings}>
           <Icon name="menu" size={24} />
         </button>
-        <span className="brand">Torbor</span>
+        <span className="brand"><Logo size={27} />Duru VPN</span>
         <button
           className="toggle"
           aria-label={action}
@@ -274,7 +275,7 @@ export function Dashboard({
         <Icon name="chevronRight" size={17} />
       </button>
       <footer>
-        {data.demo ? "Browser preview" : "Torbor " + data.version} · {mode}
+        {data.demo ? "Browser preview" : "Duru VPN " + data.version} · {mode}
       </footer>
     </div>
   );

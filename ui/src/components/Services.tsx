@@ -103,8 +103,8 @@ function LiveServers({
         </select>
       </label>
       <p className="hint">
-        Auto ranks recent tunnel checks across every list. With no results it
-        tests a short batch first. Tap a row to pin it manually.
+        Auto compares recent response times, variation and failures across lists.
+        It checks a sample at startup when results are stale. Tap a row to pin it manually.
       </p>
       <input
         className="input"
@@ -426,8 +426,8 @@ export function ProtonLogin({
       {!state.code && !state.signed_in && (
         <>
           <p className="hint">
-            Guest access requires Proton approval. Torbor picks the least loaded
-            eligible free server and connects when all hops are ready. Place
+            Guest access requires Proton approval. Duru VPN weighs load and previous
+            connection reliability for eligible free servers and connects when all hops are ready. Place
             Proton first or immediately after Aether.
           </p>
           <button
@@ -522,9 +522,8 @@ export function ProtonLogin({
             })}
           </select>
           <p className="hint">
-            Automatic re-ranks Proton's current server directory and picks the
-            least loaded eligible server. Choose any server from the list to pin
-            it instead.
+            Automatic balances current load, startup time and recent connection failures.
+            Choose a server from the list to pin it.
           </p>
           <button
             className="btn btn-primary"
@@ -577,11 +576,11 @@ export function useAutomaticFeedback(data: UiState | null) {
     };
     const start = window.setTimeout(tick, 1500),
       interval = window.setInterval(tick, 60000);
-    window.addEventListener("torbor-feedback", tick);
+    window.addEventListener("duru-vpn-feedback", tick);
     return () => {
       clearTimeout(start);
       clearInterval(interval);
-      window.removeEventListener("torbor-feedback", tick);
+      window.removeEventListener("duru-vpn-feedback", tick);
     };
   }, [route, chain, transport, winner]);
 }
@@ -610,7 +609,7 @@ function AutomaticFeedback() {
     <>
       <h2>Automatic feedback</h2>
       <p className="hint">
-        When enabled, Torbor publishes diagnostics to one public issue in
+        When enabled, Duru VPN publishes diagnostics to one public issue in
         arsalan-codes/torbor under your GitHub account. Anyone can see your
         username, platform, version, selected protocols and recent error counts.
         Raw logs, server names and profiles stay on your device.
@@ -622,7 +621,7 @@ function AutomaticFeedback() {
           </strong>
           <p role="status">
             {state.failed
-              ? "Upload failed. Check your token and connection. Torbor will retry automatically."
+              ? "Upload failed. Check your token and connection. Duru VPN will retry automatically."
               : state.pending || !state.issue
                 ? "Waiting for automatic upload."
                 : "Report up to date."}
@@ -675,7 +674,7 @@ function AutomaticFeedback() {
               onChange={(e) => agree(e.target.checked)}
             />{" "}
             I agree to publish these diagnostics automatically when I open
-            Torbor, change routes or encounter errors.
+            Duru VPN, change routes or encounter errors.
           </label>
           <button
             className="btn btn-primary"
@@ -684,7 +683,7 @@ function AutomaticFeedback() {
               run(async () => {
                 set(await feedback("enable", token));
                 edit("");
-                window.dispatchEvent(new Event("torbor-feedback"));
+                window.dispatchEvent(new Event("duru-vpn-feedback"));
               })
             }
           >

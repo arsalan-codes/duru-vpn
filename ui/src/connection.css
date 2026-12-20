@@ -142,9 +142,14 @@ body::after,
   font-weight: 550;
 }
 .brand {
-  font-size: 28px;
-  font-weight: 275;
-  letter-spacing: -1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+  font-size: clamp(17px, 5.3vw, 23px);
+  font-weight: 550;
+  letter-spacing: -.65px;
 }
 .bar button {
   background: none;

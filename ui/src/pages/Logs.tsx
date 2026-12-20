@@ -146,7 +146,7 @@ export function LogsPage({
             <i />
             <i />
           </span>
-          <span className="log-panel-title">torbor core</span>
+          <span className="log-panel-title">duru-vpn core</span>
           <span className="log-count">
             {t("logs.count", { n: filtered.length })}
           </span>
