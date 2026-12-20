@@ -48,9 +48,27 @@ fn client() -> Result<reqwest::Client> {
         }))
         .build()?)
 }
+// GitHub keeps this ID across repository renames. Resolve web links only
+// from this repository's metadata, never from a user-supplied download URL.
+const REPOSITORY: &str = "https://api.github.com/repositories/1500838772";
+
+fn repository_url(url: &str) -> Result<&str> {
+    let name = url
+        .strip_prefix("https://github.com/arsalan-codes/")
+        .context("Unexpected repository owner")?;
+    ensure!(
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+        "Invalid repository name"
+    );
+    Ok(url)
+}
+
 async fn latest() -> Result<Value> {
     let release: Value = client()?
-        .get("https://api.github.com/repos/arsalan-codes/torbor/releases/latest")
+        .get(format!("{REPOSITORY}/releases/latest"))
         .timeout(Duration::from_secs(20))
         .send()
         .await?
@@ -110,7 +128,7 @@ fn release_info(release: &Value) -> Result<Value> {
 /// Recent stable releases for the changelog timeline.
 async fn releases(current_tag: &str) -> Result<Vec<Value>> {
     let list: Value = client()?
-        .get("https://api.github.com/repos/arsalan-codes/torbor/releases?per_page=8")
+        .get(format!("{REPOSITORY}/releases?per_page=8"))
         .timeout(Duration::from_secs(20))
         .send()
         .await?
@@ -162,7 +180,11 @@ pub async fn download_with_progress<F: FnMut(u64, u64)>(
         "Check for updates again"
     );
     let file = release["file"].as_str().context("Missing asset")?;
-    let base = format!("https://github.com/arsalan-codes/torbor/releases/download/{tag}");
+    let repo = release["url"]
+        .as_str()
+        .and_then(|url| url.strip_suffix(&format!("/releases/tag/{tag}")))
+        .context("Unexpected release URL")?;
+    let base = format!("{}/releases/download/{tag}", repository_url(repo)?);
     let c = client()?;
     let sums = c
         .get(format!("{base}/SHA256SUMS"))
@@ -227,13 +249,42 @@ pub async fn download_with_progress<F: FnMut(u64, u64)>(
     result
 }
 
-pub fn page(page: &str, body: &str) -> Result<String> {
+pub async fn page(page: &str, body: &str) -> Result<String> {
+    if matches!(page, "feedback" | "release") {
+        let repo: Value = client()?
+            .get(REPOSITORY)
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        return page_url(
+            page,
+            body,
+            repo["html_url"]
+                .as_str()
+                .context("Missing repository URL")?,
+        );
+    }
+    page_url(page, body, "")
+}
+
+fn page_url(page: &str, body: &str, repo: &str) -> Result<String> {
+    let project;
     let mut url = url::Url::parse(match page {
         "account" => "https://account.proton.me/vpn/tv",
         "tokens" => "https://github.com/settings/personal-access-tokens/new",
         "profiles" => "https://account.protonvpn.com/downloads",
-        "feedback" => "https://github.com/arsalan-codes/torbor/issues/new",
-        "release" => "https://github.com/arsalan-codes/torbor/releases/latest",
+        "feedback" | "release" => {
+            let path = if page == "feedback" {
+                "issues/new"
+            } else {
+                "releases/latest"
+            };
+            project = format!("{}/{path}", repository_url(repo)?);
+            &project
+        }
         _ => bail!("Unknown page"),
     })?;
     if page == "feedback" {
@@ -257,9 +308,13 @@ fn rejects_unsafe_tags_and_encodes_drafts() {
     }
     assert!(parse("v0.6.0-10").unwrap() > parse("v0.6.0-2").unwrap());
     assert!(
-        page("feedback", "&token=123")
-            .unwrap()
-            .ends_with("%26token%3D123")
+        page_url(
+            "feedback",
+            "&token=123",
+            "https://github.com/arsalan-codes/duru-vpn"
+        )
+        .unwrap()
+        .ends_with("%26token%3D123")
     );
 }
 
@@ -281,4 +336,22 @@ fn update_accepts_previous_asset_names_and_prefers_duru() {
     assert_eq!(release_info(&r).unwrap()["file"], modern);
     r["assets"] = json!([{"name":"SHA256SUMS"},{"name":"unrelated.apk"}]);
     assert!(release_info(&r).is_err());
+}
+
+#[test]
+fn repository_links_follow_renames_and_reject_untrusted_paths() {
+    for name in ["duru-vpn", "torbor"] {
+        let base = format!("https://github.com/arsalan-codes/{name}");
+        assert_eq!(
+            page_url("release", "", &base).unwrap(),
+            format!("{base}/releases/latest")
+        );
+    }
+    for url in [
+        "https://github.com/other/duru-vpn",
+        "https://github.com/arsalan-codes/../other",
+        "https://github.com/arsalan-codes/repo?x",
+    ] {
+        assert!(repository_url(url).is_err());
+    }
 }

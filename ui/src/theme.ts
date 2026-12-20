@@ -1,7 +1,7 @@
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
-export const THEME_STORAGE_KEY = "torbor.theme";
+export const THEME_STORAGE_KEY = "duru-vpn.theme";
 const DARK_QUERY = "(prefers-color-scheme: dark)";
 
 export function storedTheme(): ThemeMode {

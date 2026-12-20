@@ -38,7 +38,7 @@ async fn exercise(chained: bool, refuse: bool) {
     let client = StaticSecret::from([9; 32]);
     let server = StaticSecret::from([11; 32]);
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_aether"));
-    cmd.arg("--torbor-proton")
+    cmd.arg("--duru-vpn-proton")
         .arg(inner.to_string())
         .env_remove("AETHER_UPSTREAM");
     if chained {
@@ -113,7 +113,7 @@ async fn exercise(chained: bool, refuse: bool) {
                         probes += 1;
                     } else {
                         assert!(probes >= 2);
-                        assert_eq!(&packet[28..], b"torbor-test");
+                        assert_eq!(&packet[28..], b"duru-test");
                     }
                     for i in 12..16 {
                         packet.swap(i, i + 4);
@@ -142,11 +142,11 @@ async fn exercise(chained: bool, refuse: bool) {
     let udp = proxy.associate().await.unwrap();
     let dst = "192.0.2.10:9999".parse().unwrap();
     for _ in 0..24 {
-        udp.send_to(b"torbor-test", dst).await.unwrap();
+        udp.send_to(b"duru-test", dst).await.unwrap();
         let mut response = [0; 32];
         let (n, origin) = udp.recv_from(&mut response).await.unwrap();
         assert_eq!(origin, dst);
-        assert_eq!(&response[..n], b"torbor-test");
+        assert_eq!(&response[..n], b"duru-test");
     }
     if chained {
         drop(control);

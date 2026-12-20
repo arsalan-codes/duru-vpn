@@ -95,7 +95,7 @@ fn parse(raw: &str) -> Result<Profile> {
     if let Some(expiry) = raw
         .lines()
         .next()
-        .and_then(|v| v.strip_prefix("# Torbor session expires "))
+        .and_then(|v| v.strip_prefix("# Duru VPN session expires ").or_else(|| v.strip_prefix("# Torbor session expires ")))
     {
         ensure!(
             expiry.parse::<u64>()? > super::unix_now(),
@@ -196,7 +196,7 @@ fn parse(raw: &str) -> Result<Profile> {
     ensure!((576..=1500).contains(&mtu), "Invalid MTU");
     let agent = raw
         .lines()
-        .find_map(|s| s.strip_prefix("# Torbor agent "))
+        .find_map(|s| s.strip_prefix("# Duru VPN agent ").or_else(|| s.strip_prefix("# Torbor agent ")))
         .map(|s| -> Result<serde_json::Value> {
             let v: serde_json::Value = serde_json::from_slice(&STANDARD.decode(s)?)?;
             ensure!(
@@ -252,7 +252,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     // so this listener is intentionally dropped before spawning it.
     std::net::TcpListener::bind(cfg.socks.listen).context("Proton port already in use")?;
     let mut cmd = Command::new(super::aether::find_binary(&cfg)?);
-    cmd.arg("--torbor-proton").arg(cfg.socks.listen.to_string());
+    cmd.arg("--duru-vpn-proton").arg(cfg.socks.listen.to_string());
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("AETHER_") {
             cmd.env_remove(name);

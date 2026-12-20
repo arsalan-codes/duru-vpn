@@ -24,7 +24,7 @@ prewarm_target = "example.com:443"
 [socks]
 # Loopback is required unless allow_non_loopback is true.
 listen = "127.0.0.1:19050"
-username = "torbor"
+username = "duru-vpn"
 allow_non_loopback = false
 
 [log]
@@ -36,7 +36,7 @@ log_targets = false
 # TUN mode routes the system's TCP traffic through Tor. It needs root or
 # CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v duru-vpn)`).
 enabled = false
-name = "torbor0"
+name = "duru0"
 # "virtual" answers DNS locally with fake IPs, so names are resolved at the
 # Tor exit and never leak. Other options: "over-tcp" and "direct".
 dns = "virtual"

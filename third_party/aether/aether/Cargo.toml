@@ -131,7 +131,7 @@ tor = ["dep:arti-client", "dep:tor-chanmgr", "dep:tor-rtcompat", "dep:tokio-util
 
 [profile.release]
 opt-level = 3
-# Torbor: thin LTO with parallel codegen units builds far faster than the
+# Duru VPN: thin LTO with parallel codegen units builds far faster than the
 # upstream single-unit fat-LTO profile on our release machines; runtime
 # behaviour is unchanged.
 lto = "thin"

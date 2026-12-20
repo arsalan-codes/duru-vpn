@@ -2,7 +2,16 @@
 // This is an external same-origin script so the production CSP can stay strict.
 (function () {
   try {
-    var mode = localStorage.getItem("torbor.theme") || "system";
+    ["theme", "demo.v1", "history.v1"].forEach(function (suffix) {
+      var key = "duru-vpn." + suffix;
+      var legacy = "torbor." + suffix;
+      var value = localStorage.getItem(legacy);
+      if (value !== null && localStorage.getItem(key) === null) {
+        localStorage.setItem(key, value);
+        localStorage.removeItem(legacy);
+      }
+    });
+    var mode = localStorage.getItem("duru-vpn.theme") || "system";
     var dark =
       mode === "dark" ||
       (mode === "system" &&

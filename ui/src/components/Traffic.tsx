@@ -221,7 +221,7 @@ export function Traffic({
   const [error, setError] = useState("");
   const [total, setTotal] = useState(empty);
   const [showTotals, setShowTotals] = useState(false);
-  const storageKey = data.demo ? "torbor.demo.v1" : "torbor.history.v1";
+  const storageKey = data.demo ? "duru-vpn.demo.v1" : "duru-vpn.history.v1";
   const [history, setHistory] = useState<History>(() =>
     readHistory(storageKey),
   );

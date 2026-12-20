@@ -390,7 +390,7 @@ impl Default for SocksConfig {
     fn default() -> Self {
         Self {
             listen: "127.0.0.1:19050".parse().expect("valid default address"),
-            username: "torbor".to_owned(),
+            username: "duru-vpn".to_owned(),
             password: None,
             password_file: None,
             allow_non_loopback: false,
@@ -429,7 +429,7 @@ impl Default for StatusConfig {
         // Avoid clashing between users when XDG_RUNTIME_DIR is unavailable.
         let uid = unsafe { libc::geteuid() };
         Self {
-            path: runtime.join(format!("torbor-{uid}")).join("status.json"),
+            path: runtime.join(format!("duru-vpn-{uid}")).join("status.json"),
             interval_s: 2,
         }
     }
@@ -532,7 +532,7 @@ impl Default for TunConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            name: "torbor0".to_owned(),
+            name: "duru0".to_owned(),
             mtu: 1500,
             dns: TunDns::Virtual,
             dns_addr: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),

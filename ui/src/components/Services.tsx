@@ -610,7 +610,7 @@ function AutomaticFeedback() {
       <h2>Automatic feedback</h2>
       <p className="hint">
         When enabled, Duru VPN publishes diagnostics to one public issue in
-        arsalan-codes/torbor under your GitHub account. Anyone can see your
+        the Duru VPN repository under your GitHub account. Anyone can see your
         username, platform, version, selected protocols and recent error counts.
         Raw logs, server names and profiles stay on your device.
       </p>

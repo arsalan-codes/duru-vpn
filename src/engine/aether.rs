@@ -32,7 +32,7 @@ use super::{tun, unix_now, wait_tun_exit};
 use crate::config::{AetherIp, AetherMode, AetherNoize, AetherProtocol, AetherScan, Config};
 
 /// Environment variable that pins the Aether engine binary.
-pub const AETHER_BIN_ENV: &str = "TORBOR_AETHER_BIN";
+pub const AETHER_BIN_ENV: &str = "DURU_VPN_AETHER_BIN";
 
 pub async fn run_until<F>(mut cfg: Config, shutdown: F) -> Result<()>
 where
@@ -704,7 +704,7 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
             path.display()
         );
     }
-    if let Some(raw) = std::env::var_os(AETHER_BIN_ENV) {
+    if let Some(raw) = std::env::var_os(AETHER_BIN_ENV).or_else(|| std::env::var_os("TORBOR_AETHER_BIN")) {
         let path = PathBuf::from(raw);
         if is_executable(&path) {
             return Ok(path);

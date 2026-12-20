@@ -205,7 +205,7 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
         .engine
         .psiphon_binary
         .clone()
-        .or_else(|| std::env::var_os("TORBOR_PSIPHON_BIN").map(PathBuf::from));
+        .or_else(|| std::env::var_os("DURU_VPN_PSIPHON_BIN").or_else(|| std::env::var_os("TORBOR_PSIPHON_BIN")).map(PathBuf::from));
     if let Some(path) = explicit {
         if super::aether::is_executable(&path) {
             return Ok(path);
@@ -218,7 +218,7 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
     let mut candidates = Vec::new();
     #[cfg(target_os = "android")]
     if let Some(dir) = super::bridges::android_native_lib_dir() {
-        candidates.push(dir.join("libtorbor_psiphon.so"));
+        candidates.push(dir.join("libduru_vpn_psiphon.so"));
     }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(dir) = executable.parent() {
@@ -227,7 +227,7 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
         candidates.extend(
             executable
                 .ancestors()
-                .map(|dir| dir.join("target/psiphon/torbor-psiphon")),
+                .map(|dir| dir.join("target/psiphon/duru-vpn-psiphon")),
         );
     }
     for path in [
@@ -502,7 +502,7 @@ mod tests {
 #[test]
 fn signed_default_is_available_without_an_import() {
     let mut cfg = Config::default();
-    cfg.paths.data_dir = std::env::temp_dir().join(format!("torbor-default-{}",std::process::id()));
+    cfg.paths.data_dir = std::env::temp_dir().join(format!("duru-vpn-default-{}",std::process::id()));
     let profile: Value = serde_json::from_slice(&read_profile(&cfg).unwrap()).unwrap();
     assert!(profile["server_list"].as_str().unwrap().lines().count() > 400);
     cfg.engine.psiphon_profile = Some(cfg.paths.data_dir.join("missing.json"));
@@ -512,7 +512,7 @@ fn signed_default_is_available_without_an_import() {
 #[test]
 fn psiphon_overrides_are_ephemeral_and_checked() {
     let mut cfg = Config::default();
-    cfg.paths.data_dir = std::env::temp_dir().join(format!("torbor-region-{}",std::process::id()));
+    cfg.paths.data_dir = std::env::temp_dir().join(format!("duru-vpn-region-{}",std::process::id()));
     cfg.engine.psiphon_region = "de".into();
     cfg.engine.psiphon_protocol = "cdn-https".into();
     cfg.engine.psiphon_aggressive = true;

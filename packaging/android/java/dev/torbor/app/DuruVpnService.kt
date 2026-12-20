@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong
  * and Android traffic counters, so it shows the active route, engine details,
  * live speed and uptime with a one-tap Disconnect action.
  */
-class TorborVpnService : VpnService() {
+class DuruVpnService : VpnService() {
     companion object {
         const val ACTION_START = "dev.torbor.app.vpn.START"
         const val ACTION_STOP = "dev.torbor.app.vpn.STOP"
@@ -49,7 +49,7 @@ class TorborVpnService : VpnService() {
         const val EXTRA_BYPASS_MODE = "bypass_mode"
 
         private const val TAG = "DuruVpn"
-        private const val CHANNEL_ID = "torbor-vpn"
+        private const val CHANNEL_ID = "duru-vpn"
         private const val NOTIFICATION_ID = 0x70B0
         private const val MTU = 1500
 
@@ -59,7 +59,7 @@ class TorborVpnService : VpnService() {
         private val startRequest = AtomicLong(0)
 
         @Volatile
-        private var instance: TorborVpnService? = null
+        private var instance: DuruVpnService? = null
 
         fun newStartRequest(): Long {
             lastError = null
@@ -244,7 +244,7 @@ class TorborVpnService : VpnService() {
                     }
                     mainExecutorCompat { stopTunnel(generation) }
                 }
-            }, "torbor-tun2proxy").also { it.start() }
+            }, "duru-vpn-tun2proxy").also { it.start() }
             handler.removeCallbacks(ticker)
             handler.post(ticker)
         } catch (err: Exception) {
@@ -330,7 +330,7 @@ class TorborVpnService : VpnService() {
         if (thread != null && thread === Thread.currentThread()) {
             cleanup.run()
         } else {
-            Thread(cleanup, "torbor-vpn-teardown").apply {
+            Thread(cleanup, "duru-vpn-teardown").apply {
                 isDaemon = true
                 start()
             }
@@ -406,7 +406,7 @@ class TorborVpnService : VpnService() {
             launch ?: Intent(),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopIntent = Intent(this, TorborVpnService::class.java).apply {
+        val stopIntent = Intent(this, DuruVpnService::class.java).apply {
             action = ACTION_STOP
         }
         val stopPending = PendingIntent.getService(
@@ -420,7 +420,7 @@ class TorborVpnService : VpnService() {
         expanded.setOnClickPendingIntent(R.id.notif_action_stop, stopPending)
 
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_torbor_vpn)
+            .setSmallIcon(R.drawable.ic_duru_vpn)
             .setContentTitle("Duru VPN · ${model.title}")
             .setContentText(model.subtitle)
             .setColor(getColor(R.color.notif_accent))
@@ -434,7 +434,7 @@ class TorborVpnService : VpnService() {
             .setCustomBigContentView(expanded)
             .addAction(
                 Notification.Action.Builder(
-                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_torbor_vpn),
+                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_duru_vpn),
                     "Disconnect",
                     stopPending,
                 ).build(),

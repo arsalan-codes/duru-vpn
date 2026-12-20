@@ -71,7 +71,7 @@ aether_quick_reconnect = true
 [socks]
 # Loopback is required unless allow_non_loopback is true.
 listen = "127.0.0.1:19050"
-username = "torbor"
+username = "duru-vpn"
 allow_non_loopback = false
 
 [log]
@@ -82,7 +82,7 @@ log_targets = false
 [tun]
 # System-wide TUN mode. Uses CAP_NET_ADMIN (installed by the package).
 enabled = false
-name = "torbor0"
+name = "duru0"
 dns = "virtual"
 bypass_lan = true
 kill_switch = true
@@ -452,7 +452,7 @@ fn default_status_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     let uid = unsafe { libc::geteuid() };
-    runtime.join(format!("torbor-{uid}")).join("status.json")
+    runtime.join(format!("duru-vpn-{uid}")).join("status.json")
 }
 
 fn search_roots() -> Vec<PathBuf> {
@@ -1579,7 +1579,7 @@ fn proxy_client() -> Result<(reqwest::Client,String), String> {
         .and_then(|value| value.get("socks"))
         .and_then(|socks| socks.get("username"))
         .and_then(toml::Value::as_str)
-        .unwrap_or("torbor");
+        .unwrap_or("duru-vpn");
 
     let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "xray" | "sing-box" | "proton" | "chain") {
         // Both sidecars expose unauthenticated loopback SOCKS.

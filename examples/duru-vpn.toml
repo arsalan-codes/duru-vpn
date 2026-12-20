@@ -1,8 +1,8 @@
 # Development configuration. For a system install, see the README defaults:
-#   data_dir = "/var/lib/torbor"
-#   cache_dir = "/var/cache/torbor"
-#   status.path = "/run/torbor/status.json"
-#   socks.password_file = "/run/torbor/socks.password"
+#   data_dir = "/var/lib/duru-vpn"
+#   cache_dir = "/var/cache/duru-vpn"
+#   status.path = "/run/duru-vpn/status.json"
+#   socks.password_file = "/run/duru-vpn/socks.password"
 
 [tor]
 lanes = 4
@@ -24,7 +24,7 @@ backend = "tor"
 # psiphon_protocol = "auto"      # normal, conduit, cdn, cdn-https, cdn-http, cdn-quic
 # psiphon_aggressive = false
 # psiphon_profile = "/path/to/provider-profile.json"
-# psiphon_binary = "/path/to/torbor-psiphon"
+# psiphon_binary = "/path/to/duru-vpn-psiphon"
 # When backend = "aether": "aether" (WARP), "aether-tor" (WARP -> Tor) or
 # "tor-aether" (Tor -> WARP).
 aether_mode = "aether"
@@ -41,12 +41,12 @@ aether_fragment = false
 aether_quick_reconnect = true
 # aether_peer = "162.159.192.1:2408"
 # aether_exit_loc = "!IR,RU"
-# aether_binary = "/usr/lib/torbor/aether"
+# aether_binary = "/usr/lib/duru-vpn/aether"
 
 [socks]
 listen = "127.0.0.1:19050"
-username = "torbor"
-# password_file = "/run/torbor/socks.password"
+username = "duru-vpn"
+# password_file = "/run/duru-vpn/socks.password"
 allow_non_loopback = false
 
 [log]
@@ -58,7 +58,7 @@ log_targets = false
 # CAP_NET_ADMIN (`sudo setcap cap_net_admin=ep $(command -v duru-vpn)`), or
 # start the engine with `--tun`.
 enabled = false
-name = "torbor0"
+name = "duru0"
 mtu = 1500
 # "virtual" answers DNS with fake IPs and lets the Tor exit resolve names.
 # Also available: "over-tcp" and "direct".

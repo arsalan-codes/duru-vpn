@@ -503,7 +503,7 @@ mod tests {
     async fn only_configured_engines_and_independent_aether_profiles() {
         let mut cfg = Config::default();
         cfg.paths.data_dir =
-            std::env::temp_dir().join(format!("torbor-routes-{}", std::process::id()));
+            std::env::temp_dir().join(format!("duru-vpn-routes-{}", std::process::id()));
         cfg.engine.aether_binary = Some(std::env::current_exe().unwrap());
         let names = |cfg: &Config| {
             candidates(cfg)

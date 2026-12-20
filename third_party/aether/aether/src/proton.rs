@@ -31,7 +31,7 @@ fn loopback(value: &str) -> Result<SocketAddr> {
         .parse::<SocketAddr>()
         .ok()
         .filter(|s| s.ip() == Ipv4Addr::LOCALHOST && s.port() != 0)
-        .ok_or_else(|| AetherError::Other("Expected a local Torbor socket".into()))
+        .ok_or_else(|| AetherError::Other("Expected a local Duru VPN socket".into()))
 }
 
 pub(crate) async fn run(args: &[String]) -> Result<()> {
@@ -92,7 +92,7 @@ async fn serve(profile: Profile, listen: SocketAddr, upstream: Option<SocketAddr
             .await
             .map_err(|_| AetherError::Other("Proton authorization timed out".into()))?
             .map_err(|_| AetherError::Other("Proton authorization stopped".into()))?;
-        let listener = socks::bind_listener("socks5", listen, "--torbor-proton").await?;
+        let listener = socks::bind_listener("socks5", listen, "--duru-vpn-proton").await?;
         println!("tunnels 1");
         socks::serve(listener, stack).await
     };

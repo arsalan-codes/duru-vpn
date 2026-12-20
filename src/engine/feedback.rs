@@ -9,7 +9,7 @@ use std::{path::Path, time::Duration};
 use tokio::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::const_new(());
-const API: &str = "https://api.github.com/repos/arsalan-codes/torbor/issues";
+const API: &str = "https://api.github.com/repositories/1500838772/issues";
 const USER_API: &str = "https://api.github.com/user";
 const TITLE: &str = "Duru VPN automatic diagnostics";
 fn issue_belongs_to(issue: &Value, login: &str) -> bool {

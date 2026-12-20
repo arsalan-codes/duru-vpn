@@ -351,7 +351,7 @@ pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
 
 /// Create the status directory with private permissions, or verify that an
 /// existing one is a real directory owned by this user. This keeps other local
-/// users from pre-creating `/tmp/torbor-<uid>` as a symlink or shared folder.
+/// users from pre-creating `/tmp/duru-vpn-<uid>` as a symlink or shared folder.
 fn ensure_private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let verify = |dir: &Path| -> Result<()> {
@@ -418,7 +418,7 @@ mod tests {
     #[tokio::test]
     async fn writer_guard_aborts_and_removes_the_status_file() {
         let dir = std::env::temp_dir().join(format!(
-            "torbor-status-guard-{}-{:?}",
+            "duru-vpn-status-guard-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -436,7 +436,7 @@ mod tests {
     fn write_atomic_creates_private_status_file() {
         use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!(
-            "torbor-status-private-{}-{:?}",
+            "duru-vpn-status-private-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
@@ -472,7 +472,7 @@ mod tests {
     fn write_atomic_rejects_a_symlinked_status_directory() {
         use std::os::unix::fs::symlink;
         let base = std::env::temp_dir().join(format!(
-            "torbor-status-symlink-{}-{:?}",
+            "duru-vpn-status-symlink-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));

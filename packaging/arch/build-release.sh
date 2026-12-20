@@ -22,7 +22,7 @@ PKGNAME=duru-vpn
 CORE="$ROOT/target/release/duru-vpn"
 GUI="$ROOT/ui/src-tauri/target/release/duru-vpn-ui"
 AETHER="$ROOT/target/aether/release/aether"
-PSIPHON="$ROOT/target/psiphon/torbor-psiphon"
+PSIPHON="$ROOT/target/psiphon/duru-vpn-psiphon"
 ICONS="$ROOT/ui/src-tauri/icons"
 OUT=${OUT:-$ROOT/release}
 PKGFILE="$OUT/$PKGNAME-$VERSION-$PKGREL-$ARCH.pkg.tar.zst"
@@ -41,7 +41,7 @@ for tool in bsdtar zstd; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
 
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-pkg.XXXXXX")
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/duru-vpn-pkg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
 for name in xray sing-box; do
@@ -50,9 +50,6 @@ for name in xray sing-box; do
 done
 install -Dm755 "$CORE" "$STAGE/usr/bin/duru-vpn"
 install -Dm755 "$GUI" "$STAGE/usr/bin/duru-vpn-ui"
-# Existing scripts and desktop shortcuts may still use the old executable names.
-ln -s duru-vpn "$STAGE/usr/bin/torbor"
-ln -s duru-vpn-ui "$STAGE/usr/bin/torbor-ui"
 install -Dm755 "$AETHER" "$STAGE/usr/lib/duru-vpn/aether"
 install -Dm755 "$PSIPHON" "$STAGE/usr/lib/duru-vpn/duru-vpn-psiphon"
 install -Dm644 "$ROOT/target/psiphon/LICENSE" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.psiphon"
@@ -79,7 +76,6 @@ pkgname = $PKGNAME
 pkgbase = $PKGNAME
 pkgver = $VERSION-$PKGREL
 pkgdesc = Duru VPN multi-engine client with automatic routing, TUN mode and custom chains
-provides = torbor
 conflict = torbor
 replaces = torbor
 builddate = $(date +%s)

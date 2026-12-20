@@ -82,7 +82,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                     invoke.reject("Unable to list installed apps: ${err.message ?: err}")
                 }
             }
-        }, "torbor-list-apps").start()
+        }, "duru-vpn-list-apps").start()
     }
 
     @Suppress("DEPRECATION")
@@ -133,7 +133,7 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     @Synchronized
     fun start(invoke: Invoke) {
-        if (TorborVpnService.isRunning()) {
+        if (DuruVpnService.isRunning()) {
             invoke.resolve(statusObject())
             return
         }
@@ -200,15 +200,15 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 if (trimmed.isNotEmpty() && !apps.contains(trimmed)) apps.add(trimmed)
             }
         }
-        val request = TorborVpnService.newStartRequest()
+        val request = DuruVpnService.newStartRequest()
         try {
-            val intent = Intent(activity, TorborVpnService::class.java).apply {
-                action = TorborVpnService.ACTION_START
-                putExtra(TorborVpnService.EXTRA_SOCKS_PORT, port)
-                putStringArrayListExtra(TorborVpnService.EXTRA_BYPASS_APPS, apps)
-                putExtra(TorborVpnService.EXTRA_BYPASS_MODE, mode)
-                putExtra(TorborVpnService.EXTRA_ENGINE, engine)
-                putExtra(TorborVpnService.EXTRA_REQUEST, request)
+            val intent = Intent(activity, DuruVpnService::class.java).apply {
+                action = DuruVpnService.ACTION_START
+                putExtra(DuruVpnService.EXTRA_SOCKS_PORT, port)
+                putStringArrayListExtra(DuruVpnService.EXTRA_BYPASS_APPS, apps)
+                putExtra(DuruVpnService.EXTRA_BYPASS_MODE, mode)
+                putExtra(DuruVpnService.EXTRA_ENGINE, engine)
+                putExtra(DuruVpnService.EXTRA_REQUEST, request)
             }
             ContextCompat.startForegroundService(activity, intent)
             invoke.resolve(JSObject().apply { put("running", false) })
@@ -223,12 +223,12 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         val pending = pendingStart
         pendingStart = null
         pending?.reject("VPN start was cancelled")
-        TorborVpnService.cancelStartRequests()
+        DuruVpnService.cancelStartRequests()
         // Begin teardown immediately; stopService alone waits for the system
         // lifecycle callback and can race a concurrent update of the tunnel.
-        TorborVpnService.requestStop()
+        DuruVpnService.requestStop()
         try {
-            activity.stopService(Intent(activity, TorborVpnService::class.java))
+            activity.stopService(Intent(activity, DuruVpnService::class.java))
             invoke.resolve(statusObject())
         } catch (err: Exception) {
             invoke.reject("cannot stop the VPN service: ${err.message}", err)
@@ -282,9 +282,9 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 put("packetStats", down >= 0 && up >= 0)
             })
         }
-        result.put("running", TorborVpnService.isRunning())
-        result.put("stopping", TorborVpnService.isStopping())
-        TorborVpnService.lastError?.let { result.put("error", it) }
+        result.put("running", DuruVpnService.isRunning())
+        result.put("stopping", DuruVpnService.isStopping())
+        DuruVpnService.lastError?.let { result.put("error", it) }
         return result
     }
 }

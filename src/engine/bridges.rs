@@ -205,7 +205,7 @@ pub(crate) fn android_native_lib_dir() -> Option<PathBuf> {
     let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
     for line in maps.lines() {
         let path = line.split_whitespace().last()?;
-        if !path.ends_with(".so") || !path.contains("torbor") || !path.contains("/lib/") {
+        if !path.ends_with(".so") || !path.contains("dev.torbor.app") || !path.contains("/lib/") {
             continue;
         }
         return std::path::Path::new(path)
@@ -220,7 +220,7 @@ fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
     if let Some(dir) = cfg.bridges.pt_paths.get("__dir__") {
         dirs.push(dir.clone());
     }
-    if let Ok(dir) = std::env::var("TORBOR_PT_DIR") {
+    if let Ok(dir) = std::env::var("DURU_VPN_PT_DIR").or_else(|_| std::env::var("TORBOR_PT_DIR")) {
         dirs.push(PathBuf::from(dir));
     }
     #[cfg(target_os = "android")]
@@ -1191,7 +1191,7 @@ mod tests {
         // Make the test independent of whether a PT client is installed.
         cfg.bridges
             .pt_paths
-            .insert("obfs4".to_owned(), "/nonexistent/torbor-test-lyrebird".into());
+            .insert("obfs4".to_owned(), "/nonexistent/duru-vpn-test-lyrebird".into());
         let mut state = ProbeState::default();
         state.fresh.push(FreshBridge {
             line: line.clone(),

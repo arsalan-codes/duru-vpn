@@ -7,10 +7,10 @@
 #   export JAVA_HOME=/path/to/jdk-17
 #   export ANDROID_HOME=/path/to/android-sdk
 #   export NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
-#   export TORBOR_KEYSTORE=/path/to/torbor-release.keystore
-#   export TORBOR_KEYSTORE_PASSWORD=...
-#   export TORBOR_KEY_ALIAS=torbor
-#   export TORBOR_KEY_PASSWORD=...
+#   export DURU_VPN_KEYSTORE=/path/to/duru-vpn-release.keystore
+#   export DURU_VPN_KEYSTORE_PASSWORD=...
+#   export DURU_VPN_KEY_ALIAS=duru-vpn
+#   export DURU_VPN_KEY_PASSWORD=...
 #   packaging/android/build-release.sh
 #
 # The pluggable-transport executables in packaging/android/jniLibs come from
@@ -23,7 +23,7 @@ OUT=${OUT:-$ROOT/release}
 GEN="$ROOT/ui/src-tauri/gen/android"
 MAIN="$GEN/app/src/main"
 
-for var in JAVA_HOME ANDROID_HOME NDK_HOME TORBOR_KEYSTORE_PASSWORD TORBOR_KEY_PASSWORD; do
+for var in JAVA_HOME ANDROID_HOME NDK_HOME DURU_VPN_KEYSTORE_PASSWORD DURU_VPN_KEY_PASSWORD; do
   [[ -n "${!var:-}" ]] || { echo "$var must be set" >&2; exit 1; }
 done
 for var in JAVA_HOME ANDROID_HOME NDK_HOME; do
@@ -33,24 +33,24 @@ export PATH="$JAVA_HOME/bin:$PATH"
 export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$NDK_HOME}
 export CI=${CI:-1}
 
-TORBOR_KEYSTORE=${TORBOR_KEYSTORE:-$HOME/.android/torbor-release.keystore}
-TORBOR_KEY_ALIAS=${TORBOR_KEY_ALIAS:-torbor}
-[[ -f "$TORBOR_KEYSTORE" ]] || { echo "keystore not found: $TORBOR_KEYSTORE" >&2; exit 1; }
-export TORBOR_KEYSTORE_PASSWORD TORBOR_KEY_PASSWORD
+DURU_VPN_KEYSTORE=${DURU_VPN_KEYSTORE:-$HOME/.android/duru-vpn-release.keystore}
+DURU_VPN_KEY_ALIAS=${DURU_VPN_KEY_ALIAS:-duru-vpn}
+[[ -f "$DURU_VPN_KEYSTORE" ]] || { echo "keystore not found: $DURU_VPN_KEYSTORE" >&2; exit 1; }
+export DURU_VPN_KEYSTORE_PASSWORD DURU_VPN_KEY_PASSWORD
 
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "apksigner not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
 
-[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so" ]] || {
-  echo "missing libtorbor_psiphon.so; run packaging/psiphon/build-engine.sh android first" >&2
+[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libduru_vpn_psiphon.so" ]] || {
+  echo "missing libduru_vpn_psiphon.so; run packaging/psiphon/build-engine.sh android first" >&2
   exit 1
 }
 "$ROOT/packaging/proxies/fetch.sh" android
 for name in xray sing-box; do
-  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$MAIN/assets/torbor/LICENSE.$name"
+  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$MAIN/assets/duru-vpn/LICENSE.$name"
 done
-install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/torbor/LICENSE.psiphon"
-install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/torbor/PSIPHON-SOURCE"
+install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/duru-vpn/LICENSE.psiphon"
+install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/duru-vpn/PSIPHON-SOURCE"
 
 # Keep the generated Android project in sync with the sources under packaging/.
 cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
@@ -71,17 +71,17 @@ done
 UNSIGNED="$GEN/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 [[ -f "$UNSIGNED" ]] || { echo "unsigned APK not found at $UNSIGNED" >&2; exit 1; }
 
-STAGE=$(mktemp -d "${TMPDIR:-/tmp}/torbor-apk.XXXXXX")
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/duru-vpn-apk.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT"
 APK="$OUT/duru-vpn-$VERSION-arm64-v8a.apk"
 
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED" "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" sign \
-  --ks "$TORBOR_KEYSTORE" \
-  --ks-key-alias "$TORBOR_KEY_ALIAS" \
-  --ks-pass env:TORBOR_KEYSTORE_PASSWORD \
-  --key-pass env:TORBOR_KEY_PASSWORD \
+  --ks "$DURU_VPN_KEYSTORE" \
+  --ks-key-alias "$DURU_VPN_KEY_ALIAS" \
+  --ks-pass env:DURU_VPN_KEYSTORE_PASSWORD \
+  --key-pass env:DURU_VPN_KEY_PASSWORD \
   --out "$APK" \
   "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" verify "$APK"

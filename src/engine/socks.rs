@@ -295,10 +295,10 @@ mod tests {
 
     #[test]
     fn credentials_require_both_fields_to_match() {
-        assert!(credentials_match(b"torbor", b"secret", b"torbor", b"secret"));
-        assert!(!credentials_match(b"other", b"secret", b"torbor", b"secret"));
-        assert!(!credentials_match(b"torbor", b"wrong", b"torbor", b"secret"));
-        assert!(!credentials_match(b"", b"", b"torbor", b"secret"));
-        assert!(!credentials_match(b"torbor-longer", b"secret", b"torbor", b"secret"));
+        assert!(credentials_match(b"duru-vpn", b"secret", b"duru-vpn", b"secret"));
+        assert!(!credentials_match(b"other", b"secret", b"duru-vpn", b"secret"));
+        assert!(!credentials_match(b"duru-vpn", b"wrong", b"duru-vpn", b"secret"));
+        assert!(!credentials_match(b"", b"", b"duru-vpn", b"secret"));
+        assert!(!credentials_match(b"duru-vpn-longer", b"secret", b"duru-vpn", b"secret"));
     }
 }

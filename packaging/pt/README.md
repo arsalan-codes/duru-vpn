@@ -16,9 +16,9 @@ Tor Browser release so bridges work out of the box:
 Duru VPN looks for PT binaries in this order:
 
 1. `[bridges.pt_paths] <transport> = "/path/to/binary"` in the config
-2. `$TORBOR_PT_DIR`
+2. `$DURU_VPN_PT_DIR`
 3. `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`
-4. a `pt` directory next to the `torbor` executable or `../lib/duru-vpn/pt`
+4. a `pt` directory next to the `duru-vpn` executable or `../lib/duru-vpn/pt`
 5. `PATH` (`lyrebird`, `obfs4proxy`, `snowflake-client`, `webtunnel-client`)
 
 System `obfs4proxy` or `snowflake-client` packages also work without this

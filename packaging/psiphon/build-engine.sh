@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 python3 "$ROOT/packaging/psiphon/verify-servers.py"
-variant=${TORBOR_PSIPHON_VARIANT:-official}
+variant=${DURU_VPN_PSIPHON_VARIANT:-official}
 case "$variant" in
   official)
     repository=Psiphon-Labs/psiphon-tunnel-core
@@ -16,7 +16,7 @@ case "$variant" in
     ref=shirokhorshid
     revision=2956a96b56fe09b99e72a8eb4bed3e79d29e3543
     ;;
-  *) echo "TORBOR_PSIPHON_VARIANT must be official or cluvex" >&2; exit 1 ;;
+  *) echo "DURU_VPN_PSIPHON_VARIANT must be official or cluvex" >&2; exit 1 ;;
 esac
 
 build_root="$ROOT/target/psiphon"
@@ -37,29 +37,29 @@ if ! git -C "$source_dir" cat-file -e "$revision^{commit}" 2>/dev/null; then
 fi
 git -C "$source_dir" checkout --quiet --detach "$revision"
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$revision"
-if [[ -n "$(git -C "$source_dir" status --porcelain -- . ':(exclude)TorborClient/')" ]]; then
+if [[ -n "$(git -C "$source_dir" status --porcelain -- . ':(exclude)DuruClient/' ':(exclude)TorborClient/')" ]]; then
   echo "Psiphon build checkout contains local changes: $source_dir" >&2
   exit 1
 fi
 # Materialize the adapter inside the upstream module to use its vendor tree.
-mkdir -p "$source_dir/TorborClient"
-cp "$ROOT/packaging/psiphon/main.go" "$source_dir/TorborClient/main.go"
+mkdir -p "$source_dir/DuruClient"
+cp "$ROOT/packaging/psiphon/main.go" "$source_dir/DuruClient/main.go"
 
 case "${1:-host}" in
   host)
-    output="$build_root/torbor-psiphon"
-    (cd "$source_dir" && CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./TorborClient)
+    output="$build_root/duru-vpn-psiphon"
+    (cd "$source_dir" && CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./DuruClient)
     ;;
   android)
     : "${NDK_HOME:?Set NDK_HOME to the Android NDK directory}"
     toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-    output="$ROOT/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so"
+    output="$ROOT/packaging/android/jniLibs/arm64-v8a/libduru_vpn_psiphon.so"
     # Upstream Android/make.bash uses checklinkname=0 for anet's Android
     # interface enumeration, which references Go's IPv6 zone caches.
     (cd "$source_dir" && GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
       CC="$toolchain/aarch64-linux-android26-clang" \
       go build -mod=vendor -trimpath -buildmode=pie \
-        -ldflags '-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -o "$output" ./TorborClient)
+        -ldflags '-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -o "$output" ./DuruClient)
     ;;
   *) echo "usage: $0 [host|android]" >&2; exit 1 ;;
 esac

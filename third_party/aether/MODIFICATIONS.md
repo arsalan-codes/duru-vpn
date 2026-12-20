@@ -141,7 +141,7 @@ See `docs/UI_REPAIR_1.6.0.fa.md` for behavior, validation and limitations.
 - Added security and AI coverage/Compose regressions; CI collects repair renders outside the checkout. Full scope and validation limitations: docs/CI_AI_REPAIR_1.6.0.fa.md.
 - Fixed a locally reproduced first-subscription notice race: process initial store/connection snapshots instead of dropping them; regression uses no initialization sleep or increased timeout.
 
-## Torbor 0.4.0
+## Duru VPN 0.4.0
 Added a dedicated Proton WireGuard entry point consuming a validated profile
 through stdin. It reuses BoringTun and the userspace stack, uses the profile
 DNS for tunnel verification and resolution, and monitors the local SOCKS

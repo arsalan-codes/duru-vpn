@@ -49,7 +49,7 @@ func dnsServers() resolver {
 		}
 		return hosts
 	}
-	hosts := strings.Fields(os.Getenv("TORBOR_PSIPHON_DNS"))
+	hosts := strings.Fields(os.Getenv("DURU_VPN_PSIPHON_DNS"))
 	if len(hosts) == 0 {
 		hosts = append(readResolvers("/run/systemd/resolve/resolv.conf"), readResolvers("/etc/resolv.conf")...)
 	}
@@ -146,7 +146,7 @@ func run() error {
 	if *mark != 0 {
 		servers := dnsServers()
 		if len(servers) == 0 {
-			return errors.New("Psiphon TUN needs upstream DNS servers in resolv.conf or TORBOR_PSIPHON_DNS")
+			return errors.New("Psiphon TUN needs upstream DNS servers in resolv.conf or DURU_VPN_PSIPHON_DNS")
 		}
 		config.DeviceBinder = markedSockets(*mark)
 		config.DNSServerGetter = servers

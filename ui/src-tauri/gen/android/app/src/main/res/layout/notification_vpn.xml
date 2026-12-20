@@ -21,7 +21,7 @@
             android:layout_height="40dp"
             android:padding="9dp"
             android:background="@drawable/notif_icon_bg"
-            android:src="@drawable/ic_torbor_vpn"
+            android:src="@drawable/ic_duru_vpn"
             android:tint="#FFFFFFFF"
             android:contentDescription="@null" />
 

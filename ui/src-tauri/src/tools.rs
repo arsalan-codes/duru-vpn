@@ -30,7 +30,7 @@ pub async fn proton_account(action: String, index: usize) -> Result<Value, Strin
 
 #[tauri::command]
 pub async fn open_page(app: tauri::AppHandle, page: String, body: String) -> Result<(), String> {
-    let url = support::page(&page, &body).map_err(|e| e.to_string())?;
+    let url = support::page(&page, &body).await.map_err(|e| e.to_string())?;
     #[cfg(target_os = "android")]
     return super::mobile::vpn::open(&app, "page", &url).await;
     #[cfg(not(target_os = "android"))]

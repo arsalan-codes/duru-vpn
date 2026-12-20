@@ -152,14 +152,14 @@ jobs:
 
       - name: Restore Android signing keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.TORBOR_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.DURU_VPN_KEYSTORE_BASE64 || secrets.TORBOR_KEYSTORE_BASE64 }}
         run: |
           if [[ -z "$KEYSTORE_BASE64" ]]; then
-            echo "::error::Missing repository secret TORBOR_KEYSTORE_BASE64" >&2
+            echo "::error::Missing repository secret DURU_VPN_KEYSTORE_BASE64" >&2
             exit 1
           fi
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/torbor-release.keystore"
-          echo "TORBOR_KEYSTORE=$RUNNER_TEMP/torbor-release.keystore" >> "$GITHUB_ENV"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/duru-vpn-release.keystore"
+          echo "DURU_VPN_KEYSTORE=$RUNNER_TEMP/duru-vpn-release.keystore" >> "$GITHUB_ENV"
 
       - name: Install frontend dependencies and initialize Android project
         run: |
@@ -183,9 +183,9 @@ jobs:
 
       - name: Build signed Android release
         env:
-          TORBOR_KEYSTORE_PASSWORD: ${{ secrets.TORBOR_KEYSTORE_PASSWORD }}
-          TORBOR_KEY_ALIAS: ${{ secrets.TORBOR_KEY_ALIAS }}
-          TORBOR_KEY_PASSWORD: ${{ secrets.TORBOR_KEY_PASSWORD }}
+          DURU_VPN_KEYSTORE_PASSWORD: ${{ secrets.DURU_VPN_KEYSTORE_PASSWORD || secrets.TORBOR_KEYSTORE_PASSWORD }}
+          DURU_VPN_KEY_ALIAS: ${{ secrets.DURU_VPN_KEY_ALIAS || secrets.TORBOR_KEY_ALIAS || 'torbor' }}
+          DURU_VPN_KEY_PASSWORD: ${{ secrets.DURU_VPN_KEY_PASSWORD || secrets.TORBOR_KEY_PASSWORD }}
         run: |
           packaging/android/ci-build.sh packaging/android/build-release.sh
           ls -lh release
@@ -218,10 +218,6 @@ jobs:
           mkdir -p release
           cp artifacts/linux/*.pkg.tar.zst release/
           cp artifacts/android/*.apk release/
-          # Old installed updaters look for the original asset names in SHA256SUMS.
-          for file in release/duru-vpn-*; do
-            cp "$file" "${file/duru-vpn-/torbor-}"
-          done
           (cd release && sha256sum *.pkg.tar.zst *.apk | sort -k2 > SHA256SUMS)
           cat release/SHA256SUMS
 

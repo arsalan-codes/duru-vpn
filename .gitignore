@@ -10,8 +10,8 @@
 key.properties
 keystore.properties
 
-/packaging/android/jniLibs/arm64-v8a/libtorbor_psiphon.so
+/packaging/android/jniLibs/arm64-v8a/libduru_vpn_psiphon.so
 
-/ui/src-tauri/gen/android/app/src/main/assets/torbor/
+/ui/src-tauri/gen/android/app/src/main/assets/duru-vpn/
 /packaging/android/jniLibs/arm64-v8a/libxray.so
 /packaging/android/jniLibs/arm64-v8a/libsingbox.so

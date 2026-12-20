@@ -490,7 +490,7 @@ function mockSnapshot(): Snapshot | null {
     tun: {
       enabled: mockSettings.tun_enabled,
       active: mockSettings.tun_enabled && mockRunning && !mockBooting,
-      name: mockSettings.tun_enabled ? "torbor0" : "",
+      name: mockSettings.tun_enabled ? "duru0" : "",
       kill_switch:
         mockSettings.tun_enabled &&
         mockSettings.tun_kill_switch &&

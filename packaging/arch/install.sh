@@ -1,10 +1,10 @@
-# pacman install scriptlet for torbor.
+# pacman install scriptlet for Duru VPN.
 #
 # TUN mode needs CAP_NET_ADMIN. Granting the single capability to the engine
 # binary lets the desktop app start the engine as the normal user without a
 # password prompt. pre_remove drops the capability again.
 
-_torbor_setcap() {
+_duru_vpn_setcap() {
     local bin="/usr/bin/duru-vpn"
     if [ ! -x "$bin" ]; then
         return 0
@@ -23,11 +23,11 @@ _torbor_setcap() {
 }
 
 post_install() {
-    _torbor_setcap
+    _duru_vpn_setcap
 }
 
 post_upgrade() {
-    _torbor_setcap
+    _duru_vpn_setcap
 }
 
 pre_remove() {

@@ -403,7 +403,7 @@ mod tests {
             let mut cfg = setup(x);
             let kind = cfg.engine.backend.as_str();
             cfg.paths.data_dir =
-                std::env::temp_dir().join(format!("torbor-sample-{}-{kind}", std::process::id()));
+                std::env::temp_dir().join(format!("duru-vpn-sample-{}-{kind}", std::process::id()));
             let server = if x {
                 json!({
                     "protocol": "shadowsocks",
@@ -516,7 +516,7 @@ mod tests {
                 }
             };
             cfg.paths.data_dir =
-                std::env::temp_dir().join(format!("torbor-check-{port}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("duru-vpn-check-{port}-{}", std::process::id()));
             cfg.status.path = cfg.paths.data_dir.join("status.json");
             cfg.socks.listen = std::net::TcpListener::bind("127.0.0.1:0")
                 .unwrap()

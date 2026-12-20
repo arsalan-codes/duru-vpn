@@ -14,7 +14,10 @@ use std::{net::Ipv4Addr, time::Duration};
 use tokio::sync::Mutex;
 
 const API: &str = "https://vpn-api.proton.me/";
-const PREFIX: &str = "# Torbor session expires ";
+const PREFIX: &str = "# Duru VPN session expires ";
+fn generated_profile(text: &str) -> bool {
+    text.starts_with(PREFIX) || text.starts_with("# Torbor session expires ")
+}
 // The Proton TV sign-in page always forks a session for the `android_tv-vpn`
 // child client. Proton only lets that child pull the session when its
 // `x-pm-appversion` client ID matches, so device sign-in has to use the
@@ -613,7 +616,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
         let mut old = state.take();
         clear_session(cfg);
         let path = proton::profile_path(cfg);
-        if std::fs::read_to_string(&path).is_ok_and(|s| s.starts_with(PREFIX)) {
+        if std::fs::read_to_string(&path).is_ok_and(|s| generated_profile(&s)) {
             std::fs::remove_file(path)?;
         }
         let mut revoked = true;
@@ -731,7 +734,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
                 .context("Proton certificate unavailable")?;
             let agent = agent(s, &n, &cert, expiry)?;
             let path = proton::profile_path(cfg);
-            if path.try_exists()? && !std::fs::read_to_string(&path)?.starts_with(PREFIX) {
+            if path.try_exists()? && !generated_profile(&std::fs::read_to_string(&path)?) {
                 super::psiphon::write_private(
                     &path.with_extension(format!("conf.{}.bak", unix_now())),
                     &std::fs::read(path)?,
@@ -740,7 +743,7 @@ pub async fn account(cfg: &Config, action: &str, index: usize) -> Result<Value> 
             proton::install_profile(
                 cfg,
                 &format!(
-                    "{PREFIX}{expiry}\n# Torbor agent {agent}\n[Interface]\nPrivateKey = {secret}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n",
+                    "{PREFIX}{expiry}\n# Duru VPN agent {agent}\n[Interface]\nPrivateKey = {secret}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n[Peer]\nPublicKey = {}\nEndpoint = {}:{}\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n",
                     n.key, n.ip, n.port
                 ),
             )?;
@@ -824,7 +827,7 @@ fn guest_device_hash_and_identity_match_usque_reference() {
 
 #[test]
 fn session_persists_across_restarts_and_clears_on_logout() {
-    let dir = std::env::temp_dir().join(format!("torbor-account-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("duru-vpn-account-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut cfg = Config::default();
     cfg.paths.data_dir = dir.clone();

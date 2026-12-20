@@ -95,7 +95,7 @@ fn spawn_psiphon_over_tor_only(listen: SocketAddr, base_config: &str) {
 // <<< AETHER-APP-PATCH tor-only-psiphon-chain
 
 pub async fn run_with(args: Vec<String>) -> Result<()> {
-    if args.first().is_some_and(|arg| arg == "--torbor-proton") {
+    if args.first().is_some_and(|arg| arg == "--duru-vpn-proton") {
         return proton::run(&args[1..]).await;
     }
     if cli::parse_args(args)? == cli::Parsed::Done {

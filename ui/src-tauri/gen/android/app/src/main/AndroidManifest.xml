@@ -34,7 +34,7 @@
         </activity>
 
         <service
-            android:name=".TorborVpnService"
+            android:name=".DuruVpnService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:foregroundServiceType="specialUse">

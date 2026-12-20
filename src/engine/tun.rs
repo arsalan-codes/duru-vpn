@@ -15,7 +15,7 @@
 //! * teardown and crash recovery.
 //!
 //! Reserved names: routing table 202, ip rule priorities 20000-20099, nft
-//! table `inet torbor`, and packet marks 0x7a01-0x7a03.
+//! table `inet duru_vpn`, and packet marks 0x7a01-0x7a03.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -50,7 +50,7 @@ pub const DNS_MARK: u32 = 0x7a02;
 /// Packets marked as DHCP (to the main table, so leases keep renewing).
 pub const DHCP_MARK: u32 = 0x7a03;
 
-const NFT_TABLE: &str = "torbor";
+const NFT_TABLE: &str = "duru_vpn";
 const CAP_NET_ADMIN: u32 = 12;
 
 /// A running TUN forwarder together with its network configuration.
@@ -438,8 +438,11 @@ async fn nft_run(script: &str) -> Result<()> {
 pub async fn cleanup() -> Result<()> {
     let mut errors = Vec::new();
 
-    if let Err(err) = nft_run(&format!("delete table inet {NFT_TABLE}\n")).await {
-        debug!(error = %err, "nft table not removed (probably absent)");
+    // A previous installation may have crashed with its kill switch active.
+    for table in [NFT_TABLE, "torbor"] {
+        if let Err(err) = nft_run(&format!("delete table inet {table}\n")).await {
+            debug!(error = %err, table, "nft table not removed (probably absent)");
+        }
     }
 
     for family in ["-4", "-6"] {
@@ -755,7 +758,7 @@ mod tests {
     fn tun_cfg() -> Config {
         let mut cfg = Config::default();
         cfg.tun.enabled = true;
-        cfg.tun.name = "torbor-test0".to_owned();
+        cfg.tun.name = "duru-test0".to_owned();
         cfg
     }
 
@@ -806,14 +809,14 @@ mod tests {
         let bypass = effective_bypass(&cfg).unwrap();
         let script = nft_script(&cfg, &bypass);
 
-        assert!(script.contains("table inet torbor\n"));
+        assert!(script.contains("table inet duru_vpn\n"));
         assert!(script.contains("chain route_marks {\n    type route hook output priority mangle"));
         assert!(script.contains("meta mark 0x7a01 accept"));
         assert!(script.contains("udp sport 68 udp dport 67 meta mark set 0x7a03"));
         assert!(script.contains("tcp dport 53 meta mark set 0x7a02"));
         assert!(script.contains("udp dport 53 meta mark set 0x7a02"));
         assert!(script.contains("chain killswitch {\n    type filter hook output priority filter"));
-        assert!(script.contains("oifname \"torbor-test0\" accept"));
+        assert!(script.contains("oifname \"duru-test0\" accept"));
         assert!(script.contains("ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"));
         assert!(script.contains("counter drop"));
 
@@ -1103,7 +1106,7 @@ mod tests {
         let socks = spawn_mock_socks(echo, seen.clone()).await;
 
         let handle = start(&cfg, socks, None).await.expect("TUN start");
-        assert_eq!(handle.name, "torbor-test0");
+        assert_eq!(handle.name, "duru-test0");
 
         // 1. Fake-IP DNS: the query to 8.8.8.8 is marked and follows the TUN.
         let udp = UdpSocket::bind("0.0.0.0:0").await.unwrap();
@@ -1202,8 +1205,8 @@ mod tests {
                 .and_then(|(p, _)| p.trim().parse::<u32>().ok())
                 .is_some_and(|p| (RULE_BAND_START..RULE_BAND_END).contains(&p))
         }), "rules left behind: {rules}");
-        assert!(!interface_exists("torbor-test0").await, "TUN device survived teardown");
-        assert!(run_cmd("nft", &["list", "table", "inet", "torbor"]).await.is_err());
+        assert!(!interface_exists("duru-test0").await, "TUN device survived teardown");
+        assert!(run_cmd("nft", &["list", "table", "inet", "duru_vpn"]).await.is_err());
 
         // 8. With the kill switch disabled the same routed packet is allowed.
         let mut open = cfg.clone();
