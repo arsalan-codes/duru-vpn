@@ -248,12 +248,12 @@ To schedule maintenance on a headless machine, run `torbor bridges --daily --con
 
 ## Android
 
-The Android release is `torbor-0.8.3-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android release is `torbor-0.8.4-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/torbor-0.8.3-arm64-v8a.apk
+adb install -r release/torbor-0.8.4-arm64-v8a.apk
 ```
 
 Open Torbor and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). Torbor first bootstraps Tor in the background, then brings up a foreground `VpnService` and routes every app on the phone through Tor. Pressing **Disconnect** tears the VPN down before stopping the engine. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -293,12 +293,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/torbor-0.8.3-1-x86_64.pkg.tar.zst
+sudo pacman -U release/torbor-0.8.4-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/torbor` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.3-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `TORBOR_KEYSTORE_BASE64`, `TORBOR_KEYSTORE_PASSWORD`, `TORBOR_KEY_ALIAS` and `TORBOR_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.8.4-1`).
 
 It installs `torbor-ui` with a desktop launcher (search for *Torbor*), hicolor icons, documentation, the `torbor` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/torbor/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/torbor/config.toml`, so the app itself runs as your user without root.
 
@@ -424,4 +424,4 @@ The reference is [usque-app at f0358c56](https://github.com/GeorgeXie2333/usque-
 
 Proton device sign-in is experimental. Approve your own code at Proton, return to Torbor and request the list of active servers available on your plan. Selecting a server requests a session certificate. Session tokens are held in memory. A local WireGuard profile lasts until certificate expiry or removal. Disconnect before signing out. After restarting Torbor, revoke any prior session through Proton. Use manual WireGuard imports if the provider declines third-party device sign-in.
 
-**App Updates** checks stable GitHub Releases on request and verifies both the GitHub asset digest and SHA256SUMS before handing off to Android or Arch Linux with polkit and pacman. Both hashes come from the same GitHub release. **Feedback** is off by default. To opt in, review the public snapshot and provide a dedicated expiring GitHub token that can create and edit issues in this repository. Prefer Issues read/write only. GitHub may restrict tokens for repositories you do not own. Never provide an administrator token. Enabling this feature creates a public issue attributed to your GitHub account and updates its body automatically. Torbor checks at launch, after route changes and once a minute while the app runs. It skips duplicates, groups up to eight recent snapshots, waits five minutes between uploads and backs off on errors. Overlapping windows count log categories, not distinct incidents. Only platform, version, route enums, error status and event counts are published. Raw logs, keys, subscription URLs and server addresses are excluded. The token and pending summaries are stored unencrypted in an owner-only file in the application data directory. Disable the feature to delete this file, then revoke the token on GitHub. Public issue history remains visible. **Service Access** checks public Google and Gemini pages through SOCKS without cookies. A refusal may depend on the exit, region or account and cannot always be resolved by changing routes.
+**App Updates** checks stable GitHub Releases, shows recent release notes with a changelog timeline and downloads with live percentage and stage progress. It verifies both the GitHub asset digest and SHA256SUMS before handing off to Android or Arch Linux with polkit and pacman. Both hashes come from the same GitHub release. **Feedback** is off by default. To opt in, review the public snapshot and provide a dedicated expiring GitHub token that can create and edit issues in this repository. Prefer Issues read/write only. GitHub may restrict tokens for repositories you do not own. Never provide an administrator token. Enabling this feature creates a public issue attributed to your GitHub account and updates its body automatically. Torbor checks at launch, after route changes and once a minute while the app runs. It skips duplicates, groups up to eight recent snapshots, waits five minutes between uploads and backs off on errors. Overlapping windows count log categories, not distinct incidents. Only platform, version, route enums, error status and event counts are published. Raw logs, keys, subscription URLs and server addresses are excluded. The token and pending summaries are stored unencrypted in an owner-only file in the application data directory. Disable the feature to delete this file, then revoke the token on GitHub. Public issue history remains visible. **Service Access** checks public Google and Gemini pages through SOCKS without cookies. A refusal may depend on the exit, region or account and cannot always be resolved by changing routes.

@@ -6,6 +6,7 @@ import type {
   Settings,
   Snapshot,
   UiState,
+  UpdateProgress,
 } from "./types";
 
 /**
@@ -41,6 +42,27 @@ async function call<T>(
 ): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(command, args);
+}
+
+/** Invoke a native command; browser previews have no engine backend. */
+export async function native<T>(
+  command: string,
+  args: Record<string, unknown> = {},
+): Promise<T> {
+  if (!isTauri)
+    throw Error("Open Torbor on Android or Linux to use this feature.");
+  return call<T>(command, args);
+}
+
+/** Subscribe to updater download/install progress emitted by the backend. */
+export async function onUpdateProgress(
+  handler: (progress: UpdateProgress) => void,
+): Promise<() => void> {
+  if (!isTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<UpdateProgress>("update-progress", (event) =>
+    handler(event.payload),
+  );
 }
 
 export async function minimizeWindow(): Promise<void> {

@@ -50,6 +50,13 @@ const paths = {
     </>
   ),
   check: <path d="m20 6-11 11-5-5" />,
+  download: (
+    <>
+      <path d="M12 3v12" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M4 20h16" />
+    </>
+  ),
   x: <path d="M18 6 6 18M6 6l12 12" />,
   minus: <path d="M5 12h14" />,
   plus: <path d="M12 5v14M5 12h14" />,

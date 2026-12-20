@@ -47,6 +47,25 @@ pub async fn open_page(app: tauri::AppHandle, page: String, body: String) -> Res
 pub async fn check_update() -> Result<Value, String> {
     support::check().await.map_err(|e| e.to_string())
 }
+/// Emit a download/install progress event to the web view.
+fn emit_update(app: &tauri::AppHandle, stage: &str, downloaded: u64, total: u64) {
+    use tauri::Emitter;
+    let percent = if total > 0 {
+        ((downloaded.min(total) as f64 / total as f64) * 100.0).floor() as u8
+    } else {
+        0
+    };
+    let _ = app.emit(
+        "update-progress",
+        serde_json::json!({
+            "stage": stage,
+            "downloaded": downloaded,
+            "total": total,
+            "percent": percent.min(100),
+        }),
+    );
+}
+
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
     let dir = app
@@ -54,13 +73,31 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         .app_cache_dir()
         .map_err(|e| e.to_string())?
         .join("updates");
-    let path = support::download(&tag, &dir)
-        .await
-        .map_err(|_| "Download or verification failed. Check for updates again.".to_string())?;
+    emit_update(&app, "downloading", 0, 0);
+    let progress_app = app.clone();
+    let path = support::download_with_progress(&tag, &dir, move |downloaded, total| {
+        emit_update(&progress_app, "downloading", downloaded, total);
+    })
+    .await
+    .map_err(|err| {
+        format!(
+            "Download or verification failed ({err}). Check for updates again."
+        )
+    })?;
+    emit_update(&app, "verifying", 1, 1);
     #[cfg(target_os = "android")]
-    return super::mobile::vpn::open(&app, "apk", path.to_str().ok_or("Invalid path")?).await;
+    {
+        emit_update(&app, "installing", 1, 1);
+        let result =
+            super::mobile::vpn::open(&app, "apk", path.to_str().ok_or("Invalid path")?).await;
+        if result.is_ok() {
+            emit_update(&app, "done", 1, 1);
+        }
+        result
+    }
     #[cfg(not(target_os = "android"))]
     {
+        emit_update(&app, "installing", 1, 1);
         let status = tauri::async_runtime::spawn_blocking(move || {
             std::process::Command::new("/usr/bin/pkexec")
                 .args(["/usr/bin/pacman", "-U", "--noconfirm"])
@@ -73,6 +110,7 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         if !status.success() {
             return Err("Installation cancelled or failed.".into());
         }
+        emit_update(&app, "done", 1, 1);
         Ok(())
     }
 }

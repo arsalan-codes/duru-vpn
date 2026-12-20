@@ -169,3 +169,33 @@ export interface ExitCheck {
 }
 
 export type Busy = null | "start" | "stop" | "save" | "test";
+
+export interface UpdateHistoryItem {
+  tag: string;
+  name?: string;
+  published_at?: string;
+  url?: string;
+  notes?: string;
+  current?: boolean;
+}
+
+export interface UpdateInfo {
+  tag: string;
+  available: boolean;
+  current?: string;
+  file: string;
+  digest?: string;
+  size?: number;
+  name?: string;
+  url?: string;
+  published_at?: string;
+  notes?: string;
+  history?: UpdateHistoryItem[];
+}
+
+export interface UpdateProgress {
+  stage: string;
+  downloaded?: number;
+  total?: number;
+  percent?: number;
+}

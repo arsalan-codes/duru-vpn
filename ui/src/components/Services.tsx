@@ -1,15 +1,9 @@
 import { serverRows, type Sample, type Feed } from "../servers";
 import { useEffect, useState, useMemo } from "react";
-import { isTauri } from "../bridge";
+import { isTauri, native } from "../bridge";
+import { UpdateCenter } from "./UpdateCenter";
 
-export async function native<T>(
-  command: string,
-  args: Record<string, unknown> = {},
-): Promise<T> {
-  if (!isTauri)
-    throw Error("Open Torbor on Android or Linux to use this feature.");
-  return (await import("@tauri-apps/api/core")).invoke<T>(command, args);
-}
+export { native };
 type Catalog = {
   feeds: Feed[];
   revision: number;
@@ -673,79 +667,10 @@ function AutomaticFeedback() {
 
 export function Support({ panel, data }: { panel: number; data: UiState }) {
   const { run, busy, notice } = useRequest();
-  const [release, set] = useState<{
-      tag: string;
-      available: boolean;
-      file: string;
-    }>(),
-    [done, finish] = useState(false),
-    [codes, show] = useState<number[]>();
+  const [codes, show] = useState<number[]>();
   return (
     <section className="card form-card services">
-      {panel === 8 && (
-        <>
-          <h2>Torbor {data.version}</h2>
-          <p className="hint">
-            Check the latest stable release on GitHub. Torbor verifies the
-            download against the release checksum and GitHub digest before
-            opening the system installer.
-          </p>
-          <button
-            className="btn btn-primary"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                finish(false);
-                set(await native("check_update"));
-              })
-            }
-          >
-            Check for updates
-          </button>
-          {release && (
-            <p>
-              {release.available ? "Update available" : "Up to date"} ·{" "}
-              {release.tag}
-            </p>
-          )}
-          {release?.available && (
-            <>
-              <p>{release.file}</p>
-              <p className="hint">
-                Disconnect before installing.{" "}
-                {data.mobile
-                  ? "Android will ask you to approve the APK."
-                  : "Requires Arch Linux, polkit and administrator approval."}
-              </p>
-              <button
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    await native("install_update", { tag: release.tag });
-                    finish(true);
-                  })
-                }
-              >
-                Download and install
-              </button>
-            </>
-          )}
-          {done && (
-            <p>
-              {data.mobile
-                ? "Follow the Android installer."
-                : "Installed. Restart Torbor."}
-            </p>
-          )}
-          <button
-            className="btn btn-quiet"
-            onClick={() => run(() => open("release"))}
-          >
-            View release notes
-          </button>
-        </>
-      )}
+      {panel === 8 && <UpdateCenter data={data} />}
       {panel === 9 && <AutomaticFeedback />}
       {panel === 10 && (
         <>

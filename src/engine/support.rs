@@ -81,15 +81,71 @@ async fn latest() -> Result<Value> {
         assets.iter().any(|a| a["name"] == "SHA256SUMS"),
         "Missing checksum"
     );
-    Ok(json!({"tag":tag,"available":(v,r)>(current,rev),"file":file,"digest":asset["digest"]}))
+    let body = release["body"].as_str().unwrap_or_default();
+    let current_tag = format!("v{current}-{rev}");
+    let available = (v, r) > (current, rev);
+    Ok(json!({
+        "tag": tag,
+        "available": available,
+        "current": current_tag,
+        "file": file,
+        "digest": asset["digest"],
+        "size": asset["size"].as_u64().unwrap_or(0),
+        "name": release["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(tag),
+        "url": release["html_url"],
+        "published_at": release["published_at"],
+        "notes": body,
+    }))
+}
+/// Recent stable releases for the changelog timeline.
+async fn releases(current_tag: &str) -> Result<Vec<Value>> {
+    let list: Value = client()?
+        .get("https://api.github.com/repos/arsalan-codes/torbor/releases?per_page=8")
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let items = list.as_array().context("Release history missing")?;
+    Ok(items
+        .iter()
+        .filter(|release| release["draft"] == false && release["prerelease"] == false)
+        .take(8)
+        .map(|release| {
+            let tag = release["tag_name"].as_str().unwrap_or_default();
+            json!({
+                "tag": tag,
+                "name": release["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(tag),
+                "published_at": release["published_at"],
+                "url": release["html_url"],
+                "notes": release["body"].as_str().unwrap_or_default(),
+                "current": tag == current_tag,
+            })
+        })
+        .collect())
 }
 pub async fn check() -> Result<Value> {
-    latest()
+    let mut info = latest()
         .await
-        .map_err(|e| anyhow::anyhow!("Could not check GitHub for updates: {e}"))
+        .map_err(|e| anyhow::anyhow!("Could not check GitHub for updates: {e}"))?;
+    let current = info["current"].as_str().unwrap_or_default().to_owned();
+    info["history"] = json!(releases(&current).await.unwrap_or_default());
+    Ok(info)
 }
 
 pub async fn download(tag: &str, dir: &Path) -> Result<PathBuf> {
+    download_with_progress(tag, dir, |_, _| {}).await
+}
+
+/// Download and verify the update asset. `progress` is called with
+/// `(downloaded_bytes, total_bytes)` after every chunk; total is 0 when the
+/// release does not publish an asset size.
+pub async fn download_with_progress<F: FnMut(u64, u64)>(
+    tag: &str,
+    dir: &Path,
+    mut progress: F,
+) -> Result<PathBuf> {
     let release = latest().await?;
     ensure!(
         release["available"] == true && release["tag"] == tag,
@@ -120,6 +176,10 @@ pub async fn download(tag: &str, dir: &Path) -> Result<PathBuf> {
         .send()
         .await?
         .error_for_status()?;
+    let total = match release["size"].as_u64().unwrap_or(0) {
+        0 => res.content_length().unwrap_or(0),
+        size => size,
+    };
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file);
     let tmp = path.with_extension(format!("part.{}.{}", std::process::id(), super::unix_now()));
@@ -128,14 +188,16 @@ pub async fn download(tag: &str, dir: &Path) -> Result<PathBuf> {
         .write(true)
         .mode(0o600)
         .open(&tmp)?;
+    progress(0, total);
     let result = async {
         let mut hash = Hash::new(&SHA256);
-        let mut len = 0;
+        let mut len = 0u64;
         while let Some(chunk) = res.chunk().await? {
-            len += chunk.len();
+            len += chunk.len() as u64;
             ensure!(len <= 256 * 1024 * 1024, "Package exceeds 256 MiB");
             fd.write_all(&chunk)?;
             hash.update(&chunk);
+            progress(len, total.max(len));
         }
         let hex: String = hash
             .finish()
