@@ -86,6 +86,10 @@ name = "torbor0"
 dns = "virtual"
 bypass_lan = true
 kill_switch = true
+# Android split tunneling: "exclude" bypasses the selected apps, "only" routes
+# just the selected apps. The App Bypass picker edits these automatically.
+# bypass_mode = "exclude"
+# bypass_apps = ["com.example.app"]
 
 [bridges]
 # Route through obfs4 / WebTunnel / Snowflake bridges when Tor is blocked.
@@ -223,6 +227,8 @@ struct Settings {
     bypass: Vec<String>,
     #[serde(default)]
     bypass_apps: Vec<String>,
+    #[serde(default = "default_bypass_mode")]
+    bypass_mode: String,
     #[serde(default)]
     bypass_lan: bool,
     #[serde(default)]
@@ -325,6 +331,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_bypass_mode() -> String {
+    "exclude".to_owned()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -340,6 +350,7 @@ impl Default for Settings {
             tun_kill_switch: true,
             bypass: Vec::new(),
             bypass_apps: Vec::new(),
+            bypass_mode: default_bypass_mode(),
             bypass_lan: true,
             bridges_enabled: false,
             bridges_mode: "auto".to_owned(),
@@ -694,7 +705,25 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         let list = |key: &str| tun.get(key).and_then(toml::Value::as_array).into_iter().flatten()
             .filter_map(toml::Value::as_str).map(str::to_owned).collect::<Vec<_>>();
         settings.bypass = list("bypass");
-        settings.bypass_apps = list("bypass_apps");
+        settings.bypass_apps = list("bypass_apps")
+            .into_iter()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .fold(Vec::new(), |mut apps, value| {
+                if !apps.contains(&value) {
+                    apps.push(value);
+                }
+                apps
+            });
+        settings.bypass_mode = if tun
+            .get("bypass_mode")
+            .and_then(toml::Value::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("only"))
+        {
+            "only".to_owned()
+        } else {
+            "exclude".to_owned()
+        };
         settings.bypass_lan = tun.get("bypass_lan").and_then(toml::Value::as_bool).unwrap_or(true);
         if let Some(enabled) = tun.get("enabled").and_then(toml::Value::as_bool) {
             settings.tun_enabled = enabled;
@@ -1371,7 +1400,18 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         tun["kill_switch"] = value(settings.tun_kill_switch);
         tun["bypass_lan"] = value(settings.bypass_lan);
         tun["bypass"] = value(settings.bypass.iter().map(String::as_str).collect::<toml_edit::Array>());
-        tun["bypass_apps"] = value(settings.bypass_apps.iter().map(String::as_str).collect::<toml_edit::Array>());
+        let bypass_apps: Vec<&str> = settings
+            .bypass_apps
+            .iter()
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty())
+            .collect();
+        tun["bypass_apps"] = value(bypass_apps.into_iter().collect::<toml_edit::Array>());
+        tun["bypass_mode"] = value(if settings.bypass_mode == "only" {
+            "only"
+        } else {
+            "exclude"
+        });
 
         let bridge_lines: Vec<String> = settings
             .bridge_lines
@@ -1819,6 +1859,19 @@ async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> 
     }
 }
 
+#[tauri::command]
+async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::vpn::installed_apps(&app).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(serde_json::json!({"apps": [], "supported": false}))
+    }
+}
+
 /// Run `torbor bridges [--probe] --json --config <path>` and return its JSON.
 fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_json::Value, String> {
     let binary = find_binary().ok_or_else(|| "the torbor binary was not found".to_owned())?;
@@ -1976,7 +2029,8 @@ pub fn run() {
             import_psiphon_profile,
             vpn_start,
             vpn_stop,
-            vpn_status
+            vpn_status,
+            list_installed_apps
         ])
         .run(tauri::generate_context!())
         .expect("error while running Torbor");
@@ -2050,7 +2104,8 @@ mod tests {
             tun_enabled: true,
             tun_kill_switch: false,
             bypass: Vec::new(),
-            bypass_apps: Vec::new(),
+            bypass_apps: vec!["com.example.app".to_owned()],
+            bypass_mode: "only".to_owned(),
             bypass_lan: true,
             bridges_enabled: true,
             bridges_mode: "manual".to_owned(),
@@ -2100,6 +2155,9 @@ mod tests {
         assert!(!read.prewarm);
         assert_eq!(read.exit_country.as_deref(), Some("NL"));
         assert_eq!(parsed["tor"]["exit_country"].as_str(), Some("NL"));
+        assert_eq!(read.bypass_apps, vec!["com.example.app".to_owned()]);
+        assert_eq!(read.bypass_mode, "only");
+        assert_eq!(parsed["tun"]["bypass_mode"].as_str(), Some("only"));
         assert_eq!(read.socks_listen, "127.0.0.1:19050");
         assert!(read.log_targets);
         assert!(read.tun_enabled);

@@ -48,7 +48,7 @@ fn handle<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PluginHandle<R>, Stri
 pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
     let config = super::super::load_engine_config()?;
     let port = config.socks.listen.port();
-    let apps = config.tun.bypass_apps.join(",");
+    let apps = config.tun.bypass_apps.clone();
     // The Android service renders a live notification that shows the active
     // route and engine details. Pass the configured engine summary (the
     // dynamic runtime state is read from the engine status file).
@@ -75,6 +75,7 @@ pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, S
             serde_json::json!({
                 "socks_port": port,
                 "apps": apps,
+                "mode": config.tun.bypass_mode.as_str(),
                 "engine": engine.to_string(),
             }),
         )
@@ -94,6 +95,17 @@ pub async fn status<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, 
         .run_mobile_plugin_async("status", serde_json::json!({}))
         .await
         .map_err(|err| format!("VPN status failed: {err}"))
+}
+
+/// List installed Android applications for the App Bypass picker. The native
+/// plugin returns app labels, package IDs and small PNG icon data URIs.
+pub async fn installed_apps<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<serde_json::Value, String> {
+    handle(app)?
+        .run_mobile_plugin_async("listApps", serde_json::json!({}))
+        .await
+        .map_err(|err| format!("Unable to list installed apps: {err}"))
 }
 
 // ---------------------------------------------------------------------------

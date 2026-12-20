@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.TrafficStats
 import android.net.VpnService
@@ -13,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import android.widget.RemoteViews
 import org.json.JSONObject
@@ -27,8 +29,10 @@ import java.util.concurrent.atomic.AtomicLong
  * Tor itself runs in the same process but is excluded from the tunnel with
  * addDisallowedApplication(), so tun2proxy can reach the local SOCKS port and
  * the engine can reach relays/bridges directly. All other apps are routed
- * through the TUN device; there is no fallback route, so a dead engine results
- * in no connectivity rather than a leak.
+ * through the TUN device by default, with per-app split tunneling selected in
+ * App Bypass (exclude selected apps, or route only selected apps). There is
+ * no fallback route, so a dead engine results in no connectivity rather than
+ * a leak.
  *
  * The ongoing notification is rebuilt every second from the engine status file
  * and Android traffic counters, so it shows the active route, engine details,
@@ -41,7 +45,10 @@ class TorborVpnService : VpnService() {
         const val EXTRA_SOCKS_PORT = "socks_port"
         const val EXTRA_REQUEST = "request"
         const val EXTRA_ENGINE = "engine"
+        const val EXTRA_BYPASS_APPS = "bypass_apps"
+        const val EXTRA_BYPASS_MODE = "bypass_mode"
 
+        private const val TAG = "TorborVpn"
         private const val CHANNEL_ID = "torbor-vpn"
         private const val NOTIFICATION_ID = 0x70B0
         private const val MTU = 1500
@@ -126,9 +133,16 @@ class TorborVpnService : VpnService() {
                 createChannel()
                 startForegroundCompat()
                 if (intent.getLongExtra(EXTRA_REQUEST, -1) == startRequest.get()) {
+                    val bypassApps = intent.getStringArrayListExtra(EXTRA_BYPASS_APPS)
+                        ?: intent.getStringExtra("bypassApps")
+                            .orEmpty()
+                            .split(',')
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
                     startTunnel(
                         intent.getIntExtra(EXTRA_SOCKS_PORT, 19050),
-                        intent.getStringExtra("bypassApps").orEmpty(),
+                        bypassApps,
+                        intent.getStringExtra(EXTRA_BYPASS_MODE) ?: "exclude",
                     )
                 } else if (activeGeneration == 0L) {
                     stopSelf(startId)
@@ -140,7 +154,7 @@ class TorborVpnService : VpnService() {
     }
 
     @Synchronized
-    private fun startTunnel(port: Int, bypassApps: String) {
+    private fun startTunnel(port: Int, bypassApps: List<String>, bypassMode: String) {
         if (stopping.get()) {
             lastError = "the VPN is still shutting down; try again"
             stopSelf()
@@ -162,15 +176,43 @@ class TorborVpnService : VpnService() {
             if (Build.VERSION.SDK_INT >= 29) {
                 builder.setMetered(false)
             }
-            // Keep the engine, its SOCKS listener and tun2proxy's own sockets
-            // outside the tunnel. Also exclude the selected applications.
-            builder.addDisallowedApplication(packageName)
-            for (app in bypassApps.split(',').distinct()) {
-                if (app.isBlank() || app == packageName) continue
-                try {
-                    builder.addDisallowedApplication(app)
-                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-                    throw IllegalArgumentException("Unknown bypass package: $app")
+            val selected = bypassApps
+                .asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != packageName }
+                .distinct()
+                .toList()
+            if (bypassMode == "only") {
+                // VPN-only split tunneling: route just the chosen apps into
+                // the tunnel. Torbor itself is not in the allowed list, so its
+                // engine and tun2proxy sockets stay on the normal network.
+                var applied = 0
+                for (app in selected) {
+                    try {
+                        builder.addAllowedApplication(app)
+                        applied++
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        Log.w(TAG, "Skipping uninstalled VPN-only app: $app")
+                    }
+                }
+                if (applied == 0) {
+                    lastError = "Select at least one installed app for VPN-only mode"
+                    running.set(false)
+                    stopSelf()
+                    return
+                }
+            } else {
+                // Keep the engine, its SOCKS listener and tun2proxy's own
+                // sockets outside the tunnel. Also exclude selected apps;
+                // packages uninstalled since selection are skipped instead of
+                // failing the whole VPN connection.
+                builder.addDisallowedApplication(packageName)
+                for (app in selected) {
+                    try {
+                        builder.addDisallowedApplication(app)
+                    } catch (_: PackageManager.NameNotFoundException) {
+                        Log.w(TAG, "Skipping uninstalled bypass app: $app")
+                    }
                 }
             }
             val descriptor = builder.establish()

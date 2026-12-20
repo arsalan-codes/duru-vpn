@@ -3,9 +3,14 @@ package dev.torbor.app
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.os.Build
+import android.util.Base64 as AndroidBase64
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
 import app.tauri.annotation.ActivityCallback
@@ -16,6 +21,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.ByteArrayOutputStream
 
 @TauriPlugin(
     permissions = [
@@ -55,6 +61,71 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: Exception) {
             invoke.reject("Unable to open the browser or installer")
         }
+    }
+
+    /**
+     * Lists installed applications for the App Bypass picker. Package listing
+     * and icon rendering can take a moment, so they run off the UI thread and
+     * resolve back on it. The VPN package itself is never offered for
+     * selection because it must always stay outside the tunnel.
+     */
+    @Command
+    fun listApps(invoke: Invoke) {
+        Thread({
+            try {
+                val payload = JSObject()
+                payload.put("apps", installedApps())
+                payload.put("supported", true)
+                activity.runOnUiThread { invoke.resolve(payload) }
+            } catch (err: Throwable) {
+                activity.runOnUiThread {
+                    invoke.reject("Unable to list installed apps: ${err.message ?: err}")
+                }
+            }
+        }, "torbor-list-apps").start()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedApps(): org.json.JSONArray {
+        val manager = activity.packageManager
+        val ownPackage = activity.packageName
+        val apps = org.json.JSONArray()
+        for (app in manager.getInstalledApplications(0)) {
+            if (app.packageName == ownPackage) continue
+            val label = runCatching { app.loadLabel(manager)?.toString() }
+                .getOrNull()
+                ?.trim()
+                .orEmpty()
+                .ifBlank { app.packageName }
+            val system = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            var icon = ""
+            try {
+                icon = iconDataUri(app.loadIcon(manager))
+            } catch (_: Throwable) {
+                // Keep the app selectable even when its icon cannot be read.
+            }
+            apps.put(JSObject().apply {
+                put("package", app.packageName)
+                put("label", label)
+                put("system", system)
+                put("icon", icon)
+            })
+        }
+        return apps
+    }
+
+    private fun iconDataUri(drawable: Drawable?): String {
+        if (drawable == null) return ""
+        val size = 48
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bitmap.recycle()
+        return "data:image/png;base64," +
+            AndroidBase64.encodeToString(out.toByteArray(), AndroidBase64.NO_WRAP)
     }
 
     private var pendingStart: Invoke? = null
@@ -112,14 +183,30 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     private fun launch(invoke: Invoke) {
         if (pendingStart !== invoke) return
         pendingStart = null
-        val port = invoke.getArgs().getInteger("socks_port", 19050)
-        val engine = invoke.getArgs().optString("engine", "")
+        val args = invoke.getArgs()
+        val port = args.getInteger("socks_port", 19050)
+        val engine = args.optString("engine", "")
+        val mode = if (args.optString("mode", "exclude").equals("only", ignoreCase = true)) "only" else "exclude"
+        val apps = ArrayList<String>()
+        val array = args.optJSONArray("apps")
+        if (array != null) {
+            for (index in 0 until array.length()) {
+                val value = array.optString(index, "").trim()
+                if (value.isNotEmpty() && !apps.contains(value)) apps.add(value)
+            }
+        } else {
+            for (value in args.optString("apps", "").split(',')) {
+                val trimmed = value.trim()
+                if (trimmed.isNotEmpty() && !apps.contains(trimmed)) apps.add(trimmed)
+            }
+        }
         val request = TorborVpnService.newStartRequest()
         try {
             val intent = Intent(activity, TorborVpnService::class.java).apply {
                 action = TorborVpnService.ACTION_START
                 putExtra(TorborVpnService.EXTRA_SOCKS_PORT, port)
-                putExtra("bypassApps", invoke.getArgs().optString("apps", ""))
+                putStringArrayListExtra(TorborVpnService.EXTRA_BYPASS_APPS, apps)
+                putExtra(TorborVpnService.EXTRA_BYPASS_MODE, mode)
                 putExtra(TorborVpnService.EXTRA_ENGINE, engine)
                 putExtra(TorborVpnService.EXTRA_REQUEST, request)
             }

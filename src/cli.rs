@@ -44,6 +44,10 @@ dns = "virtual"
 bypass_lan = true
 # Fail-closed nftables kill switch.
 kill_switch = true
+# Android per-app split tunneling (also edited in Settings -> App Bypass).
+# "exclude" bypasses the selected apps; "only" routes only the selected apps.
+# bypass_mode = "exclude"
+# bypass_apps = ["com.example.app"]
 
 [bridges]
 # Route through bridges (obfs4, WebTunnel, Snowflake) when Tor is blocked.

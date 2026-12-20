@@ -1,6 +1,6 @@
 [package]
 name = "torbor"
-version = "0.8.6"
+version = "0.8.7"
 edition = "2024"
 rust-version = "1.92"
 description = "A Tor-based VPN client for Linux"

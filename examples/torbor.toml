@@ -72,6 +72,10 @@ bypass_lan = true
 kill_switch = true
 max_sessions = 200
 tcp_timeout_s = 600
+# Android per-app split tunneling (also edited in Settings -> App Bypass).
+# "exclude" bypasses the selected apps; "only" routes only the selected apps.
+# bypass_mode = "exclude"
+# bypass_apps = ["com.example.app"]
 
 [bridges]
 # Bridges hide that you are connecting to Tor and work when Tor is blocked.

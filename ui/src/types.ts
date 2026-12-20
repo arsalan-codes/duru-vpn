@@ -7,6 +7,20 @@ export type EngineState =
 
 export type ConnectMode = "optimistic" | "strict";
 
+export type AppBypassMode = "exclude" | "only";
+
+export interface InstalledApp {
+  package: string;
+  label: string;
+  system: boolean;
+  icon: string;
+}
+
+export interface InstalledAppsResponse {
+  apps: InstalledApp[];
+  supported?: boolean;
+}
+
 export type Page = "dashboard" | "settings" | "logs";
 
 export interface TunSnapshot {
@@ -105,6 +119,7 @@ export interface Settings {
   tun_kill_switch: boolean;
   bypass: string[];
   bypass_apps: string[];
+  bypass_mode: AppBypassMode;
   bypass_lan: boolean;
   bridges_enabled: boolean;
   bridges_mode: "auto" | "manual";

@@ -449,6 +449,26 @@ impl TunDns {
     }
 }
 
+/// How configured Android apps interact with the VPN tunnel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppBypassMode {
+    /// Selected apps bypass the VPN and use the normal connection.
+    #[default]
+    Exclude,
+    /// Only selected apps are routed through the VPN.
+    Only,
+}
+
+impl AppBypassMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exclude => "exclude",
+            Self::Only => "only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TunConfig {
@@ -466,7 +486,10 @@ pub struct TunConfig {
     pub virtual_dns_pool: String,
     /// Extra destinations (IP or CIDR) that bypass the tunnel.
     pub bypass: Vec<String>,
+    /// Android package IDs selected for per-app split tunneling.
     pub bypass_apps: Vec<String>,
+    /// Exclude selected apps from the VPN, or route only selected apps through it.
+    pub bypass_mode: AppBypassMode,
     /// Route private networks directly and allow DHCP (routers, printers, NAS).
     pub bypass_lan: bool,
     /// Fail-closed nftables kill switch.
@@ -488,6 +511,7 @@ impl Default for TunConfig {
             virtual_dns_pool: "198.18.0.0/15".to_owned(),
             bypass: Vec::new(),
             bypass_apps: Vec::new(),
+            bypass_mode: AppBypassMode::Exclude,
             bypass_lan: true,
             kill_switch: true,
             max_sessions: 200,
@@ -618,11 +642,25 @@ impl Config {
             bail!("tun.name must be 1-15 characters of ASCII letters, digits, '-', '_' or '.'");
         }
 
-        for name in &tun.bypass_apps {
-            if name.len()>255 || !name.contains('.') || !name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c,b'.'|b'_')) {
-                bail!("Enter Android package IDs such as com.example.app");
+        let mut apps: Vec<String> = Vec::new();
+        for raw in std::mem::take(&mut tun.bypass_apps) {
+            let name = raw.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if !valid_android_package(name) {
+                bail!(
+                    "tun.bypass_apps entry {name:?} is not an Android package ID such as com.example.app"
+                );
+            }
+            if !apps.iter().any(|existing| existing == name) {
+                apps.push(name.to_owned());
             }
         }
+        if apps.len() > 512 {
+            bail!("tun.bypass_apps may list at most 512 Android packages");
+        }
+        tun.bypass_apps = apps;
         let user_bypass = tun.parsed_bypass()?;
         let pool = tun.parsed_pool()?;
         if !matches!(pool, IpCidr::V4(_)) {
@@ -817,6 +855,29 @@ fn clean_opt(value: Option<String>) -> Option<String> {
         .filter(|raw| !raw.is_empty())
 }
 
+/// Android application IDs have at least two dot-separated segments, each
+/// starting with an ASCII letter and continuing with letters, digits or `_`.
+pub fn valid_android_package(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 {
+        return false;
+    }
+    let mut segments = 0;
+    for segment in name.split('.') {
+        let mut bytes = segment.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        if !first.is_ascii_alphabetic() {
+            return false;
+        }
+        if !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            return false;
+        }
+        segments += 1;
+    }
+    segments >= 2
+}
+
 pub fn split_target(target: &str) -> Option<(String, u16)> {
     let (host, port) = target.rsplit_once(':')?;
     let port = port.parse().ok()?;
@@ -939,6 +1000,34 @@ aether_peer = "--help"
         assert_eq!(safe.socks.password.as_deref(), Some("<redacted>"));
         assert_eq!(safe.socks.username, "alice");
         assert_eq!(cfg.socks.password.as_deref(), Some("super-secret"));
+    }
+
+    #[test]
+    fn android_bypass_apps_are_normalized_and_validated() {
+        let mut cfg: Config = toml::from_str(
+            r#"
+[tun]
+bypass_mode = "only"
+bypass_apps = [" com.example.app ", "", "com.example.app", "org.mozilla.firefox"]
+"#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(
+            cfg.tun.bypass_apps,
+            vec!["com.example.app".to_owned(), "org.mozilla.firefox".to_owned()]
+        );
+        assert_eq!(cfg.tun.bypass_mode, AppBypassMode::Only);
+
+        for bad in ["single", "com..example", ".com.example", "1com.example", "com.1app", "com.ex-ample", "com.example!"] {
+            let raw = format!("[tun]\nbypass_apps = [\"{bad}\"]\n");
+            let mut cfg: Config = toml::from_str(&raw).unwrap();
+            assert!(cfg.validate().is_err(), "{bad:?} should be rejected");
+        }
+
+        let mut cfg: Config = toml::from_str("[tun]\nbypass_mode = \"exclude\"\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.tun.bypass_mode, AppBypassMode::Exclude);
     }
 
     #[test]

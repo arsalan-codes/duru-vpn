@@ -3,6 +3,7 @@ import type {
   BridgeEntry,
   BridgeReport,
   ExitCheck,
+  InstalledAppsResponse,
   Settings,
   Snapshot,
   UiState,
@@ -31,6 +32,7 @@ export interface Backend {
   bridgesReport(): Promise<BridgeReport>;
   bridgesProbe(): Promise<BridgeReport>;
   bridgesUpdate(): Promise<BridgeReport>;
+  installedApps(): Promise<InstalledAppsResponse>;
 }
 
 export const isTauri =
@@ -197,6 +199,7 @@ const tauriBackend: Backend = {
   bridgesReport: () => call<BridgeReport>("bridges_report"),
   bridgesProbe: () => call<BridgeReport>("bridges_probe"),
   bridgesUpdate: () => call<BridgeReport>("bridges_update"),
+  installedApps: () => call<InstalledAppsResponse>("list_installed_apps"),
 };
 
 interface VpnStatus {
@@ -332,6 +335,7 @@ const defaultSettings: Settings = {
   bypass_lan: true,
   bypass: [],
   bypass_apps: [],
+  bypass_mode: "exclude",
   bridges_enabled: false,
   bridges_mode: "auto",
   bridges_selected: null,
@@ -639,6 +643,20 @@ const mockBackend: Backend = {
     mockProbed = false;
     pushLog("torbor: fetched 6 fresh bridge(s) from bridgedb+onionoo (IR)");
     return mockBridgeReport();
+  },
+  async installedApps() {
+    await wait(220);
+    return {
+      supported: true,
+      apps: [
+        { package: "org.telegram.messenger", label: "Telegram", system: false, icon: "" },
+        { package: "org.mozilla.firefox", label: "Firefox", system: false, icon: "" },
+        { package: "com.spotify.music", label: "Spotify", system: false, icon: "" },
+        { package: "com.example.bank", label: "Bank", system: false, icon: "" },
+        { package: "com.example.notes", label: "Notes", system: false, icon: "" },
+        { package: "com.android.settings", label: "Settings", system: true, icon: "" },
+      ],
+    };
   },
 };
 

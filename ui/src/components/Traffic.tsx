@@ -371,9 +371,24 @@ export function Traffic({
       />
       <div className="graph">
         {tab === "Bypass" ? (
-          <button className="manage" onClick={onBypass}>
-            Manage exclusions ({bypass.length}) ›
-          </button>
+          <div className="bypass-tab">
+            <strong>
+              {data.mobile
+                ? data.settings.bypass_mode === "only"
+                  ? "VPN-only apps"
+                  : "Bypassed apps"
+                : "Bypass ranges"}
+            </strong>
+            <span>
+              {bypass.length
+                ? `${bypass.length} configured`
+                : "None configured"}
+            </span>
+            <button className="manage" onClick={onBypass}>
+              {data.mobile ? "Manage app bypass" : "Manage exclusions"} (
+              {bypass.length}) ›
+            </button>
+          </div>
         ) : connected && tab === "Packets" && network?.packetStats === false ? (
           "Packet counters unavailable on this device"
         ) : down.length ? (

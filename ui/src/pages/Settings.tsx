@@ -9,6 +9,7 @@ import type { Translate } from "../i18n";
 import type { ThemeMode } from "../theme";
 import { themeLabel } from "../theme";
 import { AppearancePanel } from "../components/Appearance";
+import { AppBypassPanel } from "../components/AppBypass";
 import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
 import {
   Badge,
@@ -241,7 +242,7 @@ export function SettingsPage({
         <h3>Connection</h3>
         {[0,1,2,6,3,5,7,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
-            {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
+            {data.mobile && i === 7 ? "App Bypass" : panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : i===7 && data.mobile ? draft.bypass_apps.length ? `${draft.bypass_apps.length} ${draft.bypass_apps.length === 1 ? "app" : "apps"}` : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
         <h3>Personalization</h3>
@@ -873,29 +874,67 @@ export function SettingsPage({
         </section>
         )}
 
-        {panel === 7 && (
-          <section className="card form-card">
-            <h2>{data.mobile ? "App Bypass" : "Network Bypass"}</h2>
-            <p className="hint">Excluded traffic uses the regular internet connection outside the VPN.</p>
-            {data.mobile ? <div className="form-field">
-              <label htmlFor="apps" className="field-label">Android package IDs · one per line</label>
-              <textarea className="input mono" rows={6} id="apps" placeholder="com.example.app" spellCheck={false}
-                value={draft.bypass_apps.join("\n")} onChange={e=>onPatch({bypass_apps:e.target.value.split("\n")})}
-                onBlur={e=>onPatch({bypass_apps:[...new Set(e.target.value.split("\n").map(v=>v.trim()).filter(Boolean))]})}/>
-              <p className="hint">Torbor is always excluded to prevent routing loops. Use installed package IDs.</p>
-            </div> : <>
-              <div className="form-row"><div className="form-label"><span>Bypass local networks</span><p>Reach printers and routers directly.</p></div>
-                <Switch label="Bypass local networks" checked={draft.bypass_lan} onChange={bypass_lan=>onPatch({bypass_lan})}/></div>
-              <div className="form-field">
-                <label htmlFor="cidrs" className="field-label">IP addresses or CIDRs · one per line</label>
-                <textarea className="input mono" rows={6} id="cidrs" placeholder="192.168.10.0/24" spellCheck={false}
-                  value={draft.bypass.join("\n")} onChange={e=>onPatch({bypass:e.target.value.split("\n")})}
-                  onBlur={e=>onPatch({bypass:[...new Set(e.target.value.split("\n").map(v=>v.trim()).filter(Boolean))]})}/>
-                <p className="hint">Applies when System Tunnel is enabled.</p>
+        {panel === 7 && (data.mobile ? (
+          <AppBypassPanel
+            apps={draft.bypass_apps}
+            mode={draft.bypass_mode}
+            onApps={(bypass_apps) => onPatch({ bypass_apps })}
+            onMode={(bypass_mode) => onPatch({ bypass_mode })}
+          />
+        ) : (
+          <section className="card form-card bypass-card">
+            <div className="card-head">
+              <div>
+                <h2>Network Bypass</h2>
+                <p>Keep local networks and chosen IP ranges outside the System Tunnel.</p>
               </div>
-            </>}
+              <span className="card-icon">
+                <Icon name="route" size={17} />
+              </span>
+            </div>
+            <div className="form-row">
+              <div className="form-label">
+                <span>Bypass local networks</span>
+                <p>Reach printers, routers and LAN devices directly.</p>
+              </div>
+              <Switch
+                label="Bypass local networks"
+                checked={draft.bypass_lan}
+                onChange={(bypass_lan) => onPatch({ bypass_lan })}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="cidrs" className="field-label">
+                IP addresses or CIDRs · one per line
+              </label>
+              <textarea
+                className="input mono"
+                rows={6}
+                id="cidrs"
+                placeholder="192.168.10.0/24"
+                spellCheck={false}
+                value={draft.bypass.join("\n")}
+                onChange={(e) => onPatch({ bypass: e.target.value.split("\n") })}
+                onBlur={(e) =>
+                  onPatch({
+                    bypass: [
+                      ...new Set(
+                        e.target.value
+                          .split("\n")
+                          .map((value) => value.trim())
+                          .filter(Boolean),
+                      ),
+                    ],
+                  })
+                }
+              />
+              <p className="hint">
+                Applies when System Tunnel is enabled. Private ranges are
+                controlled by the switch above.
+              </p>
+            </div>
           </section>
-        )}
+        ))}
         {panel === 6 && (
         <section className="card form-card bridges-card">
           <div className="card-head">
