@@ -258,12 +258,12 @@ To schedule maintenance on a headless machine, run `duru-vpn bridges --daily --c
 
 ## Android
 
-The Android build produces `duru-vpn-0.9.1-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android build produces `duru-vpn-0.9.2-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/duru-vpn-0.9.1-arm64-v8a.apk
+adb install -r release/duru-vpn-0.9.2-arm64-v8a.apk
 ```
 
 Open Duru VPN and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). The compact Android notification shows the route, connection status, elapsed time and app traffic rates. Expand it to see longer chains and the **Disconnect** action. Rates use Android UID counters and can include Duru VPN control traffic. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -304,12 +304,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/duru-vpn-0.9.1-1-x86_64.pkg.tar.zst
+sudo pacman -U release/duru-vpn-0.9.2-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/duru-vpn` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.1-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.2-1`).
 
 It installs `duru-vpn-ui` with a desktop launcher (search for *Duru VPN*), hicolor icons, documentation, the `duru-vpn` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/duru-vpn/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/duru-vpn/config.toml`, so the app itself runs as your user without root.
 
