@@ -1644,3 +1644,7 @@ button.line:hover,
 }
 
 .connection[data-state="paused"] .ribbon { background: var(--warn-bg); color: var(--warn-fg); }
+.proxy-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.proxy-choice input { flex: 0 0 18px; height: 18px; accent-color: var(--accent-strong); }
+.proton-rank { display: grid; gap: 4px; background: var(--surface-2); padding: 12px; border-radius: 12px; overflow-wrap: anywhere; }
+.proton-rank small { color: var(--text-dim); }

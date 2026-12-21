@@ -389,8 +389,11 @@ pub(super) async fn supervise(
             _ = &mut shutdown => Ok(()),
             status = child.wait() => bail!("{name} stopped unexpectedly ({})", status?),
             _ = async {
-                if let Some(Monitor::Proxy(attempt)) = &monitor { attempt.monitor(listen).await; }
-                else { std::future::pending::<()>().await; }
+                match &monitor {
+                    Some(Monitor::Proxy(attempt)) => attempt.monitor(listen).await,
+                    Some(Monitor::Proton(peer)) => super::proton::monitor(&cfg,peer,listen).await,
+                    None => std::future::pending::<()>().await,
+                }
             } => bail!("Repeated server health checks failed"),
             exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
         }

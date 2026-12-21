@@ -18,14 +18,40 @@ pub fn default_psiphon() -> Result<(), String> {
     duru_vpn::engine::psiphon::use_builtin(&load_engine_config()?).map_err(|e| e.to_string())
 }
 
-use tauri::Manager;
 use duru_vpn::engine::{account, support};
+use tauri::Manager;
 
 #[tauri::command]
-pub async fn proton_account(action: String, index: usize) -> Result<Value, String> {
-    account::account(&load_engine_config()?, &action, index)
-        .await
-        .map_err(|e| e.to_string())
+pub async fn proton_account(
+    state: tauri::State<'_, super::AppState>,
+    action: String,
+    index: usize,
+    proxy_only: Option<bool>,
+) -> Result<Value, String> {
+    let active = if action == "status" {
+        false
+    } else {
+        let inner = state.inner.clone();
+        let current =
+            tauri::async_runtime::spawn_blocking(move || super::build_state(&inner, false))
+                .await
+                .map_err(|e| e.to_string())??;
+        if current.engine == "starting" && action != "logout" {
+            return Err(
+                "Wait for the connection to become ready or disconnect before refreshing.".into(),
+            );
+        }
+        matches!(current.engine.as_str(), "running" | "external" | "starting")
+    };
+    account::account(
+        &load_engine_config()?,
+        &action,
+        index,
+        active,
+        proxy_only.unwrap_or(false),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

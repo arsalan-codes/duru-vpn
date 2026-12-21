@@ -353,8 +353,14 @@ function useRequest() {
   return { run, busy, notice };
 }
 type ProtonServer = {
+  index: number;
+  manual_only: boolean;
+  latency_ms: number | null;
+  kbps: number | null;
+  failures: number;
+  measured_at: number | null;
   name: string;
-  load?: number;
+  load?: number | null;
   country?: string;
   city?: string;
 };
@@ -364,45 +370,80 @@ type Login = {
   installed?: string | null;
   code?: string;
   servers?: ProtonServer[];
+  via?: string;
+  refreshed_at?: number;
 };
+function protonMetrics(server: ProtonServer) {
+  return [
+    server.load != null ? `${server.load}% load` : "Load unknown",
+    server.manual_only && "Manual only",
+    server.latency_ms && `${server.latency_ms} ms`,
+    server.kbps && `${(server.kbps / 1000).toFixed(2)} Mbps`,
+    server.failures > 0 && "Recent failures",
+  ].filter(Boolean).join(" · ");
+}
+
 const serverFlag = (server?: ProtonServer) =>
   server?.country ? flag(server.country) + " " : "";
+const proxyPreference = "duru-vpn.proton.proxy-only";
 export function ProtonLogin({
-  changed,
+  changed, connected,
 }: {
+  connected: boolean;
   changed: (ready: boolean, quick?: boolean) => void;
 }) {
+  const [proxyOnly, setProxyOnly] = useState(() => {
+    try { return localStorage.getItem(proxyPreference) === "true"; }
+    catch { return false; }
+  });
   const [state, set] = useState<Login>({}),
     [index, select] = useState(-1),
     [query, filter] = useState("");
   const { run, busy, notice } = useRequest();
   useEffect(() => {
+    let cancelled = false;
     void native<Login>("proton_account", { action: "status", index: 0 })
-      .then(set)
+      .then(cached => {
+        if (cancelled) return;
+        set(cached);
+        // Only refresh on opening the picker over an already connected route.
+        if (connected && cached.signed_in && Date.now() / 1000 - (cached.refreshed_at ?? 0) >= 900) {
+          void act("sync");
+        }
+      })
       .catch(() => undefined);
+    return () => { cancelled = true; };
   }, []);
   const servers = state.servers ?? [];
+  const highlighted = index < 0 ? servers.find(s => !s.manual_only) : servers[index];
   const installed = state.installed
     ? servers.find((server) => server.name === state.installed)
     : undefined;
   const installedLabel = installed?.name ?? state.installed ?? "";
   const needle = query.trim().toLowerCase();
-  const visible = servers.filter(
-    (server) =>
-      !needle ||
-      [server.name, server.country, server.city]
-        .filter(Boolean)
-        .some((value) => String(value).toLowerCase().includes(needle)),
-  );
+  // Large directories should not rebuild thousands of option elements on
+  // every background status tick.
+  const options = useMemo(() => (state.servers ?? []).flatMap((server, position) => {
+    if (needle && ![server.name, server.country, server.city]
+        .some(value => value?.toLowerCase().includes(needle))) return [];
+    return [(
+      <option key={server.index} value={position}>
+        {serverFlag(server)}{server.name} · {protonMetrics(server)}
+        {server.city ? ` · ${server.city}` : ""}
+      </option>
+    )];
+  }), [state.servers, needle]);
   const act = (action: string, chosen = index) =>
     run(async () => {
       const s = await native<Login>("proton_account", {
         action,
-        index: action === "select" ? Math.max(chosen, 0) : 0,
+        index: action === "select" ? servers[chosen].index : 0,
+        proxyOnly,
       }).catch(async (error) => {
         set(
           await native<Login>("proton_account", { action: "status", index: 0 }),
         );
+        select(-1);
         throw error;
       });
       set(s);
@@ -422,7 +463,26 @@ export function ProtonLogin({
         in until you sign out. Selecting a server saves its WireGuard profile
         locally until it expires and backs up any manual profile.
       </p>
+      <label className="proxy-choice">
+        <input type="checkbox" checked={proxyOnly} disabled={busy}
+          onChange={event => {
+            const checked = event.target.checked;
+            setProxyOnly(checked);
+            try { localStorage.setItem(proxyPreference, String(checked)); }
+            catch { /* The preference still applies for this session. */ }
+          }} />
+        Use proxy only for sign-in and server updates
+      </label>
+      <p className="hint">
+        While connected, opening this list refreshes data older than 15 minutes
+        through your current route. When disconnected, a temporary local proxy
+        can start if direct access fails or proxy-only is checked.
+      </p>
       {state.guest && <strong>Guest session</strong>}
+      {!!state.refreshed_at && <small>
+        {servers.length.toLocaleString()} servers · Updated {new Date(state.refreshed_at * 1000).toLocaleString()}
+      </small>}
+      {state.via && <small>Last request via {state.via}</small>}
       {!state.code && !state.signed_in && (
         <>
           <p className="hint">
@@ -478,7 +538,7 @@ export function ProtonLogin({
             <small>
               {[
                 installed?.city,
-                installed?.load !== undefined ? `${installed.load}% load` : "",
+                installed && protonMetrics(installed),
                 "WireGuard profile installed",
               ]
                 .filter(Boolean)
@@ -504,30 +564,31 @@ export function ProtonLogin({
           />
           <select
             id="proton-server"
+            disabled={busy}
             aria-label="Proton VPN server"
             className="input"
             value={index}
             onChange={(e) => select(Number(e.target.value))}
           >
             <option value={-1}>⚡ Automatic — best server</option>
-            {visible.map((server) => {
-              const original = servers.indexOf(server);
-              return (
-                <option key={`${server.name}-${original}`} value={original}>
-                  {serverFlag(server)}
-                  {server.name} · {server.load ?? 0}%
-                  {server.city ? ` · ${server.city}` : ""}
-                </option>
-              );
-            })}
+            {options}
           </select>
+          {options.length === 0 && <small>No matching servers.</small>}
+          {highlighted && (
+            <div className="proton-rank" aria-live="polite">
+              <strong>{index < 0 ? "Recommended" : "Selected"} · {serverFlag(highlighted)}{highlighted.name}</strong>
+              <small>{protonMetrics(highlighted)}</small>
+              {!!highlighted.measured_at && <small>Measured {new Date(highlighted.measured_at * 1000).toLocaleString()}</small>}
+            </div>
+          )}
           <p className="hint">
-            Automatic balances current load, startup time and recent connection failures.
-            Choose a server from the list to pin it.
+            Sorted by load, startup, speed and reliability. Only recently used
+            tunnels show measured response time and a 32 KiB transfer estimate.
+            Choose a server to pin it.
           </p>
           <button
             className="btn btn-primary"
-            disabled={busy}
+            disabled={busy || !highlighted}
             onClick={choose}
           >
             {index < 0

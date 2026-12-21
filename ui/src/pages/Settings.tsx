@@ -113,6 +113,12 @@ export function SettingsPage({
     setProfileError(null);
     setProfileSetup(false);
     const hops = engine === "chain" ? chain : [engine];
+    // Keep the working proxy up while the user refreshes Proton's directory.
+    // They can choose a new server or explicitly reuse the installed profile.
+    if (!imported && data.engine === "running" && hops.includes("proton")) {
+      setPending({backend:engine,chain});
+      return;
+    }
     if (!hops.length || proxyKinds.some(k=>hops.includes(k)&&k!==imported&&!libraries[k]) || (hops.includes("proton") && !protonReady && imported !== "proton")
         || (hops.includes("psiphon") && !profileReady && imported !== "psiphon")) {
       setPending({backend:engine,chain});
@@ -331,7 +337,12 @@ export function SettingsPage({
             else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
           }}/>)}
           {includes("proton") && <div className="form-field">
-            <ProtonLogin changed={(ready,quick)=>{
+            {pending && protonReady && <>
+              <p className="hint">Your current route stays connected while you choose a Proton server.</p>
+              <button type="button" className="btn btn-quiet" disabled={importing}
+                onClick={() => selectRoute(selected, order, "proton")}>Use installed Proton profile</button>
+            </>}
+            <ProtonLogin connected={data.engine === "running"} changed={(ready,quick)=>{
               if(ready){setProtonReady(true);if(selectRoute(selected,order,"proton") && quick) onConnectAfterSave()}
               else void backend.protonProfileReady().then(setProtonReady).catch(()=>setProtonReady(false))
             }}/>

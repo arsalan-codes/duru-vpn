@@ -15,7 +15,27 @@ const LIMIT: usize = 32768;
 
 // A private, bounded history of authenticated starts. Never send a probe to
 // every VPN peer or request new certificates just to estimate availability.
-type Peers = BTreeMap<String, super::quality::Record>;
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Peer {
+    // Older versions wrote the record directly.
+    #[serde(flatten)]
+    history: super::quality::Record,
+    latency_ms: Option<u64>,
+    kbps: Option<u64>,
+    sampled_at: u64,
+}
+
+pub(super) struct Rank {
+    pub index: usize,
+    pub latency_ms: Option<u64>,
+    pub kbps: Option<u64>,
+    pub measured_at: Option<u64>,
+    pub failures: u32,
+    cost: f64,
+}
+
+type Peers = BTreeMap<String, Peer>;
 fn measurements(cfg: &Config) -> PathBuf {
     cfg.profile_root
         .as_ref()
@@ -28,36 +48,62 @@ fn records(cfg: &Config) -> Peers {
         .and_then(|b| serde_json::from_slice::<Peers>(&b).ok())
         .unwrap_or_default()
 }
-pub(super) fn pick<'a>(cfg: &Config, choices: impl Iterator<Item = (&'a str, u64)>) -> usize {
+pub(super) fn ranking<'a>(
+    cfg: &Config,
+    choices: impl Iterator<Item = (&'a str, u64)>,
+) -> Vec<Rank> {
     let peers = records(cfg);
     let now = super::unix_now();
-    choices
+    let mut ranked: Vec<_> = choices
         .enumerate()
-        .map(|(i, (key, load))| {
-            let live = 120. + load.min(100) as f64 * 8.;
-            let score = peers
+        .map(|(index, (key, load))| {
+            let baseline = 120. + load.min(170) as f64 * 8.;
+            let peer = peers
                 .get(&super::bridges::fnv1a_hex(key))
-                .map_or(live, |r| r.estimate(live, now));
-            (i, score)
+                .filter(|p| now.checked_sub(p.history.at).is_some_and(|age| age < 86400));
+            let sample = peer.filter(|p| {
+                p.sampled_at > 0 && now.checked_sub(p.sampled_at).is_some_and(|age| age < 86400)
+            });
+            let mut cost = peer.map_or(baseline, |p| p.history.estimate(baseline, now));
+            if let Some(p) = sample {
+                // Compare measured request completion with the load-based prior.
+                // Keep recent failures in full and fade old measurements.
+                if let (Some(ms), Some(kbps)) = (p.latency_ms, p.kbps) {
+                    let weight = 0.65 * 0.5_f64.powf((now - p.sampled_at) as f64 / 3600.);
+                    let transfer = 262144. / kbps.max(1) as f64;
+                    let measured = (ms as f64 * 0.5 + transfer).min(5000.);
+                    cost += weight * (measured - baseline);
+                }
+            }
+            Rank {
+                index,
+                cost,
+                measured_at: sample.map(|p| p.sampled_at),
+                latency_ms: sample.and_then(|p| p.latency_ms),
+                kbps: sample.and_then(|p| p.kbps),
+                failures: peer.map_or(0, |p| p.history.failures),
+            }
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map_or(0, |(i, _)| i)
+        .collect();
+    ranked.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    ranked
 }
-pub(super) fn observe(cfg: &Config, peer: &str, startup: Option<std::time::Duration>) {
+
+#[cfg(test)]
+fn pick<'a>(cfg: &Config, choices: impl Iterator<Item = (&'a str, u64)>) -> usize {
+    ranking(cfg, choices).first().map_or(0, |rank| rank.index)
+}
+
+fn update(cfg: &Config, peer: &str, change: impl FnOnce(&mut Peer, u64)) {
     let now = super::unix_now();
     let mut peers = records(cfg);
-    peers.retain(|_, r| now.checked_sub(r.at).is_some_and(|age| age < 86400));
-    let entry = peers.entry(peer.to_owned()).or_default();
-    if let Some(duration) = startup {
-        entry.observe(Some(duration.as_secs_f64() * 100.), now);
-    } else {
-        entry.lost(now);
-    }
+    peers.retain(|_, r| now.checked_sub(r.history.at).is_some_and(|age| age < 86400));
+    change(peers.entry(peer.to_owned()).or_default(), now);
     if peers.len() > 128 {
         if let Some(key) = peers
             .iter()
             .filter(|(k, _)| k.as_str() != peer)
-            .min_by_key(|(_, r)| r.at)
+            .min_by_key(|(_, r)| r.history.at)
             .map(|(k, _)| k.clone())
         {
             peers.remove(&key);
@@ -65,6 +111,47 @@ pub(super) fn observe(cfg: &Config, peer: &str, startup: Option<std::time::Durat
     }
     if let Ok(bytes) = serde_json::to_vec(&peers) {
         let _ = super::psiphon::write_private(&measurements(cfg), &bytes);
+    }
+}
+
+pub(super) fn observe(cfg: &Config, peer: &str, startup: Option<std::time::Duration>) {
+    update(cfg, peer, |entry, now| {
+        if let Some(duration) = startup {
+            entry
+                .history
+                .observe(Some(duration.as_secs_f64() * 100.), now);
+        } else {
+            entry.history.lost(now);
+        }
+    });
+}
+
+fn measured(cfg: &Config, peer: &str, first_ms: f64, total_ms: f64) {
+    update(cfg, peer, |entry, now| {
+        entry.latency_ms = Some(first_ms.round().max(1.) as u64);
+        entry.kbps = Some((262144. / total_ms.max(1.)).round() as u64);
+        entry.sampled_at = now;
+        entry.history.observe(Some(total_ms), now);
+    });
+}
+
+// One bounded transfer through the selected, authenticated tunnel. Failed
+// test origins alone never invalidate a user's WireGuard configuration.
+pub(super) async fn monitor(cfg: &Config, peer: &str, addr: SocketAddr) {
+    use super::smart;
+    let Ok(client) = smart::client(addr) else {
+        return std::future::pending().await;
+    };
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    loop {
+        match smart::transfer(&client, smart::TEST).await {
+            Ok((first, total, 32768)) => measured(cfg, peer, first, total),
+            Err(_) if smart::sample(&client, smart::BACKUP).await.is_err() => {
+                update(cfg, peer, |entry, now| entry.history.observe(None, now));
+            }
+            _ => {}
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(180)).await;
     }
 }
 
@@ -92,11 +179,10 @@ fn key(raw: &str) -> Result<[u8; 32]> {
 }
 
 fn parse(raw: &str) -> Result<Profile> {
-    if let Some(expiry) = raw
-        .lines()
-        .next()
-        .and_then(|v| v.strip_prefix("# Duru VPN session expires ").or_else(|| v.strip_prefix("# Torbor session expires ")))
-    {
+    if let Some(expiry) = raw.lines().next().and_then(|v| {
+        v.strip_prefix("# Duru VPN session expires ")
+            .or_else(|| v.strip_prefix("# Torbor session expires "))
+    }) {
         ensure!(
             expiry.parse::<u64>()? > super::unix_now(),
             "Proton session expired. Select a server again."
@@ -196,7 +282,10 @@ fn parse(raw: &str) -> Result<Profile> {
     ensure!((576..=1500).contains(&mtu), "Invalid MTU");
     let agent = raw
         .lines()
-        .find_map(|s| s.strip_prefix("# Duru VPN agent ").or_else(|| s.strip_prefix("# Torbor agent ")))
+        .find_map(|s| {
+            s.strip_prefix("# Duru VPN agent ")
+                .or_else(|| s.strip_prefix("# Torbor agent "))
+        })
         .map(|s| -> Result<serde_json::Value> {
             let v: serde_json::Value = serde_json::from_slice(&STANDARD.decode(s)?)?;
             ensure!(
@@ -252,7 +341,8 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     // so this listener is intentionally dropped before spawning it.
     std::net::TcpListener::bind(cfg.socks.listen).context("Proton port already in use")?;
     let mut cmd = Command::new(super::aether::find_binary(&cfg)?);
-    cmd.arg("--duru-vpn-proton").arg(cfg.socks.listen.to_string());
+    cmd.arg("--duru-vpn-proton")
+        .arg(cfg.socks.listen.to_string());
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("AETHER_") {
             cmd.env_remove(name);
@@ -298,6 +388,36 @@ mod tests {
                 .unwrap()
                 .contains(peers[0].0)
         );
+        std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+    }
+    #[test]
+    fn measured_performance_changes_order_only_while_recent() {
+        let mut cfg = Config::default();
+        cfg.paths.data_dir =
+            std::env::temp_dir().join(format!("duru-speed-{}", std::process::id()));
+        std::fs::create_dir_all(&cfg.paths.data_dir).unwrap();
+        let peers = [("slow", 5), ("fast", 35)];
+        for (i, ms) in [(0, 900.), (1, 120.)] {
+            measured(
+                &cfg,
+                &super::super::bridges::fnv1a_hex(peers[i].0),
+                ms / 2.,
+                ms,
+            );
+        }
+        let sorted = ranking(&cfg, peers.into_iter());
+        assert_eq!(sorted[0].index, 1);
+        assert_eq!(sorted[0].kbps, Some(2185));
+        assert_eq!(sorted[0].latency_ms, Some(60));
+        let mut data = records(&cfg);
+        for p in data.values_mut() {
+            p.history.at -= 86401;
+            p.sampled_at -= 86401;
+        }
+        std::fs::write(measurements(&cfg), serde_json::to_vec(&data).unwrap()).unwrap();
+        let sorted = ranking(&cfg, peers.into_iter());
+        assert_eq!(sorted[0].index, 0);
+        assert!(sorted.iter().all(|p| p.measured_at.is_none()));
         std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
     }
     #[test]
