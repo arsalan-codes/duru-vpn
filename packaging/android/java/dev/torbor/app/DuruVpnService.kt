@@ -278,6 +278,9 @@ class DuruVpnService : VpnService() {
         if (!stopping.compareAndSet(false, true)) return
         handler.removeCallbacks(ticker)
         running.set(false)
+        // Notification disconnect and OS revocation must cancel a paused
+        // engine even if the webview is suspended.
+        Tun2proxy.cancelEngine()
         activeGeneration = 0L
         val thread = worker
         val descriptor = tun
@@ -491,6 +494,12 @@ class DuruVpnService : VpnService() {
 
     private fun currentModel(snap: JSONObject?, rates: String?): VpnModel {
         val state = snap.text("state")
+        if (state == "paused" || state == "retrying") {
+            connectedAt = 0L
+            val waiting = state == "paused"
+            return VpnModel(routeLabel(snap), if (waiting) "Paused" else "Reconnecting",
+                if (waiting) "Waiting for internet" else "Trying again…", 0L, null)
+        }
         val blocked = state == "blocked" || snap?.optBoolean("blocked") == true
         val ready = state == "ready" && !blocked
         val progress = ((snap?.optDouble("bootstrap_fraction", 0.0) ?: 0.0) * 100)

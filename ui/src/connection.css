@@ -1642,3 +1642,5 @@ button.line:hover,
   .app-row, .app-check { transition: none; }
   .app-icon-skeleton, .app-line-skeleton { animation: none; }
 }
+
+.connection[data-state="paused"] .ribbon { background: var(--warn-bg); color: var(--warn-fg); }

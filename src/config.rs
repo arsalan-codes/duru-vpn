@@ -36,6 +36,9 @@ pub struct Config {
     pub(crate) auto_select_servers: bool,
     #[serde(skip)]
     pub(crate) auto_route: Option<String>,
+    /// Session-local forwarder, retained during an offline pause.
+    #[serde(skip)]
+    pub(crate) parked_tun: Option<std::sync::Arc<std::sync::Mutex<Option<crate::engine::tun::TunHandle>>>>,
 }
 
 impl Config {

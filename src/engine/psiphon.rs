@@ -268,7 +268,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         command.arg("-upstream-port").arg(proxy.port().to_string());
     }
     #[cfg(target_os = "linux")]
-    if cfg.tun.enabled {
+    if cfg.tun.enabled || tun::parked(&cfg) {
         command.arg("-mark").arg(runtime::ENGINE_MARK.to_string());
         tun::inherit_net_admin(&mut command);
     }
@@ -405,7 +405,7 @@ pub(super) async fn supervise(
     ready.store(false, Ordering::Release);
     tokio::join!(child.stop(), async {
         if let Some(tunnel) = tunnel.take() {
-            tun::stop(tunnel).await;
+            tun::release(&cfg, tunnel).await;
         }
     });
     outcome

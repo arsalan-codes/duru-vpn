@@ -243,7 +243,7 @@ where
         args.push("--exit-loc".to_owned());
         args.push(exit_loc.to_owned());
     }
-    if (cfg.tun.enabled || cfg.mark_chain_entry) && cfg!(target_os = "linux") {
+    if (cfg.tun.enabled || cfg.mark_chain_entry || tun::parked(&cfg)) && cfg!(target_os = "linux") {
         // Let Aether's own sockets bypass the nftables kill switch.
         args.push("--mark".to_owned());
         args.push(format!("0x{:x}", super::runtime::ENGINE_MARK));
@@ -357,7 +357,7 @@ where
     }
 
     #[cfg(target_os = "linux")]
-    if cfg.tun.enabled || cfg.mark_chain_entry {
+    if cfg.tun.enabled || cfg.mark_chain_entry || tun::parked(&cfg) {
         // Aether needs CAP_NET_ADMIN to set SO_MARK on its sockets.
         tun::inherit_net_admin(&mut command);
     }
@@ -502,7 +502,7 @@ where
         },
         async {
             if let Some(handle) = tun_handle.take() {
-                tun::stop(handle).await;
+                tun::release(&cfg, handle).await;
             }
         },
     );

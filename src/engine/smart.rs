@@ -141,7 +141,7 @@ fn snapshot(path: &Path, addr: SocketAddr) -> Option<Snapshot> {
         .then_some(s)
 }
 
-fn client(addr: SocketAddr) -> Result<reqwest::Client> {
+pub(super) fn client(addr: SocketAddr) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("socks5h://{addr}"))?)
@@ -150,7 +150,7 @@ fn client(addr: SocketAddr) -> Result<reqwest::Client> {
         .pool_max_idle_per_host(0)
         .build()?)
 }
-async fn sample(c: &reqwest::Client, url: &str) -> Result<f64> {
+pub(super) async fn transfer(c: &reqwest::Client, url: &str) -> Result<(f64, f64, usize)> {
     let start = Instant::now();
     let mut r = c.get(url).send().await?;
     ensure!(r.status().is_success(), "Unsuccessful route check");
@@ -163,17 +163,19 @@ async fn sample(c: &reqwest::Client, url: &str) -> Result<f64> {
         }
     }
     ensure!(bytes > 0, "Empty check response");
-    // Measure response latency and the cost of transferring a bounded payload.
-    let transfer = (start.elapsed().as_secs_f64() * 1000. - first).max(0.);
-    Ok(first
-        + if bytes >= 32768 {
-            transfer
-        } else {
-            transfer + 90.
-        })
+    Ok((
+        first,
+        start.elapsed().as_secs_f64() * 1000.,
+        bytes.min(32768),
+    ))
 }
-const TEST: &str = "https://speed.cloudflare.com/__down?bytes=32768";
-const BACKUP: &str = "https://example.com/";
+
+pub(super) async fn sample(c: &reqwest::Client, url: &str) -> Result<f64> {
+    let (_, total, bytes) = transfer(c, url).await?;
+    Ok(total + if bytes < 32768 { 90. } else { 0. })
+}
+pub(super) const TEST: &str = "https://speed.cloudflare.com/__down?bytes=32768";
+pub(super) const BACKUP: &str = "https://example.com/";
 async fn measure(path: &Path, addr: SocketAddr) -> Result<Checks> {
     while !snapshot(path, addr).is_some_and(|s| s.bootstrap_ready) {
         sleep(Duration::from_millis(120)).await;
@@ -234,6 +236,7 @@ impl Race {
             trial.status.path = entry.path.clone();
             trial.status.interval_s = 1;
             let mut stop = entry.cancel.subscribe();
+            let failed = entry.cancel.clone();
             let tx = tx.clone();
             tasks.spawn(async move {
                 let run = super::run_engine(trial.clone(), async move {
@@ -245,8 +248,10 @@ impl Race {
                     result = measure(&trial.status.path, trial.socks.listen) => {
                         if let Ok(values) = result {
                             let _ = tx.send((id, values)).await;
-                            let _ = run.await;
+                        } else {
+                            failed.send_replace(true);
                         }
+                        let _ = run.await;
                     }
                 }
                 id
@@ -340,49 +345,83 @@ async fn relay(listener: &TcpListener, target: SocketAddr) -> Result<()> {
         }
     }
 }
+// Request durations differ by origin and response size. Keep separate
+// baselines to avoid treating every transfer check as a latency spike.
+#[derive(Default)]
+struct Timing {
+    mean: f64,
+    variation: f64,
+}
+impl Timing {
+    fn slow(&mut self, ms: f64) -> bool {
+        if self.mean == 0. {
+            self.mean = ms;
+            self.variation = ms / 2.;
+            return ms > 1500.;
+        }
+        let spike = ms > self.mean + (4. * self.variation).max(200.);
+        let deviation = (ms - self.mean).abs();
+        self.variation += (deviation - self.variation) / 4.;
+        self.mean += (ms - self.mean) / 8.;
+        spike || ms > 1500. || self.variation > self.mean.max(400.) * 0.6
+    }
+}
+
+#[derive(Default)]
+struct Health {
+    timing: [Timing; 2],
+    stable: u8,
+    failures: u8,
+}
+
+impl Health {
+    // Only a miss at both independent origins counts as a route failure.
+    fn interval(&mut self, reading: Option<(usize, f64)>) -> Result<u64> {
+        let Some((origin, ms)) = reading else {
+            self.stable = 0;
+            self.failures += 1;
+            return match self.failures {
+                1 => Ok(10),
+                2 => Ok(6),
+                _ => bail!("Repeated failure of both exit checks"),
+            };
+        };
+        self.failures = 0;
+        if self.timing[origin].slow(ms) {
+            self.stable = 0;
+            return Ok(20);
+        }
+        self.stable = (self.stable + 1).min(3);
+        Ok(30 + u64::from(self.stable) * 15)
+    }
+}
+
 async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path) -> Result<()> {
     let c = client(addr)?;
-    let mut failures = 0;
-    let mut interval = 45;
-    let mut count = 0;
+    let mut health = Health::default();
+    let mut interval = 30;
+    let origins = [BACKUP, TEST];
+    let mut count = 0u64;
     loop {
-        sleep(Duration::from_secs(interval)).await;
         count += 1;
-        // Occasionally retest transfer speed. A single unreachable origin
-        // must never tear down a working session.
-        let (first, second) = if count % 4 == 0 {
-            (TEST, BACKUP)
-        } else {
-            (BACKUP, TEST)
+        sleep(Duration::from_secs(interval)).await;
+        let first = usize::from(count % 4 == 0);
+        let reading = match sample(&c, origins[first]).await {
+            Ok(ms) => Some((first, ms)),
+            Err(_) => sample(&c, origins[1 - first])
+                .await
+                .ok()
+                .map(|ms| (1 - first, ms)),
         };
-        let value = match sample(&c, first).await {
-            Ok(ms) => Some(ms),
-            Err(_) => sample(&c, second).await.ok().map(|ms| ms + 250.),
-        };
-        let r = history.entry(name.to_string()).or_default();
-        interval = match value {
-            Some(ms) => {
-                failures = 0;
-                if ms > 1500. && ms > r.quality * 2. {
-                    20
-                } else {
-                    75
-                }
-            }
-            None => {
-                failures += 1;
-                10
-            }
-        };
-        if failures >= 3 {
-            bail!("Repeated failure of both exit checks");
-        }
-        r.observe(value, unix_now());
-        if failures > 0 || count % 4 == 0 {
+        interval = health.interval(reading)?;
+        let value = reading.map(|(origin, ms)| ms + if origin == first { 0. } else { 250. });
+        record(history, name, value);
+        if value.is_none() || count % 4 == 0 {
             save(path, history);
         }
     }
 }
+
 async fn keep(
     race: &mut Race,
     i: usize,
@@ -426,9 +465,7 @@ pub(super) async fn run(
     if cfg.tun.enabled && !super::tun::has_net_admin() {
         bail!("System tunnel requires CAP_NET_ADMIN");
     }
-    let listener = TcpListener::bind(cfg.socks.listen)
-        .await
-        .context("Auto proxy port is in use")?;
+    let mut listener = None;
     let _lock = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -443,7 +480,15 @@ pub(super) async fn run(
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let mut shutdown = Box::pin(shutdown);
-    for round in 0..3 {
+    let mut retries = 0;
+    loop {
+        if listener.is_none() {
+            listener = Some(
+                TcpListener::bind(cfg.socks.listen)
+                    .await
+                    .context("Auto proxy port is in use")?,
+            );
+        }
         let mut race = Race::launch(&cfg).await?;
         let decision = tokio::select! {
             biased;
@@ -463,42 +508,91 @@ pub(super) async fn run(
         };
         let name = race.entries[i].route.name.clone();
         tracing::info!(route=%name,"Auto selected route");
-        if cfg.tun.enabled {
-            // Only the winner may install routes. Reopen it with socket marks and its
-            // native TUN lifecycle so teardown and kill-switch rules stay atomic.
+        let selected_at = Instant::now();
+        let outcome = if cfg.tun.enabled {
+            // Only the winner installs routes. Continue monitoring its new
+            // listener and keep system routes in place across re-selection.
             race.close().await;
-            drop(listener);
+            drop(listener.take());
             let mut winner = race.entries[i].route.cfg.clone();
             winner.auto_route = Some(name.clone());
-            let outcome = super::run_engine(winner, shutdown).await;
-            if outcome.is_err() {
-                history.entry(name).or_default().lost(unix_now());
-                save(&history_path, &history);
+            let (stop, cancelled) = tokio::sync::oneshot::channel::<()>();
+            let run = super::run_engine(winner, async move {
+                let _ = cancelled.await;
+            });
+            tokio::pin!(run);
+            let monitor = async {
+                while !snapshot(&cfg.status.path, cfg.socks.listen)
+                    .is_some_and(|s| s.bootstrap_ready)
+                {
+                    sleep(Duration::from_millis(500)).await;
+                }
+                health(cfg.socks.listen, &name, &mut history, &history_path).await
+            };
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => {
+                    let _ = stop.send(());
+                    return run.await;
+                }
+                r = &mut run => r,
+                error = monitor => {
+                    let _ = stop.send(());
+                    let _ = run.await;
+                    error
+                }
             }
-            return outcome;
-        }
-        let outcome = tokio::select! {
-            biased;
-            _ = &mut shutdown => Ok(()),
-            r = keep(&mut race, i, &cfg, &listener,&mut history,&history_path) => r,
+        } else {
+            let public = listener.as_ref().context("Auto listener closed")?;
+            let result = tokio::select! {
+                biased;
+                _ = &mut shutdown => Ok(()),
+                r = keep(&mut race, i, &cfg, public, &mut history, &history_path) => r,
+            };
+            race.close().await;
+            result
         };
-        race.close().await;
         if outcome.is_err() {
             history.entry(name.clone()).or_default().lost(unix_now());
         }
         save(&history_path, &history);
-        if outcome.is_ok() || round == 2 {
+        // A brief outage hours ago must not consume today's recovery budget.
+        // Keep a hard cap on repeated failures during startup or flapping.
+        if selected_at.elapsed() >= Duration::from_secs(600) {
+            retries = 0;
+        }
+        if outcome.is_ok() || retries >= 2 {
             return outcome;
         }
-
+        retries += 1;
         tracing::warn!(route=%name,"Auto route lost, checking alternatives");
     }
-    unreachable!()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn health_tracks_origins_independently_and_checks_spikes_sooner() {
+        let mut h = Health::default();
+        for _ in 0..10 {
+            h.interval(Some((0, 100.))).unwrap();
+        }
+        assert_eq!(h.interval(Some((1, 900.))).unwrap(), 75);
+        assert_eq!(h.interval(Some((0, 100.))).unwrap(), 75);
+        assert_eq!(h.interval(Some((0, 900.))).unwrap(), 20);
+        assert!(h.interval(Some((0, 100.))).is_ok());
+    }
+    #[test]
+    fn a_single_working_origin_breaks_the_failure_streak() {
+        let mut h = Health::default();
+        assert_eq!(h.interval(None).unwrap(), 10);
+        assert_eq!(h.interval(None).unwrap(), 6);
+        assert!(h.interval(Some((1, 2500.))).is_ok());
+        assert_eq!(h.interval(None).unwrap(), 10);
+        assert_eq!(h.interval(None).unwrap(), 6);
+        assert!(h.interval(None).is_err());
+    }
     #[tokio::test]
     async fn only_configured_engines_and_independent_aether_profiles() {
         let mut cfg = Config::default();

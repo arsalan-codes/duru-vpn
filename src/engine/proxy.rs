@@ -207,7 +207,7 @@ fn config(cfg: &Config, node: &Node) -> Result<Value> {
         }
     }
     #[cfg(target_os = "linux")]
-    if cfg.tun.enabled {
+    if cfg.tun.enabled || super::tun::parked(cfg) {
         let mark = json!(super::runtime::ENGINE_MARK);
         if x {
             out["streamSettings"]["sockopt"]["mark"] = mark;
@@ -256,7 +256,38 @@ fn command(kind: BackendKind) -> Result<Command> {
     Ok(cmd)
 }
 
+// Do not discard a working server solely because one origin (or HTTP on
+// port 80) is filtered. Fast replies still require only one request.
+async fn check_either(
+    primary: impl Future<Output = Result<()>>,
+    backup: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::pin!(primary);
+    tokio::select! {
+        result = &mut primary => return if result.is_ok() { result } else { backup.await },
+        _ = tokio::time::sleep(Duration::from_millis(900)) => {}
+    }
+    tokio::pin!(backup);
+    tokio::select! {
+        result = &mut primary => if result.is_ok() { result } else { backup.await },
+        result = &mut backup => if result.is_ok() { result } else { primary.await },
+    }
+}
+
+async fn https_check(addr: SocketAddr, url: &str) -> Result<()> {
+    super::install_crypto_provider();
+    let client = super::smart::client(addr)?;
+    let status = client.head(url).send().await?.status();
+    ensure!(status.is_success(), "HTTPS test failed");
+    Ok(())
+}
+
+const ALTERNATE: &str = "https://speed.cloudflare.com/__down?bytes=1";
 pub(super) async fn check_tunnel(addr: SocketAddr) -> Result<()> {
+    check_either(http_check(addr), https_check(addr, ALTERNATE)).await
+}
+
+async fn http_check(addr: SocketAddr) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(12), async {
         let mut s = tokio::net::TcpStream::connect(addr).await?;
         s.write_all(&[5, 1, 0]).await?;
@@ -345,7 +376,7 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
     for [i, index] in order {
         let mut cmd = command(cfg.engine.backend)?;
         #[cfg(target_os = "linux")]
-        if cfg.tun.enabled {
+        if cfg.tun.enabled || super::tun::parked(&cfg) {
             super::tun::inherit_net_admin(&mut cmd);
         }
         let conf = match config(&cfg, &c.feeds[i].nodes[index]) {
@@ -355,10 +386,11 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
                 continue;
             }
         };
-        let attempt = (count > 1 && !cfg.tun.enabled).then(|| Attempt {
-            path: recent.clone(),
-            selection: [i, index],
-        });
+        let attempt =
+            (count > 1 && (!cfg.tun.enabled || cfg.parked_tun.is_some())).then(|| Attempt {
+                path: recent.clone(),
+                selection: [i, index],
+            });
         match super::psiphon::supervise(
             cfg.clone(),
             cmd,
@@ -386,6 +418,27 @@ mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
     const VLESS: &str = "vless://c772aeb1-2dbb-41fd-9854-08045cee5d14@node.example:443?security=tls&type=ws&path=%2Fa&sni=node.example#West%201";
+    #[tokio::test]
+    async fn second_origin_only_runs_when_needed() {
+        check_either(async { Ok(()) }, async { panic!("unexpected backup") })
+            .await
+            .unwrap();
+        check_either(async { bail!("blocked") }, async { Ok(()) })
+            .await
+            .unwrap();
+        assert!(
+            check_either(async { bail!("failed") }, async { bail!("failed") })
+                .await
+                .is_err()
+        );
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            check_either(std::future::pending(), async { Ok(()) }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
     fn setup(x: bool) -> Config {
         let mut cfg = Config::default();
         cfg.engine.backend = if x {
@@ -536,35 +589,59 @@ mod tests {
                 .await
                 .unwrap();
             let task = tokio::spawn(async move {
-                let (mut s, _) = listener.accept().await.unwrap();
-                let mut buf = [0; 512];
-                s.read_exact(&mut buf[..2]).await.unwrap();
-                let size = buf[1] as usize;
-                s.read_exact(&mut buf[..size]).await.unwrap();
-                s.write_all(&[5, 0]).await.unwrap();
-                s.read_exact(&mut buf[..5]).await.unwrap();
-                let size = buf[4] as usize + 2;
-                s.read_exact(&mut buf[..size]).await.unwrap();
-                s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
-                    .await
-                    .unwrap();
-                let n = s.read(&mut buf).await.unwrap();
-                assert!(buf[..n].starts_with(b"HEAD"));
-                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
-                    .await
-                    .unwrap();
+                // Serve once for the initial failover and again after link recovery.
+                for _ in 0..2 {
+                    let (mut s, _) = listener.accept().await.unwrap();
+                    let mut buf = [0; 512];
+                    s.read_exact(&mut buf[..2]).await.unwrap();
+                    let size = buf[1] as usize;
+                    s.read_exact(&mut buf[..size]).await.unwrap();
+                    s.write_all(&[5, 0]).await.unwrap();
+                    s.read_exact(&mut buf[..5]).await.unwrap();
+                    let size = buf[4] as usize + 2;
+                    s.read_exact(&mut buf[..size]).await.unwrap();
+                    s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                        .await
+                        .unwrap();
+                    let n = s.read(&mut buf).await.unwrap();
+                    assert!(buf[..n].starts_with(b"HEAD"));
+                    s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
             });
             let recent = path(&cfg).with_extension("recent");
+            cfg.status.interval_s = 1;
+            let (network, link) = tokio::sync::watch::channel(true);
             let stop = async {
-                while !recent.exists() {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                for (expected, next) in [
+                    ("ready", Some(false)),
+                    ("paused", Some(true)),
+                    ("ready", None),
+                ] {
+                    loop {
+                        let current = std::fs::read(&cfg.status.path)
+                            .ok()
+                            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                        if current.is_some_and(|s| s["state"] == expected) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    if let Some(online) = next {
+                        network.send_replace(online);
+                    }
                 }
             };
-            tokio::time::timeout(Duration::from_secs(30), run(cfg.clone(), stop))
-                .await
-                .unwrap()
-                .unwrap();
-            task.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                super::super::connectivity::run_with_link(cfg.clone(), link, stop)
+                    .await
+                    .unwrap();
+                task.await.unwrap();
+            })
+            .await
+            .unwrap();
+            assert!(!cfg.status.path.exists());
             let pair: ([usize; 2], u64) =
                 serde_json::from_slice(&std::fs::read(recent).unwrap()).unwrap();
             assert_eq!(pair.0, [0, 1]);

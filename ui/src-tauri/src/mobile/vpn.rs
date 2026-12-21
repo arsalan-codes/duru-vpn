@@ -309,3 +309,23 @@ pub async fn open<R: Runtime>(app: &tauri::AppHandle<R>, kind: &str, value: &str
         .map_err(|err| err.to_string())?;
     Ok(())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_networkChanged(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    online: jni::sys::jboolean,
+) {
+    duru_vpn::engine::connectivity::set_online(online != 0);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_cancelEngine(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+) {
+    let mut life = super::lock(&super::engine().life);
+    if let Some(stop) = life.shutdown.take() {
+        let _ = stop.send(());
+    }
+}

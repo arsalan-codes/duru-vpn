@@ -54,6 +54,7 @@ const NFT_TABLE: &str = "duru_vpn";
 const CAP_NET_ADMIN: u32 = 12;
 
 /// A running TUN forwarder together with its network configuration.
+#[derive(Debug)]
 pub struct TunHandle {
     pub name: String,
     cancel: CancellationToken,
@@ -609,6 +610,26 @@ impl Drop for StartCleanupGuard {
     }
 }
 
+pub(super) fn parked(cfg: &Config) -> bool {
+    cfg.parked_tun.as_ref().is_some_and(|slot| {
+        slot.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    })
+}
+
+pub(super) fn take_parked(cfg: &Config) -> Option<TunHandle> {
+    cfg.parked_tun.as_ref()?.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+// Session ownership outlives a network attempt. Keep the system routes and
+// kill switch in place until the session owner explicitly stops the forwarder.
+pub(super) async fn release(cfg: &Config, handle: TunHandle) {
+    if let Some(slot) = &cfg.parked_tun {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+    } else {
+        stop(handle).await;
+    }
+}
+
 /// Start the TUN forwarder and apply the network configuration.
 pub async fn start(
     cfg: &Config,
@@ -619,6 +640,13 @@ pub async fn start(
         bail!(
             "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
         );
+    }
+    if let Some(handle) = take_parked(cfg) {
+        if handle.task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return Ok(handle);
+        }
+        stop(handle).await;
+        bail!("The paused TUN forwarder stopped");
     }
     let bypass = effective_bypass(cfg)?;
     let proxy_addr = connectable_addr(socks_listen);

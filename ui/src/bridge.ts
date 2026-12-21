@@ -118,7 +118,7 @@ const tauriBackend: Backend = {
     }
     if (
       epoch === attachEpoch && epoch !== 0 && attachedEpoch === epoch &&
-      vpn && !vpn.running && state.engine === "running"
+      vpn && !vpn.running && state.managed && !vpn.stopping
     ) {
       attachedEpoch = 0;
       mobileAttachError = vpn.error || "Android disconnected the VPN";
@@ -229,8 +229,8 @@ function errorMessage(error: unknown): string {
 
 /** Wait for the embedded Android engine to finish bootstrapping. */
 async function waitForTor(epoch: number, timeoutMs = 240_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  let deadline = Date.now() + timeoutMs;
+  while (true) {
     if (epoch !== attachEpoch || latestStartEpoch === 0) {
       throw new Error("cancelled");
     }
@@ -239,9 +239,11 @@ async function waitForTor(epoch: number, timeoutMs = 240_000): Promise<void> {
       throw new Error("cancelled");
     }
     if (state.snapshot?.state === "ready") return;
+    if (state.snapshot?.state === "paused") deadline = Date.now() + timeoutMs;
     if (state.engine === "error" || state.engine === "stopped") {
       throw new Error(state.error ?? "the engine stopped while starting");
     }
+    if (Date.now() >= deadline) break;
     await sleep(800);
   }
   throw new Error("timed out waiting for the engine to become ready");

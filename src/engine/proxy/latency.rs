@@ -75,6 +75,10 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
     cfg.tun.enabled = false;
     let bytes = serde_json::to_vec(&config(&cfg, &node)?)?;
     let mut cmd = command(cfg.engine.backend)?;
+    #[cfg(target_os = "linux")]
+    if crate::engine::tun::parked(&cfg) {
+        crate::engine::tun::inherit_net_admin(&mut cmd);
+    }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -91,15 +95,11 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
         let start = Instant::now();
         check_tunnel(addr).await?;
         let ping = elapsed(start);
-        crate::engine::install_crypto_provider();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .proxy(reqwest::Proxy::all(format!("socks5h://{addr}"))?)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
         let start = Instant::now();
-        let status = client.head("https://example.com/").send().await?.status();
-        ensure!(status.is_success(), "HTTPS test failed");
+        check_either(
+            https_check(addr, super::super::smart::BACKUP),
+            https_check(addr, ALTERNATE),
+        ).await?;
         Ok((ping, elapsed(start)))
     };
     let result = tokio::select! {

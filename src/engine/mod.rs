@@ -1,6 +1,7 @@
 pub mod aether;
 mod auto;
 mod smart;
+pub mod connectivity;
 mod quality;
 pub mod bridge_feed;
 pub mod bridge_monitor;
@@ -38,7 +39,14 @@ pub async fn run(cfg: Config) -> Result<()> {
 
 /// Run the engine until `shutdown` completes. Used by the CLI with a signal
 /// handler and by the Android app with a cancellation channel.
-pub async fn run_until<F>(mut cfg: Config, shutdown: F) -> Result<()>
+pub async fn run_until<F>(cfg: Config, shutdown: F) -> Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    connectivity::run(cfg, shutdown).await
+}
+
+async fn attempt<F>(mut cfg: Config, shutdown: F) -> Result<()>
 where
     F: Future<Output = ()> + Send + 'static,
 {
@@ -244,7 +252,7 @@ where F: Future<Output = ()> + Send + 'static,
             },
             async {
                 if let Some(handle) = tun_handle.take() {
-                    tun::stop(handle).await;
+                    tun::release(&cfg, handle).await;
                 }
             },
         );
@@ -439,7 +447,7 @@ async fn create_client(
     lines: &[String],
 ) -> Result<Arc<TorClient<runtime::EngineRuntime>>> {
     let tor_config = build_tor_config(cfg, lines)?;
-    let mark = cfg.tun.enabled.then_some(runtime::ENGINE_MARK);
+    let mark = (cfg.tun.enabled || tun::parked(cfg)).then_some(runtime::ENGINE_MARK);
     let engine_runtime = runtime::create_with_proxy(mark, cfg.upstream).context("failed to prepare the engine runtime")?;
     TorClient::with_runtime(engine_runtime)
         .config(tor_config)

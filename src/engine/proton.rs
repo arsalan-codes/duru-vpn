@@ -267,7 +267,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         cmd.arg(proxy.to_string());
     }
     #[cfg(target_os = "linux")]
-    if cfg.tun.enabled && cfg.upstream.is_none() {
+    if (cfg.tun.enabled || super::tun::parked(&cfg)) && cfg.upstream.is_none() {
         cmd.env("AETHER_MARK", super::runtime::ENGINE_MARK.to_string());
         super::tun::inherit_net_admin(&mut cmd);
     }

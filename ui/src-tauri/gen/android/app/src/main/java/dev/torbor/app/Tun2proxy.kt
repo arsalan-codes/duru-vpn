@@ -17,6 +17,12 @@ object Tun2proxy {
     @JvmStatic
     external fun start(tunFd: Int, socksPort: Int, mtu: Int, generation: Long): Int
 
+    @JvmStatic
+    external fun networkChanged(online: Boolean)
+
+    @JvmStatic
+    external fun cancelEngine()
+
     /** Returns 0 when a running instance was asked to stop; never blocks. */
     @JvmStatic
     external fun stop(generation: Long): Int

@@ -32,6 +32,8 @@ import java.io.ByteArrayOutputStream
     ],
 )
 class VpnPlugin(private val activity: Activity) : Plugin(activity) {
+    init { PhysicalNetworks.observe(activity.applicationContext) }
+
     @Command
     fun openExternal(invoke: Invoke) {
         try {
