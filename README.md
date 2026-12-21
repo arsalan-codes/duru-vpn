@@ -69,7 +69,8 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 (cd ui/src-tauri && cargo build --release --features custom-protocol)
 ```
 
-- **Connection:** connect, cancel or disconnect, see the active route and local proxy address, and check the exit IP through `check.torproject.org`.
+- **Connection** lets you connect or cancel from the dashboard. While connected, tap the switch or status banner for **Reconnect**, **Disconnect** or **New connection**. Reconnect restarts the current settings. New connection opens the route picker and keeps the previous route running until you apply a valid choice.
+- **Settings → Service Access** checks the public pages for Google, Gemini, YouTube, ChatGPT and Claude in parallel through the active proxy. Each request has a 12-second deadline and uses no browser cookies. An HTTP response describes public web access only. Regional restrictions and account permissions still apply.
 - **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Xray, sing-box, Proton VPN or Chain), lanes, exit country, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Appearance:** light, dark or follow-system theme with a Speedify-inspired palette, applied live and remembered on the device.
 - **Logs:** live engine output with level filters, search, follow mode and copy.

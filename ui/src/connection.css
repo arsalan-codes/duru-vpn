@@ -1644,6 +1644,53 @@ button.line:hover,
 }
 
 .connection[data-state="paused"] .ribbon { background: var(--warn-bg); color: var(--warn-fg); }
+.connection-options {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(360px, calc(100% - 32px));
+  max-height: 85dvh;
+  overflow: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+}
+.connection-options::backdrop { background: rgb(3 14 32 / 52%); }
+.connection-options header, .connection-options button, .access-result {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  justify-content: space-between;
+}
+.connection-options header { padding: 6px 6px 6px 18px; }
+.connection-options button {
+  min-height: 44px;
+  min-width: 44px;
+  justify-content: center;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  font-size: 22px;
+}
+.connection-options div > button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+  border-top: 1px solid var(--border);
+  padding: 15px 18px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.connection-options button:hover, .connection-options button:focus-visible { background: var(--surface-2); }
+.connection-options svg { color: var(--accent-strong); flex-shrink: 0; }
+.connection-options .end-session, .connection-options .end-session svg { color: var(--danger-fg); }
+.connection-options small { display: block; color: var(--text-dim); font-size: 13px; font-weight: 400; margin-top: 3px; }
+.access-result { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.access-result span { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 4px 8px; font-size: 13px; }
+.access-result span[data-ok="true"] { color: var(--ok-fg); background: var(--ok-bg); }
 .proxy-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .proxy-choice input { flex: 0 0 18px; height: 18px; accent-color: var(--accent-strong); }
 .proton-rank { display: grid; gap: 4px; background: var(--surface-2); padding: 12px; border-radius: 12px; overflow-wrap: anywhere; }

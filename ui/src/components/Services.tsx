@@ -769,33 +769,43 @@ function AutomaticFeedback() {
 
 export function Support({ panel, data }: { panel: number; data: UiState }) {
   const { run, busy, notice } = useRequest();
-  const [codes, show] = useState<number[]>();
+  const [result, show] = useState<{ route: string; codes: [string, number][] }>();
+  const ready = data.snapshot?.state === "ready" && ["running", "external"].includes(data.engine);
+  const route = [data.snapshot?.pid, data.snapshot?.started_at, data.snapshot?.auto_route, data.snapshot?.backend].join("/");
+  const codes = ready && result?.route === route ? result.codes : undefined;
   return (
     <section className="card form-card services">
       {panel === 8 && <UpdateCenter data={data} />}
       {panel === 9 && <AutomaticFeedback />}
       {panel === 10 && (
         <>
-          <h2>Google and Gemini</h2>
+          <h2>Service Access</h2>
           <p className="hint">
             Connect first. This checks signed-out web access through your
-            current proxy. Your Google account and browser cookies are never
+            current proxy for Google, Gemini, YouTube, ChatGPT and Claude. Your accounts and browser cookies are never
             used.
           </p>
           <button
             className="btn btn-primary"
-            disabled={busy}
-            onClick={() => run(async () => show(await native("google_check")))}
+            disabled={busy || !ready}
+            onClick={() => run(async () => {
+              show(undefined);
+              show({ route, codes: await native<[string, number][]>("service_access") });
+            })}
           >
-            Test current route
+            {busy ? "Testing…" : "Test current route"}
           </button>
-          {codes?.map((code, i) => (
-            <p key={i}>
-              {i ? "Gemini" : "Google"} ·{" "}
-              {code ? "HTTP " + code : "No response"}
-            </p>
-          ))}
-          {codes?.includes(403) && (
+          <div aria-live="polite">
+            {codes?.map(([name, code]) => (
+              <div className="access-result" key={name}>
+                <strong>{name}</strong>
+                <span data-ok={code >= 200 && code < 300}>
+                  {code ? "HTTP " + code : "No response"}
+                </span>
+              </div>
+            ))}
+          </div>
+          {codes?.some(([, code]) => code === 403) && (
             <strong>
               This exit received a refusal. Select another eligible server in
               Connection Mode, reconnect and test again.

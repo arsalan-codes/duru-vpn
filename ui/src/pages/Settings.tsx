@@ -37,7 +37,7 @@ for (const first of engines) {
 routes.sort((a,b) => a.length - b.length);
 
 export function SettingsPage({
-  onDone, onLogs, initialBypass, onConnectAfterSave,
+  onDone, onLogs, initialPanel, onConnectAfterSave,
   t,
   data,
   draft,
@@ -52,7 +52,7 @@ export function SettingsPage({
   theme,
   onTheme,
 }: {
-  initialBypass: boolean;
+  initialPanel: number;
   onConnectAfterSave: () => void;
   onDone: () => void;
   onLogs: () => void;
@@ -70,7 +70,7 @@ export function SettingsPage({
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
-  const [panel,setPanel] = useState(initialBypass ? 7 : -1);
+  const [panel,setPanel] = useState(initialPanel);
   useEffect(() => {
     document.querySelector(".page-body")?.scrollTo(0,0);
     onEditText(false);
@@ -132,6 +132,7 @@ export function SettingsPage({
       if (chain.indexOf("aether") > 0) patch.aether_protocol = "masque";
     }
     onPatch(patch);
+    if (initialPanel === 0 && data.managed) onConnectAfterSave();
     return true;
   }
 

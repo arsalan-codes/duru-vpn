@@ -2023,7 +2023,7 @@ pub fn run() {
             tools::proton_account,
             tools::check_update,
             tools::install_update,
-            tools::google_check,
+            tools::service_access,
             tools::exit_location,
             import_proton_profile,
             psiphon_profile_ready,

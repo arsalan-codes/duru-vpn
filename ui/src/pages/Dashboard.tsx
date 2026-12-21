@@ -1,7 +1,7 @@
 import { Logo } from "../icons";
 import { country, flag, type ExitLocation } from "../countries";
 import { native } from "../components/Services";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo, formatUptime } from "../format";
@@ -19,6 +19,8 @@ interface DashboardProps {
   onMode: (mode: Settings["backend"]) => void;
   onStart: () => void;
   onStop: () => void;
+  onReconnect: () => void;
+  onNewConnection: () => void;
   onTest: () => void;
   onBypass: () => void;
   onOpenSettings: () => void;
@@ -36,6 +38,8 @@ export function Dashboard({
   onMode,
   onStart,
   onStop,
+  onReconnect,
+  onNewConnection,
   onTest,
   onBypass,
   onOpenSettings,
@@ -52,7 +56,12 @@ export function Dashboard({
   const readyForAction =
     !stopping && !applying && (info.active || connecting || !settingsPending);
   const active = connected || connecting;
-  const state = connected ? "connected" : connecting ? "connecting" : "offline";
+  const paused = connecting && data.snapshot?.state === "paused";
+  const actions = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (!connected) actions.current?.close();
+  }, [connected]);
+  const state = paused ? "paused" : connected ? "connected" : connecting ? "connecting" : "offline";
   const bridge = data.snapshot?.bridges;
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
   const engine = data.snapshot?.backend ?? data.settings.backend;
@@ -123,7 +132,7 @@ export function Dashboard({
                       ? `Tor via ${bridge.transports.join(", ") || "bridge"}`
                       : "Direct Tor";
   const host = data.snapshot?.socks ?? data.settings.socks_listen;
-  const status = applying
+  const status = paused ? "Paused" : applying
     ? "Applying settings"
     : stopping
       ? "Disconnecting"
@@ -140,13 +149,34 @@ export function Dashboard({
       : connecting
         ? "Cancel"
         : connected
-          ? "Disconnect"
+          ? "Connection options"
           : "Connect";
-  const toggle = active ? onStop : onStart;
+  const toggle = connected ? () => actions.current?.showModal() : active ? onStop : onStart;
+  const choose = (action: () => void) => {
+    actions.current?.close();
+    action();
+  };
   const mode =
     data.mobile || data.settings.tun_enabled ? "System VPN" : "Local proxy";
   return (
     <div className="connection" data-state={state}>
+      <dialog ref={actions} className="connection-options" aria-labelledby="connection-options-title"
+        onClick={(event) => { if (event.target === event.currentTarget) actions.current?.close(); }}>
+        <div>
+          <header><strong id="connection-options-title">Connection options</strong>
+            <button aria-label="Close" onClick={() => actions.current?.close()}>×</button>
+          </header>
+          <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
+            <Icon name="refresh" size={20} /><span>Reconnect<small>Restart with your current settings</small></span>
+          </button>
+          <button className="end-session" onClick={() => choose(onStop)}>
+            <Icon name="power" size={20} /><span>Disconnect<small>Stop the current session</small></span>
+          </button>
+          <button disabled={!!busy || settingsPending} onClick={() => choose(onNewConnection)}>
+            <Icon name="route" size={20} /><span>New connection<small>Choose another route or server</small></span>
+          </button>
+        </div>
+      </dialog>
       <header className="bar">
         <button aria-label="Settings" onClick={onOpenSettings}>
           <Icon name="menu" size={24} />
@@ -155,11 +185,12 @@ export function Dashboard({
         <button
           className="toggle"
           aria-label={action}
+          aria-haspopup={connected ? "dialog" : undefined}
           disabled={!readyForAction}
           onClick={toggle}
         >
           <span>
-            {connecting || stopping || applying ? (
+            {(connecting && !paused) || stopping || applying ? (
               <Spinner size={16} />
             ) : (
               <Icon name={connected ? "shield" : "chevronRight"} size={17} />
@@ -175,7 +206,7 @@ export function Dashboard({
               route +
               " · " +
               formatUptime(t, data.snapshot?.started_at)
-            : connecting
+            : paused ? "Waiting for internet · Cancel" : connecting
               ? (info.blocked
                   ? "Taking longer than usual"
                   : automatic

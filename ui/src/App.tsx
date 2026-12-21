@@ -30,7 +30,7 @@ export default function App() {
     const hash = window.location.hash.replace("#", "");
     return hash === "settings" || hash === "logs" ? hash : "dashboard";
   });
-  const [openBypass,setOpenBypass]=useState(false);
+  const [settingsPanel, setSettingsPanel] = useState(-1);
   const pageRef = useRef(page);
   pageRef.current = page;
   const [busy, setBusy] = useState<Busy>(null);
@@ -206,9 +206,32 @@ export default function App() {
     }
   }, [refresh, showToast, updateBusy]);
 
-  const test = useCallback(async () => {
+  const reconnect = useCallback(async () => {
+    if (busyRef.current || dirtyRef.current) return;
     const seq = ++actionSeq.current;
+    stateEpoch.current++;
+    updateBusy("stop");
+    setExit(null);
+    setExitError(null);
+    try {
+      await backend.stopEngine();
+      if (seq !== actionSeq.current) return;
+      updateBusy("start");
+      await backend.startEngine();
+    } catch (error) {
+      if (seq === actionSeq.current) showToast("error", errorText(error));
+    } finally {
+      if (seq === actionSeq.current) {
+        stateEpoch.current++;
+        updateBusy(null);
+        await refresh();
+      }
+    }
+  }, [refresh, showToast, updateBusy]);
+
+  const test = useCallback(async () => {
     if (busyRef.current) return;
+    const seq = ++actionSeq.current;
     updateBusy("test");
     setExitError(null);
     try {
@@ -437,9 +460,11 @@ export default function App() {
                 exitError={exitError}
                 onStart={() => void start()}
                 onStop={() => void stop()}
+                onReconnect={() => void reconnect()}
+                onNewConnection={() => { setSettingsPanel(0); setPage("settings"); }}
                 onTest={() => void test()}
-                onOpenSettings={() => {setOpenBypass(false);setPage("settings");}}
-                onBypass={() => {setOpenBypass(true);setPage("settings");}}
+                onOpenSettings={() => {setSettingsPanel(-1);setPage("settings");}}
+                onBypass={() => {setSettingsPanel(7);setPage("settings");}}
                 onOpenLogs={() => setPage("logs")}
                 onCopied={handleCopied}
               />
@@ -447,8 +472,8 @@ export default function App() {
             {page === "settings" && draft && (
               <SettingsPage
                 onConnectAfterSave={()=>{connectRevision.current=draftRevision.current;}}
-                initialBypass={openBypass}
-                onDone={()=>{setOpenBypass(false);setPage("dashboard");}}
+                initialPanel={settingsPanel}
+                onDone={()=>{setSettingsPanel(-1);setPage("dashboard");}}
                 onLogs={()=>setPage("logs")}
                 t={t}
                 data={data}

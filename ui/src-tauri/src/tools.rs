@@ -141,26 +141,104 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
     }
 }
 #[tauri::command]
-pub async fn google_check() -> Result<[u16; 2], String> {
+pub async fn service_access() -> Result<Vec<(&'static str, u16)>, String> {
     let (client, _) = super::proxy_client()?;
-    let mut codes = [0, 0];
-    for (i, url) in [
-        "https://www.google.com/generate_204",
-        "https://gemini.google.com/",
-    ]
-    .iter()
-    .enumerate()
-    {
-        if let Ok(resp) = client
-            .get(*url)
-            .timeout(std::time::Duration::from_secs(12))
-            .send()
-            .await
-        {
-            codes[i] = resp.status().as_u16();
-        }
+    Ok(check_services(client).await)
+}
+
+async fn check_services(client: reqwest::Client) -> Vec<(&'static str, u16)> {
+    // Only fixed public pages, always over the local proxy. Each request has
+    // its own deadline so a blocked service cannot delay the others.
+    let mut tasks = Vec::new();
+    for (name, url) in [
+        ("Google", "https://www.google.com/generate_204"),
+        ("Gemini", "https://gemini.google.com/"),
+        ("YouTube", "https://www.youtube.com/"),
+        ("ChatGPT", "https://chatgpt.com/"),
+        ("Claude", "https://claude.ai/"),
+    ] {
+        let request = client.get(url).timeout(std::time::Duration::from_secs(12));
+        tasks.push((
+            name,
+            tauri::async_runtime::spawn(async move {
+                request
+                    .send()
+                    .await
+                    .map_or(0, |resp| resp.status().as_u16())
+            }),
+        ));
     }
-    Ok(codes)
+    let mut results = Vec::new();
+    for (name, task) in tasks {
+        results.push((name, task.await.unwrap_or(0)));
+    }
+    results
+}
+
+#[test]
+fn service_access_resolves_all_hosts_through_socks_and_isolates_errors() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    let mock = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = reqwest::Proxy::all(format!("socks5h://{}", mock.local_addr().unwrap())).unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(proxy)
+        .build()
+        .unwrap();
+    mock.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut hosts = Vec::new();
+        // Hold all responses until the entire batch has reached the local proxy.
+        let mut batch = Vec::new();
+        while batch.len() < 5 && Instant::now() < until {
+            if let Ok((stream, _)) = mock.accept() {
+                batch.push(stream);
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        for mut stream in batch {
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut buf = [0; 256];
+            stream.read_exact(&mut buf[..3]).unwrap();
+            stream.write_all(&[5, 0]).unwrap();
+            stream.read_exact(&mut buf[..5]).unwrap();
+            assert_eq!(buf[3], 3);
+            let len = buf[4] as usize;
+            stream.read_exact(&mut buf[..len]).unwrap();
+            hosts.push(String::from_utf8_lossy(&buf[..len]).to_string());
+            stream.write_all(&[5, 4, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        }
+        hosts.sort();
+        hosts
+    });
+    let results = tauri::async_runtime::block_on(check_services(client));
+    assert_eq!(
+        results,
+        [
+            ("Google", 0),
+            ("Gemini", 0),
+            ("YouTube", 0),
+            ("ChatGPT", 0),
+            ("Claude", 0)
+        ]
+    );
+    assert_eq!(
+        server.join().unwrap(),
+        [
+            "chatgpt.com",
+            "claude.ai",
+            "gemini.google.com",
+            "www.google.com",
+            "www.youtube.com"
+        ]
+    );
 }
 
 // Both fields must come from the same HTTPS response on the proxied connection.
