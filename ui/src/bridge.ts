@@ -111,6 +111,8 @@ const tauriBackend: Backend = {
     if (!state.mobile) return state;
     const vpn = await vpnStatus().catch(() => null);
     state.network = vpn?.network;
+    state.trafficPaused = vpn?.running && vpn.paused;
+    state.sounds = vpn?.sounds;
     if (epoch === attachEpoch && vpn?.running && (state.engine === "stopped" || state.engine === "error")) {
       // The engine died or was stopped while the tunnel was still up. Remove
       // the tunnel instead of black-holing every app's traffic.
@@ -203,6 +205,8 @@ const tauriBackend: Backend = {
 };
 
 interface VpnStatus {
+  paused?: boolean;
+  sounds?: boolean;
   network?: UiState["network"];
   running: boolean;
   stopping?: boolean;

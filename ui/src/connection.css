@@ -590,12 +590,6 @@ button.line:hover,
   gap: 12px;
   overflow-wrap: anywhere;
 }
-.settings .services input[type=checkbox] {
-  appearance: auto;
-  width: 18px;
-  height: 18px;
-  vertical-align: middle;
-}
 .settings .services :is(select, input, textarea, button) { max-width: 100%; min-width: 0; }
 .service-list { border-block-start: 1px solid var(--border); padding-top: 12px; }
 .services pre { white-space: pre-wrap; font-size: 13px; user-select: text; }
@@ -1691,7 +1685,100 @@ button.line:hover,
 .access-result { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .access-result span { background: var(--warn-bg); color: var(--warn-fg); border-radius: 8px; padding: 4px 8px; font-size: 13px; }
 .access-result span[data-ok="true"] { color: var(--ok-fg); background: var(--ok-bg); }
-.proxy-choice { display: flex; align-items: center; gap: 10px; min-height: 44px; }
-.proxy-choice input { flex: 0 0 18px; height: 18px; accent-color: var(--accent-strong); }
 .proton-rank { display: grid; gap: 4px; background: var(--surface-2); padding: 12px; border-radius: 12px; overflow-wrap: anywhere; }
 .proton-rank small { color: var(--text-dim); }
+
+.preference-row, .preference-check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--text);
+  line-height: 1.45;
+}
+.preference-row { justify-content: space-between; }
+.preference-row small { display: block; color: var(--text-dim); margin-top: 3px; }
+.preference-row .switch { flex: 0 0 46px; }
+.preference-check { cursor: pointer; font-size: .9rem; }
+.settings .services .preference-check input[type=checkbox],
+.settings .app-system-toggle input[type=checkbox] {
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: white;
+  width: 21px;
+  height: 21px;
+  display: grid;
+  place-content: center;
+  flex: 0 0 21px;
+  padding: 0;
+  margin: 0;
+}
+.settings :is(.services .preference-check, .app-system-toggle) input[type=checkbox]:checked {
+  background: var(--accent-strong);
+  border-color: transparent;
+}
+.settings :is(.preference-check,.app-system-toggle) input:checked::after {
+  content: "";
+  width: 10px;
+  height: 5px;
+  border: solid white;
+  border-width: 0 0 2px 2px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.settings input::file-selector-button {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border-radius: 10px;
+  border: none;
+  font: inherit;
+  font-weight: 600;
+  padding: 10px 12px;
+  margin-inline-end: 10px;
+}
+.confirm-action header { padding: 20px 18px; font-size: 1rem; line-height: 1.45; }
+.bridge-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  padding-block: 12px;
+  margin-bottom: 14px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: .76rem;
+}
+.bridge-summary div { padding: 0 4px; overflow-wrap: anywhere; }
+.bridge-summary div + div { border-inline-start: 1px solid var(--border); }
+.bridge-summary strong { display: block; font-size: 1.3rem; color: var(--accent-strong); }
+.bridge-summary div:nth-child(2) strong { color: var(--ok-fg); }
+.bridge-filter { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
+.bridge-filter .input { flex: 1 1 140px; min-width: 0; }
+.bridge-filter input.input { flex-grow: 2; }
+.settings .bridge-list { max-height: clamp(240px, 52dvh, 500px); border-radius: 14px; padding: 6px; }
+.settings .bridge-row {
+  flex: none;
+  text-align: start;
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+  border-radius: 10px;
+  min-height: 56px;
+  width: 100%;
+}
+.settings .bridge-row[data-chosen] { background: var(--ok-bg); border-color: var(--bridge-chosen-border); }
+.settings .bridge-row[data-selected] { background: var(--accent-soft); border-color: var(--blue); }
+.bridge-row:disabled { opacity: .7; cursor: default; }
+.bridge-row:not(:disabled):hover { border-color: var(--accent-strong); }
+.settings .bridge-address, .settings .bridge-meta, .settings .feed-status { font-size: .81rem; }
+.settings .bridge-source, .bridge-history, .settings .feed-status small { font-size: .75rem; color: var(--text-dim); }
+.settings .bridge-meta[data-state="ok"] { color: var(--ok-fg); }
+.settings .bridge-meta[data-state="bad"] { color: var(--danger-fg); }
+.bridge-toolbar { flex-wrap: wrap; }
+.settings .bridge-filter .input { min-height: 44px; }

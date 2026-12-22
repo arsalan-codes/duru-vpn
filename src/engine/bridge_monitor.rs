@@ -38,13 +38,42 @@ fn daily_batch(cfg: &Config, state: &ProbeState, now: u64) -> Vec<Candidate> {
     let usable = ranked.iter().filter(|entry| entry.pt_available);
     let mut batch = Vec::new();
     let mut seen = BTreeSet::new();
-    for entry in usable
+    // Explore a mix of providers and transports before filling with the
+    // strongest due candidates. Give an overdue failure a recovery slot.
+    let providers: std::collections::BTreeMap<_, _> = state
+        .fresh
+        .iter()
+        .map(|entry| (&entry.line, &entry.source))
+        .collect();
+    let mut groups = BTreeSet::new();
+    let fresh = usable
         .clone()
-        .filter(|entry| entry.last.is_none() && entry.candidate.source == Source::Fresh)
-        .take(NEW_PROBES)
+        .filter(|entry| entry.last.is_none() && entry.candidate.source == Source::Fresh);
+    let diverse = fresh.clone().filter(|entry| {
+        groups.insert((
+            providers.get(&entry.candidate.line),
+            &entry.candidate.transport,
+        ))
+    });
+    for entry in diverse.chain(fresh) {
+        if seen.insert(entry.candidate.line.clone()) {
+            batch.push(entry.candidate.clone());
+        }
+        if batch.len() >= NEW_PROBES {
+            break;
+        }
+    }
+    if let Some(retry) = usable
+        .clone()
+        .filter_map(|entry| {
+            let last = entry.last.as_ref()?;
+            (!last.ok && now.saturating_sub(last.at) >= bridges::FAILED_RETRY_S)
+                .then_some((last.at, &entry.candidate))
+        })
+        .min_by_key(|(at, _)| *at)
     {
-        seen.insert(entry.candidate.line.clone());
-        batch.push(entry.candidate.clone());
+        seen.insert(retry.1.line.clone());
+        batch.push(retry.1.clone());
     }
     for entry in usable.filter(|entry| {
         entry.last.as_ref().is_none_or(|last| {
@@ -145,6 +174,38 @@ pub fn spawn(cfg: Config, status: Arc<Mutex<BridgesStatus>>) -> MonitorHandle {
 mod tests {
     use super::*;
     use bridges::{FreshBridge, ProbeRecord};
+
+    #[test]
+    fn large_feeds_do_not_starve_alternate_sources_or_recovery() {
+        let mut cfg = Config::default();
+        cfg.bridges.include_builtin = false;
+        let mut state = ProbeState::default();
+        for i in 10..30 {
+            let line = format!("Bridge 192.0.2.{i}:443 1111111111111111111111111111111111111111");
+            state.fresh.push(FreshBridge {
+                line: line.clone(),
+                added_at: DAY,
+                source: if i == 29 { "onionoo" } else { "bridgedb" }.into(),
+            });
+            if i == 28 {
+                state.record(
+                    &line,
+                    ProbeRecord {
+                        ok: false,
+                        bootstrap_ms: None,
+                        latency_ms: None,
+                        error: None,
+                        at: DAY,
+                    },
+                );
+            }
+        }
+        let batch = daily_batch(&cfg, &state, 2 * DAY);
+        assert_eq!(batch.len(), DAILY_PROBES);
+        for address in [".28:", ".29:"] {
+            assert!(batch.iter().any(|entry| entry.line.contains(address)));
+        }
+    }
 
     #[test]
     fn daily_batch_admits_new_bridges_and_skips_recent_checks() {

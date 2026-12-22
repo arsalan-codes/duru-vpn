@@ -24,6 +24,12 @@ pub(super) fn bridge_routes(ranked: &[bridges::Ranked]) -> Vec<String> {
     let mut transports = BTreeSet::new();
     let mut routes = Vec::new();
     let now = super::unix_now();
+    let usable = |entry: &&bridges::Ranked| {
+        entry.pt_available
+            && !entry.last.as_ref().is_some_and(|last| {
+                !last.ok && now.saturating_sub(last.at) < bridges::FAILED_RETRY_S
+            })
+    };
     // Give the strongest measured routes priority, then use the remaining
     // slot to diversify the race when another transport is available.
     for entry in ranked
@@ -39,7 +45,7 @@ pub(super) fn bridge_routes(ranked: &[bridges::Ranked]) -> Vec<String> {
         transports.insert(&entry.candidate.transport);
         routes.push(entry.candidate.line.clone());
     }
-    for entry in ranked.iter().filter(|entry| entry.pt_available) {
+    for entry in ranked.iter().filter(usable) {
         if routes.len() == MAX_BRIDGES {
             break;
         }
@@ -106,19 +112,34 @@ pub(super) async fn select(cfg: &Config, state: &bridges::ProbeState) -> Result<
                 let bootstrap = started.elapsed().as_secs_f64() * 1000.;
                 // Measure real exit streams separately from bootstrap. One
                 // unreachable origin must not eliminate a working Tor client.
-                let mut samples = Vec::new();
-                for host in ["example.com", "speed.cloudflare.com"] {
-                    let before = Instant::now();
-                    let budget = if samples.is_empty() { 10 } else { 3 };
-                    if let Ok(Ok(_stream)) = tokio::time::timeout(
-                        Duration::from_secs(budget),
-                        client.connect((host, 443)),
-                    )
-                    .await
-                    {
-                        samples.push(before.elapsed().as_secs_f64() * 1000.);
+                let check = |host: &'static str| {
+                    let client = client.clone();
+                    async move {
+                        let before = Instant::now();
+                        let result = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            client.connect((host, 443)),
+                        )
+                        .await;
+                        matches!(result, Ok(Ok(_))).then(|| before.elapsed().as_secs_f64() * 1000.)
                     }
-                }
+                };
+                let a = check("example.com");
+                let b = check("speed.cloudflare.com");
+                tokio::pin!(a, b);
+                let (first, other) = tokio::select! {
+                    r = &mut a => (r, b),
+                    r = &mut b => (r, a),
+                };
+                let second = if first.is_some() {
+                    tokio::time::timeout(Duration::from_secs(3), other)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    other.await
+                };
+                let samples: Vec<_> = [first, second].into_iter().flatten().collect();
                 if samples.is_empty() {
                     bail!("exit streams failed");
                 }

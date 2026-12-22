@@ -1,3 +1,7 @@
+import { useState } from "react";
+import { Switch } from "./ui";
+import { native } from "../bridge";
+import { saveSounds, soundsEnabled } from "../sounds";
 import { Icon } from "../icons";
 import {
   resolveTheme,
@@ -68,23 +72,43 @@ function Preview({ mode }: { mode: ThemeMode }) {
 
 export function AppearancePanel({
   theme,
+  mobile,
+  sounds,
   onChange,
 }: {
   theme: ThemeMode;
+  mobile: boolean;
+  sounds?: boolean;
   onChange: (mode: ThemeMode) => void;
 }) {
+  const [enabled, setEnabled] = useState(() => mobile ? sounds ?? true : soundsEnabled());
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function toggleSound(value: boolean) {
+    setSaving(true);
+    setError("");
+    try {
+      if (mobile) await native("vpn_control", { action: value ? "unmute" : "mute" });
+      else saveSounds(value);
+      setEnabled(value);
+    } catch {
+      setError("Could not save your sound preference.");
+    } finally { setSaving(false); }
+  }
   const resolved: ResolvedTheme = resolveTheme(theme);
   return (
     <section className="card form-card services appearance-panel">
       <div className="appearance-head">
         <h2>Theme &amp; appearance</h2>
         <p className="hint">
-          Choose how Duru VPN looks. The Speedify-inspired palette pairs bright
-          azure and cyan accents with clean light surfaces, or deep navy
-          surfaces with glowing highlights in dark mode. Your choice is saved on
-          this device and applies instantly across every screen.
+          Changes apply immediately on this device.
         </p>
       </div>
+      <div className="preference-row">
+        <div><strong>Connection sounds</strong><small>Play a short chime on connect and disconnect.</small></div>
+        <Switch label="Connection sounds" checked={enabled} disabled={saving} onChange={toggleSound}/>
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
       <div className="theme-options" role="radiogroup" aria-label="Application theme">
         {OPTIONS.map((option) => {
           const active = theme === option.mode;

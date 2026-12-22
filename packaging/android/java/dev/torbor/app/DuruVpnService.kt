@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -18,6 +21,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -37,6 +41,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class DuruVpnService : VpnService() {
     companion object {
+        private const val ACTION_CONTROL = "dev.torbor.app.vpn.CONTROL"
         const val ACTION_START = "dev.torbor.app.vpn.START"
         const val ACTION_STOP = "dev.torbor.app.vpn.STOP"
         const val EXTRA_SOCKS_PORT = "socks_port"
@@ -75,6 +80,9 @@ class DuruVpnService : VpnService() {
         var lastError: String? = null
             private set
 
+        fun isPaused() = instance?.paused == true
+        fun control(action: String) = instance?.applyControl(action) == true
+
         fun isRunning(): Boolean = running.get()
     }
 
@@ -91,11 +99,72 @@ class DuruVpnService : VpnService() {
     private var lastTick = 0L
     private var connectedAt = 0L
     private var lastNotification: VpnModel? = null
+    private val reader = Executors.newSingleThreadExecutor()
+    private var reading = false
+    private var latestSnapshot: JSONObject? = null
+    @Volatile private var paused = false
+    private var resumeAt = 0L
+    private var announced = false
+
+    // Manual pause is independent of physical link loss. Keep the engine,
+    // underlying sockets and VPN routing in place, even with no WebView.
+    private fun applyControl(action: String): Boolean {
+        if (!running.get() || stopping.get()) return false
+        val pause = action != "resume"
+        if (pause == paused) return true
+        if (!Tun2proxy.setPaused(activeGeneration, pause)) return false
+        paused = pause
+        resumeAt = if (action == "pause5") SystemClock.elapsedRealtime() + 300_000L else 0L
+        lastTick = 0L
+        refreshNotification()
+        if (!paused) pollSnapshot()
+        return true
+    }
+
+    private fun chime(name: String) {
+        if (!getSharedPreferences("vpn", 0).getBoolean("sounds", true)) return
+        val audio = getSystemService(AudioManager::class.java) ?: return
+        if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        val player = runCatching { MediaPlayer() }.getOrNull() ?: return
+        runCatching {
+            player.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            assets.openFd("$name.wav").use {
+                player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+            }
+            player.setOnErrorListener { p, _, _ -> p.release(); true }
+            player.setOnCompletionListener { it.release() }
+            player.setOnPreparedListener { p -> runCatching { p.start() }.onFailure { p.release() } }
+            player.prepareAsync()
+        }.onFailure { player.release() }
+    }
+
+    private fun pollSnapshot() {
+        if (reading) return
+        val generation = activeGeneration
+        val path = statusPath ?: return
+        reading = true
+        reader.execute {
+            val snapshot = runCatching { JSONObject(File(path).readText()) }.getOrNull()
+            handler.post {
+                reading = false
+                if (generation == activeGeneration && running.get() && !paused) {
+                    if (snapshot != null) latestSnapshot = snapshot
+                    refreshNotification()
+                }
+            }
+        }
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!running.get()) return
-            refreshNotification()
+            if (resumeAt != 0L && SystemClock.elapsedRealtime() >= resumeAt) {
+                applyControl("resume")
+            }
+            if (!paused) pollSnapshot()
+            else if (resumeAt != 0L) refreshNotification()
             handler.postDelayed(this, 1000L)
         }
     }
@@ -117,6 +186,15 @@ class DuruVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_CONTROL -> {
+                if (!running.get()) stopSelf(startId)
+                else if (intent.getLongExtra("generation", -1L) == activeGeneration) {
+                    when (val command = intent.getStringExtra("command")) {
+                        "stop" -> { cancelStartRequests(); stopTunnel() }
+                        "pause", "pause5", "resume" -> applyControl(command)
+                    }
+                }
+            }
             ACTION_STOP -> {
                 cancelStartRequests()
                 stopTunnel()
@@ -278,6 +356,11 @@ class DuruVpnService : VpnService() {
         if (!stopping.compareAndSet(false, true)) return
         handler.removeCallbacks(ticker)
         running.set(false)
+        paused = false
+        resumeAt = 0L
+        latestSnapshot = null
+        if (announced) chime("disconnect")
+        announced = false
         // Notification disconnect and OS revocation must cancel a paused
         // engine even if the webview is suspended.
         Tun2proxy.cancelEngine()
@@ -345,6 +428,7 @@ class DuruVpnService : VpnService() {
         stopTunnel()
         getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
         if (instance === this) instance = null
+        reader.shutdownNow()
         super.onDestroy()
     }
 
@@ -377,7 +461,12 @@ class DuruVpnService : VpnService() {
 
     private fun refreshNotification() {
         if (!running.get()) return
-        val model = currentModel(readSnapshot(), sampleRates())
+        val snapshot = latestSnapshot
+        val model = currentModel(snapshot, if (paused) null else sampleRates())
+        if (!announced && model.state == "Connected") {
+            announced = true
+            chime("connect")
+        }
         if (model == lastNotification) return
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(NOTIFICATION_ID, buildNotification(model))
@@ -392,15 +481,19 @@ class DuruVpnService : VpnService() {
             launch ?: Intent(),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val stopIntent = Intent(this, DuruVpnService::class.java).apply {
-            action = ACTION_STOP
+        fun button(command: String, title: String, icon: Int): Notification.Action {
+            val intent = Intent(this, DuruVpnService::class.java).apply {
+                action = if (activeGeneration == 0L) ACTION_STOP else ACTION_CONTROL
+                // PendingIntent identity includes data, but ignores extras.
+                data = android.net.Uri.parse("duru-vpn://control/$activeGeneration/$command")
+                putExtra("generation", activeGeneration)
+                putExtra("command", command)
+            }
+            val pending = PendingIntent.getService(this, 1, intent, PendingIntent.FLAG_IMMUTABLE)
+            return Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, icon), title, pending,
+            ).build()
         }
-        val stopPending = PendingIntent.getService(
-            this,
-            1,
-            stopIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_duru_vpn)
             .setContentTitle(model.route)
@@ -420,25 +513,18 @@ class DuruVpnService : VpnService() {
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(openPending)
-            .addAction(
-                Notification.Action.Builder(
-                    android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_duru_vpn),
-                    "Disconnect",
-                    stopPending,
-                ).build(),
-            )
+        if (paused) {
+            builder.addAction(button("resume", "Resume", android.R.drawable.ic_media_play))
+        } else if (model.state == "Connected") {
+            builder.addAction(button("pause", "Pause", android.R.drawable.ic_media_pause))
+            builder.addAction(button("pause5", "Pause 5 min", android.R.drawable.ic_media_pause))
+        }
+        builder.addAction(button("stop", "Disconnect", R.drawable.ic_duru_vpn))
         model.progress?.let { builder.setProgress(100, it, it == 0) }
         if (Build.VERSION.SDK_INT >= 31) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
         return builder.build()
-    }
-
-    private fun readSnapshot(): JSONObject? {
-        val path = statusPath
-            ?: engineConfig?.optString("status_path")?.takeIf { it.isNotBlank() }
-            ?: return null
-        return runCatching { JSONObject(File(path).readText()) }.getOrNull()
     }
 
     private fun sampleRates(): String? {
@@ -493,6 +579,12 @@ class DuruVpnService : VpnService() {
     }
 
     private fun currentModel(snap: JSONObject?, rates: String?): VpnModel {
+        if (paused) {
+            val minutes = ((resumeAt - SystemClock.elapsedRealtime() + 59_999L) / 60_000L).coerceIn(1, 5)
+            val detail = if (resumeAt > 0) "Traffic blocked · Resumes in $minutes min"
+                else "Traffic blocked · Tap Resume to continue"
+            return VpnModel(routeLabel(snap), "Paused", detail, 0L, null)
+        }
         val state = snap.text("state")
         if (state == "paused" || state == "retrying") {
             connectedAt = 0L

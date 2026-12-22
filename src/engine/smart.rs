@@ -181,12 +181,44 @@ async fn measure(path: &Path, addr: SocketAddr) -> Result<Checks> {
         sleep(Duration::from_millis(120)).await;
     }
     let c = client(addr)?;
-    // Two independent origins and a repeat on a new socket to reveal jitter.
-    let (a, b) = tokio::join!(sample(&c, TEST), sample(&c, BACKUP));
-    ensure!(a.is_ok() || b.is_ok(), "Neither exit check succeeded");
-    let retry = if a.is_ok() { TEST } else { BACKUP };
-    let mut samples: Vec<_> = [a, b].into_iter().flatten().collect();
-    samples.extend(sample(&c, retry).await);
+    verify_samples(|url| sample(&c, url)).await
+}
+
+// Repeat the first successful origin immediately while the other socket is
+// still in flight. Once two responses are verified, give a slow peer a
+// bounded grace period and count a missing result as loss.
+async fn verify_samples<F: Future<Output = Result<f64>>>(
+    check: impl Fn(&'static str) -> F,
+) -> Result<Checks> {
+    let a = check(TEST);
+    let b = check(BACKUP);
+    tokio::pin!(a, b);
+    let (first, origin, mut other, fallback) = tokio::select! {
+        r = &mut a => (r, TEST, b, BACKUP),
+        r = &mut b => (r, BACKUP, a, TEST),
+    };
+    let mut samples = Vec::with_capacity(3);
+    if let Ok(ms) = first {
+        samples.push(ms);
+        let repeat = check(origin);
+        tokio::pin!(repeat);
+        let (second, remaining) = tokio::select! {
+            r = &mut repeat => (r, other),
+            r = &mut other => (r, repeat),
+        };
+        if let Ok(value) = second {
+            samples.push(value);
+            let budget = Duration::from_millis((ms.max(value) * 2.).clamp(600., 2000.) as u64);
+            if let Ok(Ok(value)) = timeout(budget, remaining).await {
+                samples.push(value);
+            }
+        } else {
+            samples.extend(remaining.await);
+        }
+    } else {
+        samples.push(other.await.context("Neither exit check succeeded")?);
+        samples.extend(check(fallback).await);
+    }
     ensure!(samples.len() >= 2, "Unable to verify two exit responses");
     Ok(Checks {
         missed: 3 - samples.len(),
@@ -405,7 +437,7 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
     loop {
         count += 1;
         sleep(Duration::from_secs(interval)).await;
-        let first = usize::from(count % 4 == 0);
+        let first = usize::from(count.is_multiple_of(4));
         let reading = match sample(&c, origins[first]).await {
             Ok(ms) => Some((first, ms)),
             Err(_) => sample(&c, origins[1 - first])
@@ -416,7 +448,7 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
         interval = health.interval(reading)?;
         let value = reading.map(|(origin, ms)| ms + if origin == first { 0. } else { 250. });
         record(history, name, value);
-        if value.is_none() || count % 4 == 0 {
+        if value.is_none() || count.is_multiple_of(4) {
             save(path, history);
         }
     }
@@ -726,6 +758,49 @@ mod tests {
             .lost(unix_now());
         assert_eq!(race.choose(&mut history).await.unwrap(), 2);
         race.tasks.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn blackholed_origin_cannot_hold_up_two_verified_responses() {
+        let start = Instant::now();
+        let checks = timeout(
+            Duration::from_secs(2),
+            verify_samples(|url| async move {
+                if url == TEST {
+                    std::future::pending::<()>().await;
+                }
+                Ok(80.)
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(checks.samples, [80., 80.]);
+        assert_eq!(checks.missed, 1);
+        eprintln!(
+            "Verified backup with stalled primary in {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn never_accept_one_success_or_ignore_two_failures() {
+        assert!(
+            verify_samples(|_| async { bail!("offline") })
+                .await
+                .is_err()
+        );
+        let attempts = std::cell::Cell::new(0);
+        let result = verify_samples(|_| {
+            let n = attempts.get();
+            attempts.set(n + 1);
+            async move {
+                ensure!(n == 0, "offline");
+                Ok(50.)
+            }
+        })
+        .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]

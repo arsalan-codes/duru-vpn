@@ -1,6 +1,6 @@
 import {Psiphon} from "../components/Psiphon";
 import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
 import { parseListen } from "../format";
@@ -104,10 +104,11 @@ export function SettingsPage({
   const [profileError, setProfileError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   useEffect(() => {
+    if (panel !== 0) return;
     for (const kind of proxyKinds) void library(kind).then(c=>available(old=>({...old,[kind]:!!c.feeds.length}))).catch(()=>undefined);
     void backend.protonProfileReady().then(setProtonReady).catch(() => undefined);
     void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
-  }, []);
+  }, [panel]);
 
   function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string) {
     setProfileError(null);
@@ -170,21 +171,42 @@ export function SettingsPage({
   const ageMinutes = (at?: number | null): string | number =>
     at && at > 0 ? Math.max(0, Math.round((nowSec - at) / 60)) : "—";
 
-  const refreshBridges = useCallback(async () => {
-    try {
-      setBridgeReport(await backend.bridgesReport());
-      setProbeError(null);
-    } catch (err) {
-      setProbeError(String(err instanceof Error ? err.message : err));
-    }
-  }, []);
-
-  const savedBridgeSignature = `${data.settings.bridges_enabled}:${data.settings.bridges_include_builtin}:${data.settings.bridges_mode}:${data.settings.bridges_auto_update}:${data.settings.bridges_monitor}:${data.settings.bridges_fetch_country}:${data.settings.bridge_lines.join("\n")}`;
+  const [query, setQuery] = useState("");
+  const [scope, setScope] = useState("all");
+  const [readError, setReadError] = useState("");
+  const signature = panel === 6 ? JSON.stringify(
+    Object.entries(data.settings).filter(([key]) => key.startsWith("bridge"))
+  ) : "";
   useEffect(() => {
-    void refreshBridges();
-    const timer = window.setInterval(() => void refreshBridges(), 15_000);
-    return () => window.clearInterval(timer);
-  }, [savedBridgeSignature, refreshBridges]);
+    if (panel !== 6 || probing || updating) return;
+    let active = true;
+    let timer = 0;
+    async function read() {
+      try {
+        if (document.hidden) return;
+        const report = await backend.bridgesReport();
+        if (active) { setBridgeReport(report); setReadError(""); }
+      } catch (error) {
+        if (active) setReadError(String(error));
+      } finally {
+        if (active) timer = window.setTimeout(read, 15_000);
+      }
+    }
+    void read();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [signature, panel, probing, updating]);
+
+  const entries = bridgeReport?.entries ?? [];
+  const verified = (entry: BridgeEntry) => entry.available && entry.last_ok &&
+    entry.probed_at && nowSec - entry.probed_at <= 86400;
+  const healthy = entries.filter(verified).length;
+  const matching = entries.filter(entry => {
+    if (scope === "verified" && !verified(entry)) return false;
+    if (scope === "failed" && entry.available && entry.last_ok !== false) return false;
+    if (scope === "new" && (!entry.available || entry.last_ok != null)) return false;
+    return [entry.address, entry.transport, entry.source, entry.provider]
+      .join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  });
 
   const runProbe = async () => {
     setProbing(true);
@@ -204,6 +226,8 @@ export function SettingsPage({
 
   const updateList = async () => {
     setUpdating(true);
+    setProbeError(null);
+    setProbeDone(false);
     setFeedNotice(null);
     try {
       setBridgeReport(await backend.bridgesUpdate());
@@ -272,7 +296,7 @@ export function SettingsPage({
       </div>
       <div className="settings-grid">
         {panel >= 8 && panel <= 10 && <Support key={panel} panel={panel} data={data}/>}
-        {panel === 11 && <AppearancePanel key={panel} theme={theme} onChange={onTheme}/>}
+        {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme}/>}
         {panel === 0 && (
         <section className="card form-card engine-card">
           <div className="card-head">
@@ -959,6 +983,11 @@ export function SettingsPage({
             </span>
           </div>
 
+          <div className="bridge-summary" aria-live="polite">
+            <div><strong>{bridgeReport ? entries.length : "—"}</strong>Total bridges</div>
+            <div><strong>{bridgeReport ? healthy : "—"}</strong>Verified · 24h</div>
+            <div><strong>{bridgeReport?.fresh ?? "—"}</strong>From feeds</div>
+          </div>
           <div className="tun-grid">
             <div className="form-row">
               <div className="form-label">
@@ -1243,52 +1272,57 @@ export function SettingsPage({
                 </div>
               </div>
 
-              {probeError && (
+              {(probeError || readError) && (
                 <p className="field-error">
                   <Icon name="alert" size={13} />
-                  {t("bridges.probeFailed")}: {probeError}
+                  {probeError || readError}
                 </p>
               )}
               {probeDone && !probeError && (
                 <p className="hint">{t("bridges.probeDone")}</p>
               )}
 
+              <div className="bridge-filter">
+                <input type="search" className="input" placeholder="Search bridges"
+                  aria-label="Search bridges" value={query} onChange={event => setQuery(event.target.value)} />
+                <select className="input" aria-label="Bridge health" value={scope}
+                  onChange={event => setScope(event.target.value)}>
+                  <option value="all">All ({entries.length})</option>
+                  <option value="verified">Verified · 24h</option>
+                  <option value="new">Untested</option>
+                  <option value="failed">Unavailable</option>
+                </select>
+              </div>
               <div
                 className="bridge-list"
                 role="radiogroup"
                 aria-label={t("bridges.title")}
               >
-                {bridgeReport?.entries.map((entry) => {
+                {matching.map((entry) => {
                   const selected =
-                    draft.bridges_mode === "manual" &&
+                    draft.bridges_enabled && draft.bridges_mode === "manual" &&
                     draft.bridges_selected === entry.line;
                   const autoChosen =
                     draft.bridges_mode === "auto" && entry.chosen;
                   return (
-                    <div
+                    <button
                       key={entry.line}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={!entry.available}
                       className="bridge-row"
-                      data-selected={selected}
+                      data-selected={selected || undefined}
                       data-chosen={autoChosen || undefined}
+                      onClick={() => onPatch({
+                        bridges_enabled: true,
+                        bridges_selected: entry.line,
+                        bridges_mode: "manual",
+                      })}
                     >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        aria-label={t("bridges.select")}
-                        title={t("bridges.select")}
-                        className="bridge-radio"
-                        onClick={() =>
-                          onPatch({
-                            bridges_selected: entry.line,
-                            bridges_mode: "manual",
-                          })
-                        }
-                      >
-                        <span className="bridge-dot" />
-                      </button>
-                      <div className="bridge-main">
-                        <div className="bridge-top">
+                      <span className="bridge-radio" aria-hidden="true"><span className="bridge-dot" /></span>
+                      <span className="bridge-main">
+                        <span className="bridge-top">
                           <Badge
                             tone={
                               entry.transport === "direct"
@@ -1302,7 +1336,9 @@ export function SettingsPage({
                             {entry.address || "—"}
                           </code>
                           <span className="bridge-source">
-                            {t(
+                            {entry.source === "fresh" && entry.provider
+                              ? ({bridgedb: "BridgeDB", onionoo: "Onionoo relay", builtin: "Moat built-in"}[entry.provider] ?? entry.provider)
+                              : t(
                               entry.source === "builtin"
                                 ? "bridges.builtin"
                                 : entry.source === "fresh"
@@ -1311,10 +1347,10 @@ export function SettingsPage({
                             )}
                           </span>
                           {(autoChosen || selected) && (
-                            <Badge tone="good">{t("bridges.chosen")}</Badge>
+                            <Badge tone="good">{selected ? "Pinned" : "Auto pick"}</Badge>
                           )}
-                        </div>
-                        <div
+                        </span>
+                        <span
                           className="bridge-meta"
                           data-state={
                             !entry.available
@@ -1327,13 +1363,19 @@ export function SettingsPage({
                           }
                         >
                           {bridgeStatus(entry)}
-                        </div>
-                      </div>
-                    </div>
+                        </span>
+                        {!!entry.attempts && (
+                          <span className="bridge-history">
+                            {entry.successes}/{entry.attempts} successful · {ageMinutes(entry.probed_at)}m ago
+                          </span>
+                        )}
+                      </span>
+                    </button>
                   );
                 })}
-                {(!bridgeReport || bridgeReport.entries.length === 0) && (
-                  <p className="hint">{t("bridges.empty")}</p>
+                {!matching.length && (
+                  <p className="hint">{!bridgeReport ? readError ? "Report unavailable" : "Loading bridges…"
+                    : entries.length ? "No matching bridges" : t("bridges.empty")}</p>
                 )}
               </div>
 

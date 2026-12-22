@@ -250,3 +250,35 @@ export function PowerOrb({
     </div>
   );
 }
+
+/** Confirmation stays in the app on WebViews that suppress window.confirm. */
+export function ConfirmAction({
+  label, message, onConfirm, disabled, className = "btn btn-quiet",
+}: {
+  label: string;
+  message: string;
+  onConfirm: () => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  return (
+    <>
+      <button type="button" className={className} disabled={disabled}
+        aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
+        {label}
+      </button>
+      <dialog ref={dialog} className="connection-options confirm-action" aria-label={label}
+        onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
+        <div>
+          <header><strong>{message}</strong></header>
+          <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
+          <button type="button" className="end-session" disabled={disabled}
+            onClick={() => { dialog.current?.close(); onConfirm(); }}>
+            {label}
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}

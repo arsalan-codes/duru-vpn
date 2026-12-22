@@ -461,31 +461,29 @@ where
             ));
         }
 
-        loop {
-            tokio::select! {
-                biased;
-                status = child.wait() => {
-                    let status = status.context("failed to wait for the Aether engine")?;
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    let detail = fatal.lock().ok().and_then(|guard| guard.clone());
-                    return Err(anyhow!(
-                        "the Aether engine stopped unexpectedly ({status}){}",
-                        detail.map(|line| format!(": {line}")).unwrap_or_default()
-                    ));
-                }
-                exit = wait_tun_exit(&mut tun_handle), if tun_handle.is_some() => {
-                    let message = match exit {
-                        Ok(sessions) => format!(
-                            "the Aether TUN forwarder stopped unexpectedly after {sessions} session(s)"
-                        ),
-                        Err(err) => format!("the Aether TUN forwarder failed: {err}"),
-                    };
-                    return Err(anyhow!(message));
-                }
-                _ = &mut shutdown => {
-                    info!(target: "duru_vpn::engine::aether", "shutdown requested");
-                    return Ok(());
-                }
+        tokio::select! {
+            biased;
+            status = child.wait() => {
+                let status = status.context("failed to wait for the Aether engine")?;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                let detail = fatal.lock().ok().and_then(|guard| guard.clone());
+                Err(anyhow!(
+                    "the Aether engine stopped unexpectedly ({status}){}",
+                    detail.map(|line| format!(": {line}")).unwrap_or_default()
+                ))
+            }
+            exit = wait_tun_exit(&mut tun_handle), if tun_handle.is_some() => {
+                let message = match exit {
+                    Ok(sessions) => format!(
+                        "the Aether TUN forwarder stopped unexpectedly after {sessions} session(s)"
+                    ),
+                    Err(err) => format!("the Aether TUN forwarder failed: {err}"),
+                };
+                Err(anyhow!(message))
+            }
+            _ = &mut shutdown => {
+                info!(target: "duru_vpn::engine::aether", "shutdown requested");
+                Ok(())
             }
         }
     }

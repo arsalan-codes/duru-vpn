@@ -18,6 +18,9 @@ object Tun2proxy {
     external fun start(tunFd: Int, socksPort: Int, mtu: Int, generation: Long): Int
 
     @JvmStatic
+    external fun setPaused(generation: Long, paused: Boolean): Boolean
+
+    @JvmStatic
     external fun networkChanged(online: Boolean)
 
     @JvmStatic

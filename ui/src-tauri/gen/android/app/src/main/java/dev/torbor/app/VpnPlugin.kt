@@ -268,6 +268,26 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         return items
     }
 
+    @Command
+    fun control(invoke: Invoke) {
+        val action = invoke.getArgs().optString("action")
+        activity.runOnUiThread {
+            when (action) {
+                "mute", "unmute" -> activity.getSharedPreferences("vpn", 0).edit()
+                    .putBoolean("sounds", action == "unmute").apply()
+                "pause", "resume", "pause5" -> if (!DuruVpnService.control(action)) {
+                    invoke.reject("The VPN is no longer active.")
+                    return@runOnUiThread
+                }
+                else -> {
+                    invoke.reject("Unknown VPN action")
+                    return@runOnUiThread
+                }
+            }
+            invoke.resolve(statusObject())
+        }
+    }
+
     private fun statusObject(): JSObject {
         val result = JSObject()
         val rx = android.net.TrafficStats.getTotalRxBytes()
@@ -284,6 +304,8 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
                 put("packetStats", down >= 0 && up >= 0)
             })
         }
+        result.put("paused", DuruVpnService.isPaused())
+        result.put("sounds", activity.getSharedPreferences("vpn", 0).getBoolean("sounds", true))
         result.put("running", DuruVpnService.isRunning())
         result.put("stopping", DuruVpnService.isStopping())
         DuruVpnService.lastError?.let { result.put("error", it) }

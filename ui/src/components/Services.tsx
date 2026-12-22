@@ -1,3 +1,4 @@
+import { ConfirmAction } from "./ui";
 import { serverRows, type Sample, type Feed } from "../servers";
 import { useEffect, useState, useMemo } from "react";
 import { flag } from "../countries";
@@ -284,25 +285,14 @@ export function Servers({
                     Refresh
                   </button>
                 )}
-                <button
-                  className="btn btn-quiet"
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Remove this server list from this device?",
-                      )
-                    )
-                      void run("remove", "", [i, 0]);
-                  }}
-                >
-                  Remove list
-                </button>
+                <ConfirmAction label="Remove list" disabled={busy}
+                  message="Remove this server list from this device?"
+                  onConfirm={() => void run("remove", "", [i, 0])} />
               </div>
             </div>
           ))}
           {state.automatic !== true && (
-            <label>
+            <label className="preference-check">
               <input
                 type="checkbox"
                 checked={state.fallback}
@@ -473,7 +463,7 @@ export function ProtonLogin({
         in until you sign out. Selecting a server saves its WireGuard profile
         locally until it expires and backs up any manual profile.
       </p>
-      <label className="proxy-choice">
+      <label className="preference-check">
         <input type="checkbox" checked={proxyOnly} disabled={busy}
           onChange={event => {
             const checked = event.target.checked;
@@ -751,7 +741,7 @@ function AutomaticFeedback() {
             value={token}
             onChange={(e) => edit(e.target.value)}
           />
-          <label>
+          <label className="preference-check">
             <input
               type="checkbox"
               checked={consent}

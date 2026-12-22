@@ -38,6 +38,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "soc
 clap = "4"
 jni = "0.21"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tun = { version = "0.8", features = ["async"] }
 tun2proxy = { version = "0.8", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }

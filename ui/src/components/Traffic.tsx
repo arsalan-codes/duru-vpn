@@ -1,3 +1,4 @@
+import { ConfirmAction } from "./ui";
 import type { ExitLocation } from "../countries";
 import { native } from "./Services";
 import { useEffect, useRef, useState } from "react";
@@ -267,7 +268,7 @@ export function Traffic({
       setLatency((list) => [...list.slice(-47), location.latency_ms]);
   }, [location, connected]);
   useEffect(() => {
-    if (tab !== "Latency" || !session || data.demo) return;
+    if (data.trafficPaused || tab !== "Latency" || !session || data.demo) return;
     let cancelled = false;
     let timer = 0;
     async function tick() {
@@ -287,8 +288,9 @@ export function Traffic({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [tab, session, data.demo]);
+  }, [tab, session, data.demo, data.trafficPaused]);
   useEffect(() => {
+    if (data.trafficPaused) { previous.current = null; return; }
     const next =
       network && session ? { ...network, at: performance.now() } : null;
     const {
@@ -308,7 +310,7 @@ export function Traffic({
     if (sample.rx || sample.tx || sample.packets || sample.dropped) {
       setHistory((old) => ({ ...old, [key]: sum(old[key] ?? empty, sample) }));
     }
-  }, [network, session]);
+  }, [network, session, data.trafficPaused]);
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(history));
@@ -354,7 +356,7 @@ export function Traffic({
           : current
             ? "↓ " + size(current.down) + "/s   ↑ " + size(current.up) + "/s"
             : "";
-  const disabled = !connected || busy !== null || !!testing;
+  const disabled = !!data.trafficPaused || !connected || busy !== null || !!testing;
   const bypass = data.mobile ? data.settings.bypass_apps : data.settings.bypass;
   const stats =
     range === "Session"
@@ -389,6 +391,8 @@ export function Traffic({
               {bypass.length}) ›
             </button>
           </div>
+        ) : data.trafficPaused ? (
+          "Traffic paused · Session totals preserved"
         ) : connected && tab === "Packets" && network?.packetStats === false ? (
           "Packet counters unavailable on this device"
         ) : down.length ? (
@@ -565,15 +569,8 @@ export function Traffic({
             Includes all traffic on the monitored interface. History contains
             daily totals only.
           </p>
-          <button
-            className="manage"
-            onClick={() => {
-              if (window.confirm("Clear daily traffic history?"))
-                setHistory({});
-            }}
-          >
-            Clear history
-          </button>
+          <ConfirmAction label="Clear history" className="manage"
+            message="Clear daily traffic history?" onConfirm={() => setHistory({})} />
         </div>
       )}
     </>

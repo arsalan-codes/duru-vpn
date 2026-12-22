@@ -15,6 +15,7 @@ val tauriProperties = Properties().apply {
 }
 
 android {
+    sourceSets["main"].assets.srcDir("../../../../public/sounds")
     compileSdk = 36
     namespace = "dev.torbor.app"
     defaultConfig {

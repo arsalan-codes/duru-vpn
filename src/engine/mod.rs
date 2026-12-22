@@ -2,6 +2,8 @@ pub mod aether;
 mod auto;
 mod smart;
 pub mod connectivity;
+#[cfg(any(target_os = "android", test))]
+pub mod packet_gate;
 mod quality;
 pub mod bridge_feed;
 pub mod bridge_monitor;
@@ -102,7 +104,7 @@ where F: Future<Output = ()> + Send + 'static,
     // responsive during them so disconnect never has to wait for a probe.
     let automatic = cfg.engine.backend == BackendKind::Auto;
     let (client, bridge_status, bridge_lines) = if automatic {
-        if probe_state.fresh.is_empty() && cfg.bridges.auto_update {
+        if !auto::pinned_bridge(&cfg) && probe_state.fresh.is_empty() && cfg.bridges.auto_update {
             tokio::select! {
                 biased;
                 _ = &mut shutdown => return Ok(()),
@@ -310,16 +312,23 @@ async fn prepare_bridges(
     if lease.is_some() {
         *state = bridges::ProbeState::load(cfg);
     }
-    // Fetch up-to-date bridges from Tor Project Moat / BridgeDB (+ Onionoo)
-    // when auto_update is enabled and the cached feed is missing or stale.
-    // Network failures are non-fatal: built-in and user bridges still work.
-    if cfg.bridges.auto_update && lease.is_some() {
-        if let Err(err) = bridge_feed::update(cfg, state, false).await {
-            warn!(error = %err, "could not refresh the fresh bridge feed; continuing with cached/built-in bridges");
+    // A pinned or recently verified route should not wait on a feed HTTP
+    // timeout. The background monitor will refresh it once connected.
+    let now = unix_now();
+    let mut cands = bridges::candidates(cfg, state);
+    let warm = auto::pinned_bridge(cfg) || cands.iter().any(|entry| {
+        state.records.get(&entry.line).and_then(|history| history.last())
+            .is_some_and(|last| last.ok && now.saturating_sub(last.at) <= bridges::PROBE_TTL_S)
+            && bridges::pt_available(cfg, entry)
+    });
+    if !warm && cfg.bridges.auto_update && lease.is_some() {
+        match bridge_feed::update(cfg, state, false).await {
+            Ok(report) if report.changed => cands = bridges::candidates(cfg, state),
+            Err(err) => warn!(error = %err, "could not refresh bridge feed; using cached/built-in bridges"),
+            _ => {}
         }
     }
 
-    let cands = bridges::candidates(cfg, state);
     if cands.is_empty() {
         anyhow::bail!("bridges are enabled but no bridge lines are available; add a bridge or turn off bridge-only Tor");
     }

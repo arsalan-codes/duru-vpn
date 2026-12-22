@@ -21,6 +21,10 @@ pub struct VpnStatus {
     #[serde(default)]
     pub running: bool,
     #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub sounds: bool,
+    #[serde(default)]
     pub network: Option<serde_json::Value>,
     #[serde(default)]
     pub stopping: bool,
@@ -120,6 +124,7 @@ struct EndState {
 struct Tunnel {
     generation: i64,
     token: tun2proxy::CancellationToken,
+    gate: duru_vpn::engine::packet_gate::PacketGate,
 }
 
 #[derive(Default)]
@@ -205,6 +210,8 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
             tracing::error!("tun2proxy is already running");
             return -1;
         }
+        let gate = duru_vpn::engine::packet_gate::PacketGate::default();
+        let worker_gate = gate.clone();
         let thread_token = token.clone();
         let thread_state = state.clone();
         if let Err(err) = std::thread::Builder::new()
@@ -216,12 +223,16 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
                     .enable_all()
                     .build()
                 {
-                    Ok(runtime) => match runtime.block_on(tun2proxy::general_run_async(
-                        args,
-                        mtu as u16,
-                        false,
-                        thread_token,
-                    )) {
+                    Ok(runtime) => match runtime.block_on(async move {
+                        let mut config = tun::Configuration::default();
+                        config.raw_fd(tun_fd).close_fd_on_drop(false);
+                        let device = tun::create_as_async(&config).map_err(std::io::Error::other)?;
+                        tokio::spawn(tun2proxy::run(
+                            worker_gate.wrap(device), mtu as u16, args, thread_token,
+                        ))
+                        .await?
+                        .map_err(std::io::Error::other)
+                    }) {
                         Ok(sessions) => {
                             tracing::info!("tun2proxy exited after {sessions} session(s)");
                             0
@@ -255,7 +266,7 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
             tracing::error!("cannot start tun2proxy thread: {err}");
             return -3;
         }
-        registry.active = Some(Tunnel { generation, token });
+        registry.active = Some(Tunnel { generation, token, gate });
     }
 
     // Wait for the forwarder to finish. `stop` cancels the token and wakes us.
@@ -328,4 +339,30 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_cancelEngine(
     if let Some(stop) = life.shutdown.take() {
         let _ = stop.send(());
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_setPaused(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    generation: jni::sys::jlong,
+    paused: jni::sys::jboolean,
+) -> jni::sys::jboolean {
+    let registry = lock(&TUNNEL);
+    if let Some(tunnel) = &registry.active {
+        if tunnel.generation == generation && !tunnel.token.is_cancelled() {
+            tunnel.gate.pause(paused != 0);
+            return 1;
+        }
+    }
+    0
+}
+
+pub async fn control<R: Runtime>(
+    app: &tauri::AppHandle<R>, action: &str,
+) -> Result<VpnStatus, String> {
+    handle(app)?
+        .run_mobile_plugin_async("control", serde_json::json!({ "action": action }))
+        .await
+        .map_err(|err| format!("VPN control failed: {err}"))
 }

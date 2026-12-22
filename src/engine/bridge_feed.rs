@@ -215,7 +215,7 @@ async fn onionoo_relays(
     lines.dedup();
     // Stable per-day shuffle so the fresh list rotates without random state.
     let epoch_day = unix_now() / 86_400;
-    lines.sort_by_key(|line| fnv1a(&format!("{epoch_day}:{line}")));
+    lines.sort_by_cached_key(|line| fnv1a(&format!("{epoch_day}:{line}")));
     lines.truncate(limit);
     Ok(lines)
 }
@@ -249,34 +249,44 @@ async fn fetch_from(cfg: &Config, client: &reqwest::Client, moat: &str) -> Fetch
             }
         },
     );
-    let mut raw_lines = Vec::new();
+    let mut raw_lines = [Vec::new(), Vec::new(), Vec::new()];
     match settings {
         Ok((lines, answered_country)) => {
             country = answered_country.or(country);
-            raw_lines.extend(lines.into_iter().map(|line| (line, "bridgedb")));
+            raw_lines[0] = lines;
         }
         Err(err) => fetched.errors.push(err),
     }
     match builtin {
-        Ok(lines) => raw_lines.extend(lines.into_iter().map(|line| (line, "bridgedb"))),
+        Ok(lines) => raw_lines[1] = lines,
         Err(err) => fetched.errors.push(err),
     }
     match relays {
-        Ok(lines) => raw_lines.extend(lines.into_iter().map(|line| (line, "onionoo"))),
+        Ok(lines) => raw_lines[2] = lines,
         Err(err) => fetched.errors.push(err),
     }
 
     let now = unix_now();
     let mut seen = BTreeSet::new();
-    for (raw, source) in raw_lines {
-        let Some(line) = bridges::normalize_line(&raw) else {
+    let mut available = BTreeMap::new();
+    let limit = cfg.bridges.max_fresh.clamp(1, 64);
+    // Interleave independent lists so a long first source cannot consume
+    // the entire cache before seeing the second source or opted-in relays.
+    let longest = raw_lines.iter().map(Vec::len).max().unwrap_or(0);
+    let providers = ["bridgedb", "builtin", "onionoo"];
+    let rows = (0..longest).flat_map(|i| raw_lines.iter().zip(providers)
+        .filter_map(move |(list, source)| list.get(i).map(|raw| (raw, source))));
+    for (raw, source) in rows {
+        let Some(line) = bridges::normalize_line(raw) else {
             continue;
         };
         if !seen.insert(line.clone()) {
             continue;
         }
         let transport = bridges::transport_of(&line);
-        if !transport.is_empty() && bridges::pt_for(cfg, &transport).is_none() {
+        if !*available.entry(transport.clone()).or_insert_with(||
+            transport.is_empty() || bridges::pt_for(cfg, &transport).is_some()
+        ) {
             continue;
         }
         fetched.sources.insert(source.to_owned());
@@ -285,7 +295,7 @@ async fn fetch_from(cfg: &Config, client: &reqwest::Client, moat: &str) -> Fetch
             source: source.to_owned(),
             added_at: now,
         });
-        if fetched.lines.len() >= cfg.bridges.max_fresh.max(1) {
+        if fetched.lines.len() >= limit {
             break;
         }
     }
@@ -305,11 +315,16 @@ fn merge_candidates(
     // Reserve room for recent, proven candidates even when the new feed is
     // full. Drop duplicates and prefer today's results for identical lines.
     let mut seen = BTreeSet::new();
-    let working = state.fresh.iter().filter(|entry| {
-        recently_working(state.records.get(&entry.line).and_then(|history| history.last()), now)
-    }).take(max / 3).cloned();
+    let mut proven: Vec<_> = state.fresh.iter().filter_map(|entry| {
+        let history = state.records.get(&entry.line)?;
+        recently_working(history.last(), now).then(|| (bridges::score(history), entry))
+    }).collect();
+    proven.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    let working = proven.into_iter().take(max / 3).map(|(_, entry)| {
+        incoming.iter().find(|new| new.line == entry.line).unwrap_or(entry).clone()
+    }).collect::<Vec<_>>();
     let mut merged = Vec::with_capacity(max);
-    for entry in working.chain(incoming) {
+    for entry in working.into_iter().chain(incoming) {
         if seen.insert(entry.line.clone()) {
             merged.push(entry);
         }
@@ -376,12 +391,16 @@ pub async fn update(
 
     let max = cfg.bridges.max_fresh.clamp(1, 64);
     let fetched_count = fetched.lines.len();
+    if !cfg.bridges.fetch_relays {
+        state.fresh.retain(|entry| entry.source != "onionoo");
+    }
     state.fresh = merge_candidates(state, fetched.lines, max, now);
     state.feed_at = now;
     state.feed_failed_at = 0;
     state.feed_country = fetched.country;
     state.feed_source = fetched.sources.into_iter().collect::<Vec<_>>().join("+");
-    state.feed_error = None;
+    // A partial success is still usable, but surface missing providers.
+    state.feed_error = (!fetched.errors.is_empty()).then(|| fetched.errors.join("; "));
     state.save(cfg)?;
     info!(
         target: "duru_vpn::engine::bridges",
@@ -419,10 +438,15 @@ mod tests {
                 let count = stream.read(&mut request).await.unwrap();
                 let first_line = String::from_utf8_lossy(&request[..count]);
                 let body = if first_line.starts_with("POST /settings ") {
-                    serde_json::json!({"country":"US","settings":[{},{"bridges":{"bridge_strings":[bridge]}}]})
+                    serde_json::json!({"country":"US","settings":[{},{"bridges":{"bridge_strings":[
+                        bridge, bridge, "192.0.2.2:443 2222222222222222222222222222222222222222",
+                        "192.0.2.3:443 3333333333333333333333333333333333333333"
+                    ]}}]})
                 } else {
                     assert!(first_line.starts_with("GET /builtin "));
-                    serde_json::json!({"vanilla":[bridge]})
+                    serde_json::json!({"vanilla":[
+                        "192.0.2.4:443 4444444444444444444444444444444444444444", bridge
+                    ]})
                 }.to_string();
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -433,20 +457,44 @@ mod tests {
         });
         let mut cfg = Config::default();
         cfg.bridges.fetch_relays = false;
+        cfg.bridges.max_fresh = 3;
         let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
         let fetched = fetch_from(&cfg, &client, &base).await;
         server.await.unwrap();
         assert_eq!(fetched.country.as_deref(), Some("US"));
-        assert_eq!(fetched.lines.len(), 1);
+        assert_eq!(fetched.lines.len(), 3);
+        assert_eq!(fetched.lines[1].source, "builtin");
+        assert!(fetched.lines[2].line.contains("192.0.2.2:"));
         assert!(fetched.errors.is_empty(), "{:?}", fetched.errors);
+    }
+
+    #[test]
+    fn strongest_cached_bridge_survives_and_uses_updated_metadata() {
+        let item = |line: &str, added_at| FreshBridge {
+            line: line.into(), source: "bridgedb".into(), added_at,
+        };
+        let mut state = ProbeState::default();
+        for (line, latency) in [("slow", 1800), ("fast", 90)] {
+            state.fresh.push(item(line, 1));
+            state.record(line, ProbeRecord {
+                ok: true, bootstrap_ms: Some(2000), latency_ms: Some(latency),
+                at: 5, error: None,
+            });
+        }
+        let result = merge_candidates(&state, vec![item("a", 9), item("b", 9), item("fast", 9)], 3, 10);
+        assert_eq!(result[0].line, "fast");
+        assert_eq!(result[0].added_at, 9);
+        assert_eq!(result.len(), 3);
     }
 
     #[test]
     fn new_candidates_do_not_evict_recently_working_cache() {
         let now = 90_000;
         let item = |name: &str| FreshBridge { line: name.to_owned(), source: "bridgedb".to_owned(), added_at: now };
-        let mut state = ProbeState::default();
-        state.fresh = vec![item("working"), item("untested")];
+        let mut state = ProbeState {
+            fresh: vec![item("working"), item("untested")],
+            ..Default::default()
+        };
         state.record("working", ProbeRecord {
             ok: true, bootstrap_ms: Some(5_000), latency_ms: Some(85), error: None, at: now - 60,
         });

@@ -48,6 +48,9 @@ export interface BridgesSnapshot {
 }
 
 export interface BridgeEntry {
+  provider?: string | null;
+  successes?: number;
+  attempts?: number;
   line: string;
   transport: string;
   address: string;
@@ -163,6 +166,8 @@ export type Counters = { name: string; rx: number; tx: number; packets: number; 
 export type LinkInfo = Partial<Counters> & {name: string; label: string; primary:boolean; metered?:boolean; validated?:boolean};
 
 export interface UiState {
+  trafficPaused?: boolean;
+  sounds?: boolean;
   engine: EngineState;
   managed: boolean;
   snapshot: Snapshot | null;

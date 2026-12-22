@@ -1847,6 +1847,20 @@ async fn vpn_stop(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+async fn vpn_control(app: tauri::AppHandle, action: String) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let status = mobile::vpn::control(&app, &action).await?;
+        serde_json::to_value(status).map_err(|err| err.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, action);
+        Err("the Android VPN is not available on this platform".to_owned())
+    }
+}
+
+#[tauri::command]
 async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -2031,6 +2045,7 @@ pub fn run() {
             vpn_start,
             vpn_stop,
             vpn_status,
+            vpn_control,
             list_installed_apps
         ])
         .run(tauri::generate_context!())

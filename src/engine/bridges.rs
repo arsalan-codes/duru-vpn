@@ -23,7 +23,6 @@ use arti_client::config::{
 };
 use arti_client::{BootstrapBehavior, TorClient};
 use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use super::runtime;
 use crate::config::{BridgeMode, Config};
@@ -158,7 +157,9 @@ pub fn candidates(cfg: &Config, state: &ProbeState) -> Vec<Candidate> {
         push(line, Source::User, &mut out);
     }
     for fresh in &state.fresh {
-        push(&fresh.line, Source::Fresh, &mut out);
+        if fresh.source != "onionoo" || cfg.bridges.fetch_relays {
+            push(&fresh.line, Source::Fresh, &mut out);
+        }
     }
     if cfg.bridges.include_builtin {
         for line in BUILTIN_LINES {
@@ -230,11 +231,11 @@ fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
     dirs.push(PathBuf::from("/usr/lib/duru-vpn/pt"));
     dirs.push(PathBuf::from("/usr/libexec/duru-vpn/pt"));
     dirs.push(PathBuf::from("/usr/local/lib/duru-vpn/pt"));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            dirs.push(bin_dir.join("pt"));
-            dirs.push(bin_dir.join("../lib/duru-vpn/pt"));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        dirs.push(bin_dir.join("pt"));
+        dirs.push(bin_dir.join("../lib/duru-vpn/pt"));
     }
     dirs
 }
@@ -372,7 +373,7 @@ impl ProbeState {
 
         let path = Self::path(cfg).with_extension("lock");
         std::fs::create_dir_all(&cfg.paths.data_dir)?;
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true)
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
             .mode(0o600).open(path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
@@ -420,31 +421,36 @@ impl ProbeState {
 /// recent failures and instability sink the score. `None` = never probed.
 pub fn score(records: &[ProbeRecord]) -> Option<i32> {
     let last = records.last()?;
-    let recent: &[ProbeRecord] = if records.len() > 5 {
-        &records[records.len() - 5..]
-    } else {
-        records
-    };
-    let successes = recent.iter().filter(|r| r.ok).count() as f64;
-    let rate = successes / recent.len().max(1) as f64;
-    if last.ok {
-        let mut value = 100.0f64;
-        value -= (last.bootstrap_ms.unwrap_or(60_000) as f64 / 1000.0).min(50.0);
-        value -= (last.latency_ms.unwrap_or(3_000) as f64 / 40.0).min(30.0);
-        value *= 0.5 + 0.5 * rate;
-        let mut streak = 0;
-        for record in records.iter().rev() {
-            if record.ok {
-                streak += 1;
-            } else {
-                break;
-            }
+    // Recency-weighted measurements prevent a single fast result from
+    // masking loss or a highly variable route. Forget obsolete networks.
+    let mut total = 0.;
+    let mut successes = 0.;
+    let mut cost = 0.;
+    let mut jitter = 0.;
+    let mut previous: Option<f64> = None;
+    for (index, r) in records.iter().rev().take(6).enumerate() {
+        if last.at.saturating_sub(r.at) > 7 * PROBE_TTL_S {
+            continue;
         }
-        value += streak.min(5) as f64;
-        Some((value.round() as i32).clamp(1, 100))
-    } else {
-        Some(((rate * 20.0).round() as i32).clamp(0, 20))
+        let weight = 0.75f64.powi(index as i32);
+        total += weight;
+        if r.ok {
+            successes += weight;
+            let latency = r.latency_ms.unwrap_or(3000) as f64;
+            let bootstrap = r.bootstrap_ms.unwrap_or(60_000) as f64;
+            cost += weight * ((bootstrap / 1000.).min(45.) + (latency / 40.).min(30.));
+            if let Some(newer) = previous {
+                jitter += weight * ((newer - latency).abs() / 30.).min(25.);
+            }
+            previous = Some(latency);
+        }
     }
+    let reliability = successes / total;
+    if !last.ok {
+        return Some((reliability * 20.).round() as i32);
+    }
+    let value = 100. - (cost + jitter) / successes - 50. * (1. - reliability);
+    Some((value.round() as i32).clamp(1, 100))
 }
 
 #[derive(Debug, Clone)]
@@ -459,6 +465,7 @@ pub struct Ranked {
 /// transport priority; failures last.
 pub fn rank(cfg: &Config, state: &ProbeState, cands: &[Candidate]) -> Vec<Ranked> {
     let now = unix_now();
+    let mut available = BTreeMap::new();
     let mut ranked: Vec<Ranked> = cands
         .iter()
         .map(|candidate| {
@@ -467,7 +474,8 @@ pub fn rank(cfg: &Config, state: &ProbeState, cands: &[Candidate]) -> Vec<Ranked
                 candidate: candidate.clone(),
                 score: history.and_then(|h| score(h)),
                 last: history.and_then(|h| h.last().cloned()),
-                pt_available: pt_available(cfg, candidate),
+                pt_available: *available.entry(&candidate.transport)
+                    .or_insert_with(|| pt_available(cfg, candidate)),
             }
         })
         .collect();
@@ -630,12 +638,17 @@ pub struct BridgeEntry {
     pub probed_at: Option<u64>,
     /// The bridge the engine would actually use for this configuration.
     pub chosen: bool,
+    pub provider: Option<String>,
+    pub attempts: usize,
+    pub successes: usize,
 }
 
 /// Ranked candidates with their latest probe results.
 pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
     let cands = candidates(cfg, state);
     let ranked = rank(cfg, state, &cands);
+    let providers: BTreeMap<_, _> = state.fresh.iter()
+        .map(|entry| (&entry.line, &entry.source)).collect();
     let chosen = if cfg.engine.backend == crate::config::BackendKind::Auto
         && !super::auto::pinned_bridge(cfg)
     {
@@ -661,6 +674,10 @@ pub fn entries(cfg: &Config, state: &ProbeState) -> Vec<BridgeEntry> {
             error: r.last.as_ref().and_then(|l| l.error.clone()),
             probed_at: r.last.as_ref().map(|l| l.at),
             chosen: chosen.contains(&r.candidate.line),
+            provider: providers.get(&r.candidate.line).map(|name| name.to_string()),
+            attempts: state.records.get(&r.candidate.line).map_or(0, Vec::len),
+            successes: state.records.get(&r.candidate.line)
+                .map_or(0, |history| history.iter().filter(|probe| probe.ok).count()),
             line: r.candidate.line,
         })
         .collect()
@@ -887,7 +904,7 @@ pub(crate) fn linux_tun_running(cfg: &Config) -> bool {
 }
 
 /// Probe one candidate with an isolated Tor client: measure bootstrap
-/// time, then median stream-connect latency to example.com:443.
+/// time, then median stream-connect latency across independent origins.
 pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
     super::install_crypto_provider();
     if !candidate.transport.is_empty() && pt_for(cfg, &candidate.transport).is_none() {
@@ -955,16 +972,22 @@ pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
         Ok(Ok(())) => {}
     }
     let bootstrap_ms = started.elapsed().as_millis() as u64;
-    let mut samples = Vec::new();
-    for _ in 0..3 {
-        let connect_started = Instant::now();
-        let attempt = client.connect(("example.com", 443));
-        match tokio::time::timeout(Duration::from_secs(8), attempt).await {
-            Ok(Ok(_stream)) => samples.push(connect_started.elapsed().as_millis() as u64),
-            Ok(Err(err)) => warn!(error = %err, "bridge probe connect failed"),
-            Err(_) => warn!("bridge probe connect timed out"),
+    // One blocked origin cannot invalidate an otherwise healthy bridge.
+    // Bound the entire stream phase to eight seconds rather than 3 x 8s.
+    let check = |host: &'static str| {
+        let client = &client;
+        async move {
+            let start = Instant::now();
+            let stream = tokio::time::timeout(
+                Duration::from_secs(8), client.connect((host, 443))
+            ).await;
+            matches!(stream, Ok(Ok(_))).then(|| start.elapsed().as_millis() as u64)
         }
-    }
+    };
+    let (a, b, c) = tokio::join!(
+        check("example.com"), check("speed.cloudflare.com"), check("www.torproject.org")
+    );
+    let mut samples: Vec<_> = [a, b, c].into_iter().flatten().collect();
     samples.sort_unstable();
     ProbeRecord {
         ok: samples.len() >= 2,
@@ -1005,7 +1028,7 @@ pub fn needs_probe(state: &ProbeState, cands: &[Candidate], now: u64) -> Vec<Can
             None => true,
             Some(last) if last.ok => now.saturating_sub(last.at) > PROBE_TTL_S,
             Some(last) => {
-                !fresh_ok || now.saturating_sub(last.at) > PROBE_TTL_S.max(FAILED_RETRY_S)
+                !fresh_ok || now.saturating_sub(last.at) >= FAILED_RETRY_S
             }
         })
         .cloned()
@@ -1020,24 +1043,24 @@ pub async fn probe_many(
     state: &mut ProbeState,
     mut progress: impl FnMut(usize, usize, &str, &ProbeRecord),
 ) -> Vec<(String, ProbeRecord)> {
-    use std::sync::Arc;
-    use tokio::sync::Semaphore;
-
-    let semaphore = Arc::new(Semaphore::new(PROBE_CONCURRENCY));
+    // Do not spawn a task or duplicate a potentially large configuration
+    // for every imported line. Keep only the active probes in memory.
+    let cfg = std::sync::Arc::new(cfg.clone());
     let total = cands.len();
+    let mut pending = cands.iter().cloned().enumerate();
     let mut set = tokio::task::JoinSet::new();
-    for (index, candidate) in cands.iter().cloned().enumerate() {
-        let semaphore = semaphore.clone();
-        let cfg = cfg.clone();
-        set.spawn(async move {
-            let _permit = semaphore.acquire().await;
-            let record = probe_one(&cfg, &candidate).await;
-            (index, candidate, record)
-        });
-    }
     let mut results: Vec<Option<(Candidate, ProbeRecord)>> = (0..total).map(|_| None).collect();
     let mut done = 0;
-    while let Some(joined) = set.join_next().await {
+    loop {
+        while set.len() < PROBE_CONCURRENCY {
+            let Some((index, candidate)) = pending.next() else { break };
+            let cfg = cfg.clone();
+            set.spawn(async move {
+                let record = probe_one(&cfg, &candidate).await;
+                (index, candidate, record)
+            });
+        }
+        let Some(joined) = set.join_next().await else { break };
         if let Ok((index, candidate, record)) = joined {
             state.record(&candidate.line, record.clone());
             done += 1;
@@ -1068,6 +1091,19 @@ mod tests {
         "Bridge 192.0.2.10:443 1111111111111111111111111111111111111111";
     const VANILLA_B: &str =
         "Bridge 192.0.2.20:443 2222222222222222222222222222222222222222";
+
+    #[test]
+    fn disabling_relay_feed_also_excludes_cached_relays() {
+        let mut cfg = direct_cfg(&[VANILLA_A]);
+        cfg.bridges.fetch_relays = false;
+        let mut state = ProbeState::default();
+        state.fresh.push(FreshBridge {
+            line: VANILLA_B.into(), source: "onionoo".into(), added_at: 1,
+        });
+        assert_eq!(candidates(&cfg, &state).len(), 1);
+        cfg.bridges.fetch_relays = true;
+        assert_eq!(candidates(&cfg, &state).len(), 2);
+    }
 
     #[test]
     fn transport_parsing() {
@@ -1116,6 +1152,19 @@ mod tests {
         assert!(score(&fast).unwrap() > score(&slow).unwrap());
         assert!(score(&slow).unwrap() > score(&dead).unwrap());
         assert_eq!(score(&[]), None);
+    }
+
+    #[test]
+    fn ranking_penalizes_jitter_and_loss_but_forgets_old_failures() {
+        let sample = |ok, ms, at| ProbeRecord {
+            ok, latency_ms: Some(ms), bootstrap_ms: Some(2000), at, error: None,
+        };
+        let latest = sample(true, 70, 10 * PROBE_TTL_S);
+        let recent = latest.at - 1;
+        let stable = score(&[sample(true, 70, recent), latest.clone()]);
+        assert!(stable > score(&[sample(true, 1300, recent), latest.clone()]));
+        assert!(stable > score(&[sample(false, 0, recent), latest.clone()]));
+        assert_eq!(stable, score(&[sample(false, 0, 1), latest]));
     }
 
     #[test]
@@ -1174,6 +1223,7 @@ mod tests {
         );
         // A fresh good bridge exists, so the recent failure is not retried.
         assert!(needs_probe(&state, &cands, 1_100).is_empty());
+        assert_eq!(needs_probe(&state, &cands, 900 + FAILED_RETRY_S).len(), 1);
         // Once the good result is stale, everything is re-probed.
         assert_eq!(needs_probe(&state, &cands, 1_000 + PROBE_TTL_S + 1).len(), 2);
     }

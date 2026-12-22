@@ -19,6 +19,7 @@ interface DashboardProps {
   onMode: (mode: Settings["backend"]) => void;
   onStart: () => void;
   onStop: () => void;
+  onPause: (action: "pause" | "resume") => void;
   onReconnect: () => void;
   onNewConnection: () => void;
   onTest: () => void;
@@ -38,6 +39,7 @@ export function Dashboard({
   onMode,
   onStart,
   onStop,
+  onPause,
   onReconnect,
   onNewConnection,
   onTest,
@@ -56,18 +58,20 @@ export function Dashboard({
   const readyForAction =
     !stopping && !applying && (info.active || connecting || !settingsPending);
   const active = connected || connecting;
-  const paused = connecting && data.snapshot?.state === "paused";
+  const manual = !!data.trafficPaused && !stopping;
+  const paused = manual || (connecting && data.snapshot?.state === "paused");
+  const options = connected || manual;
   const actions = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    if (!connected) actions.current?.close();
-  }, [connected]);
+    if (!options) actions.current?.close();
+  }, [options]);
   const state = paused ? "paused" : connected ? "connected" : connecting ? "connecting" : "offline";
   const bridge = data.snapshot?.bridges;
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
   const engine = data.snapshot?.backend ?? data.settings.backend;
   const isAether = engine === "aether";
   const autoRoute = data.snapshot?.auto_route;
-  const session = connected
+  const session = connected && !manual
     ? [data.snapshot?.pid, data.snapshot?.started_at, engine, autoRoute].join(
         "/",
       )
@@ -142,7 +146,7 @@ export function Dashboard({
           ? "Connecting"
           : "Disconnected";
   const [details, setDetails] = useState(false);
-  const action = applying
+  const action = manual ? "Resume or disconnect" : applying
     ? "Applying…"
     : stopping
       ? "Disconnecting…"
@@ -151,7 +155,7 @@ export function Dashboard({
         : connected
           ? "Connection options"
           : "Connect";
-  const toggle = connected ? () => actions.current?.showModal() : active ? onStop : onStart;
+  const toggle = options ? () => actions.current?.showModal() : active ? onStop : onStart;
   const choose = (action: () => void) => {
     actions.current?.close();
     action();
@@ -166,15 +170,21 @@ export function Dashboard({
           <header><strong id="connection-options-title">Connection options</strong>
             <button aria-label="Close" onClick={() => actions.current?.close()}>×</button>
           </header>
-          <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
+          {data.mobile && (
+            <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause(manual ? "resume" : "pause"))}>
+              <Icon name={manual ? "play" : "pause"} size={20} />
+              <span>{manual ? "Resume" : "Pause"}<small>{manual ? "Allow traffic through the current tunnel" : "Block VPN traffic and keep the tunnel open"}</small></span>
+            </button>
+          )}
+          {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
             <Icon name="refresh" size={20} /><span>Reconnect<small>Restart with your current settings</small></span>
-          </button>
+          </button>}
           <button className="end-session" onClick={() => choose(onStop)}>
             <Icon name="power" size={20} /><span>Disconnect<small>Stop the current session</small></span>
           </button>
-          <button disabled={!!busy || settingsPending} onClick={() => choose(onNewConnection)}>
+          {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onNewConnection)}>
             <Icon name="route" size={20} /><span>New connection<small>Choose another route or server</small></span>
-          </button>
+          </button>}
         </div>
       </dialog>
       <header className="bar">
@@ -185,7 +195,7 @@ export function Dashboard({
         <button
           className="toggle"
           aria-label={action}
-          aria-haspopup={connected ? "dialog" : undefined}
+          aria-haspopup={options ? "dialog" : undefined}
           disabled={!readyForAction}
           onClick={toggle}
         >
@@ -193,7 +203,7 @@ export function Dashboard({
             {(connecting && !paused) || stopping || applying ? (
               <Spinner size={16} />
             ) : (
-              <Icon name={connected ? "shield" : "chevronRight"} size={17} />
+              <Icon name={manual ? "play" : connected ? "shield" : "chevronRight"} size={17} />
             )}
           </span>
         </button>
@@ -201,7 +211,7 @@ export function Dashboard({
       <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
         <strong aria-live="polite">{status}</strong>
         <span>
-          {connected
+          {manual ? "Traffic blocked · Tap to resume" : connected
             ? (location ? flag(location.country) + " " : "") +
               route +
               " · " +

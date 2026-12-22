@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
+import { useConnectionSounds } from "./sounds";
+import { native, backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
 
 import { useAutomaticFeedback } from "./components/Services";
 import { Titlebar } from "./components/Titlebar";
@@ -25,6 +26,7 @@ type ToastKind = "ok" | "error" | "info";
 export default function App() {
   const [data, setData] = useState<UiState | null>(null);
   useAutomaticFeedback(data);
+  useConnectionSounds(data);
   const [fatal, setFatal] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(() => {
     const hash = window.location.hash.replace("#", "");
@@ -120,8 +122,11 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     let timer = 0;
-
+    let reading = false;
     const tick = async () => {
+      if (reading || !alive) return;
+      window.clearTimeout(timer);
+      reading = true;
       try {
         const epoch = stateEpoch.current;
         const next = await backend.getState(pageRef.current !== "dashboard");
@@ -129,12 +134,18 @@ export default function App() {
       } catch (error) {
         if (alive) setFatal(errorText(error));
       } finally {
-        if (alive) timer = window.setTimeout(() => void tick(), 1200);
+        reading = false;
+        const idle = dataRef.current?.engine === "stopped" && !busyRef.current;
+        const delay = document.hidden ? 8000 : idle ? 3500 : 1200;
+        if (alive) timer = window.setTimeout(tick, delay);
       }
     };
 
+    const wake = () => { if (!document.hidden) void tick(); };
+    document.addEventListener("visibilitychange", wake);
     void tick();
     return () => {
+      document.removeEventListener("visibilitychange", wake);
       alive = false;
       window.clearTimeout(timer);
     };
@@ -160,6 +171,18 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  async function controlVpn(action: "pause" | "resume") {
+    stateEpoch.current++;
+    try {
+      await native("vpn_control", { action });
+    } catch (error) {
+      showToast("error", errorText(error));
+    } finally {
+      stateEpoch.current++;
+      await refresh();
+    }
+  }
 
   const handleCopied = useCallback(
     (ok: boolean) => {
@@ -300,7 +323,7 @@ export default function App() {
       saveRef.current = true;
       stateEpoch.current++;
       const current = dataRef.current;
-      const restart = current?.managed && engineInfo(current).active;
+      const restart = current?.managed && engineInfo(current).active && !current.trafficPaused;
       updateBusy("save");
 
       try {
@@ -314,7 +337,9 @@ export default function App() {
           dirtyRef.current = false;
           setDirty(false);
         }
-        if (restart || (connectRevision.current === revision && draftRevision.current === revision && current?.engine !== "external")) {
+        if (current?.trafficPaused) {
+          showToast("info", "Settings saved for the next connection. The paused tunnel is unchanged.");
+        } else if (restart || (connectRevision.current === revision && draftRevision.current === revision && current?.engine !== "external")) {
           setExit(null);
           setExitError(null);
           try {
@@ -460,6 +485,7 @@ export default function App() {
                 exitError={exitError}
                 onStart={() => void start()}
                 onStop={() => void stop()}
+                onPause={controlVpn}
                 onReconnect={() => void reconnect()}
                 onNewConnection={() => { setSettingsPanel(0); setPage("settings"); }}
                 onTest={() => void test()}
