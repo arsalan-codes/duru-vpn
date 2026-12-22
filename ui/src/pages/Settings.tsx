@@ -23,7 +23,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN"];
 const engines = ["aether","proton","tor","psiphon",...proxyKinds];
 const routes: string[][] = [];
 for (const first of engines) {
@@ -299,7 +299,9 @@ export function SettingsPage({
         <h3>Diagnostics and support</h3>
         {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
-        <p>Duru VPN {data.version}{data.demo && " · Browser preview"}</p>
+        <button className="line" onClick={() => setPanel(16)}>
+          {panels[16]}<span>{data.version}</span><Icon name="chevronRight" size={17}/>
+        </button>
       </nav>}
       {data.error && (
         <Notice title={t("notice.attention")}>{data.error}</Notice>
@@ -314,7 +316,26 @@ export function SettingsPage({
       </div>
       <div className="settings-grid">
         {panel >= 8 && panel <= 10 && <Support key={panel} panel={panel} data={data}/>}
-        {panel >= 12 && <PrivacyPanel panel={panel} draft={draft} patch={onPatch} data={data} rotation={rotation}/>}
+        {panel === 16 && (
+          <section className="card form-card">
+            <div className="card-head">
+              <h2>Duru VPN</h2>
+              <Badge>{data.version}{data.demo && " · Browser preview"}</Badge>
+            </div>
+            <p>Open-source VPN client for Android and Linux. Auto compares available routes using speed, latency and recent failures.</p>
+            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, Xray or sing-box, or chain up to three compatible engines.</p>
+            <div className="path-row">
+              <div>
+                <span className="field-label">Source code · AGPL-3.0-only</span>
+                <code className="path-value">github.com/arsalan-codes/duru-vpn</code>
+              </div>
+              <CopyButton value="https://github.com/arsalan-codes/duru-vpn" label="Copy project link" onResult={onCopied}/>
+            </div>
+            <button className="btn btn-quiet" onClick={() => setPanel(8)}>App Updates</button>
+            <button className="btn btn-quiet" onClick={() => setPanel(9)}>Feedback</button>
+          </section>
+        )}
+        {panel >= 12 && panel <= 15 && <PrivacyPanel panel={panel} draft={draft} patch={onPatch} data={data} rotation={rotation}/>}
         {panel === 7 && <div className="privacy-panel">
           <BypassSwitch settings={draft} patch={onPatch} />
           {data.mobile && draft.bypass_enabled && <div className="app-filter-pills bypass-kind">
