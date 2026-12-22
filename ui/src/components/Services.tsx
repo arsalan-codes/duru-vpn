@@ -415,6 +415,10 @@ export function ProtonLogin({
     return () => { cancelled = true; };
   }, []);
   const servers = state.servers ?? [];
+  const reportedLoads = useMemo(
+    () => state.servers?.filter(server => server.load != null).length ?? 0,
+    [state.servers],
+  );
   const highlighted = index < 0 ? servers.find(s => !s.manual_only) : servers[index];
   const installed = state.installed
     ? servers.find((server) => server.name === state.installed)
@@ -433,16 +437,22 @@ export function ProtonLogin({
       </option>
     )];
   }), [state.servers, needle]);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const act = (action: string, chosen = index) =>
     run(async () => {
+      const refreshing = ["sync", "poll", "guest", "auto"].includes(action);
+      setRefreshFailed(false);
       const s = await native<Login>("proton_account", {
         action,
         index: action === "select" ? servers[chosen].index : 0,
         proxyOnly,
       }).catch(async (error) => {
-        set(
-          await native<Login>("proton_account", { action: "status", index: 0 }),
-        );
+        // Preserve the original error even if the cached status cannot be read.
+        const cached = await native<Login>("proton_account", { action: "status", index: 0 })
+          .catch(() => undefined);
+        if (cached) set(cached);
+        setRefreshFailed(refreshing && (action === "sync" || action === "poll" ||
+          !cached || cached.refreshed_at === state.refreshed_at));
         select(-1);
         throw error;
       });
@@ -479,10 +489,6 @@ export function ProtonLogin({
         can start if direct access fails or proxy-only is checked.
       </p>
       {state.guest && <strong>Guest session</strong>}
-      {!!state.refreshed_at && <small>
-        {servers.length.toLocaleString()} servers · Updated {new Date(state.refreshed_at * 1000).toLocaleString()}
-      </small>}
-      {state.via && <small>Last request via {state.via}</small>}
       {!state.code && !state.signed_in && (
         <>
           <p className="hint">
@@ -527,6 +533,24 @@ export function ProtonLogin({
         >
           {state.code ? "I approved the code" : "Refresh servers"}
         </button>
+      )}
+      {notice}
+      {servers.length > 0 && !busy && (
+        <div className="proton-rank" role="status">
+          <strong>
+            {servers.length.toLocaleString()} servers
+            {refreshFailed || !state.refreshed_at ? " · Saved list" : ""}
+          </strong>
+          {!!state.refreshed_at && <small>
+            Last updated {new Date(state.refreshed_at * 1000).toLocaleString()}
+          </small>}
+          {state.via && <small>Last request via {state.via}</small>}
+          {reportedLoads < servers.length && <small>
+            {reportedLoads === 0
+              ? "Live load unavailable. You can still choose a server or use Automatic."
+              : `Load reported for ${reportedLoads.toLocaleString()} servers.`}
+          </small>}
+        </div>
       )}
       {installedLabel && (
         <div className="proton-config">
@@ -611,7 +635,6 @@ export function ProtonLogin({
       >
         Sign out and remove session profile
       </button>
-      {notice}
     </div>
   );
 }

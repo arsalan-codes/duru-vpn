@@ -155,6 +155,13 @@ fn load_session(cfg: &Config) -> Option<Session> {
             && valid_country(&n.country)
             && n.label.as_deref().is_none_or(valid_label)
     });
+    // Older builds stored 100 for every missing load. Only discard that
+    // placeholder from undated caches, never a current 100% report.
+    if s.refreshed_at == 0 && s.servers.iter().all(|n| n.load == Some(100)) {
+        for server in &mut s.servers {
+            server.load = None;
+        }
+    }
     if let Some(name) = &s.installed {
         if !s.servers.iter().any(|n| &n.name == name) {
             s.installed = None;
@@ -349,7 +356,19 @@ fn online(value: Option<&Value>) -> bool {
     matches!(value, None | Some(Value::Bool(true))) || value.and_then(Value::as_u64) == Some(1)
 }
 
-fn available(data: &Value, tier: u64, defaults: &Value) -> Result<Vec<Server>> {
+fn available(
+    data: &Value,
+    tier: u64,
+    defaults: &Value,
+    previous: &[Server],
+) -> Result<Vec<Server>> {
+    // When a snapshot is missing, keep known manual-only restrictions
+    // until Proton explicitly confirms that automatic selection is allowed.
+    let manual: std::collections::HashSet<_> = previous
+        .iter()
+        .filter(|server| server.manual_only)
+        .map(|server| server.name.as_str())
+        .collect();
     let defaults = parse_ports(defaults).context("Invalid Proton client configuration")?;
     let logicals = data["LogicalServers"]
         .as_array()
@@ -444,7 +463,9 @@ fn available(data: &Value, tier: u64, defaults: &Value) -> Result<Vec<Server>> {
                     .as_f64()
                     .filter(|n| (0.0..=100.0).contains(n))
                     .map(|n| n.round() as u64),
-                manual_only: logical["AutoEligible"] == false,
+                manual_only: logical["AutoEligible"]
+                    .as_bool()
+                    .map_or_else(|| manual.contains(name), |eligible| !eligible),
                 penalty: (logical["StatusReference"]["Penalty"]
                     .as_f64()
                     .unwrap_or(0.)
@@ -649,12 +670,24 @@ async fn directory(c: &reqwest::Client, cfg: &Config, s: &mut Session) -> Result
     )
     .await?;
     directory::apply_status(c, cfg, s, &mut data).await?;
-    let servers = available(
+    install_directory(
+        cfg,
+        s,
         &data,
-        if s.guest { 0 } else { tier },
+        tier,
         &config["DefaultPorts"]["WireGuard"]["UDP"],
-    )?;
-    s.servers = servers;
+    )
+}
+
+fn install_directory(
+    cfg: &Config,
+    s: &mut Session,
+    data: &Value,
+    tier: u64,
+    ports: &Value,
+) -> Result<()> {
+    // Validate the replacement before changing the current selection or cache.
+    s.servers = available(data, if s.guest { 0 } else { tier }, ports, &s.servers)?;
     s.refreshed_at = unix_now();
     // The refreshed directory may no longer contain the installed name.
     if let Some(name) = &s.installed {
@@ -925,7 +958,7 @@ fn tv_identity_matches_proton_tv_child_client() {
 fn filter_plan_and_offline_servers() {
     let node = json!({"Status":1,"Features":16,"Domain":"free.protonvpn.net","EntryIP":"89.187.180.55","X25519PublicKey":STANDARD.encode([1;32])});
     let list = json!({"LogicalServers":[{"Name":"paid","Status":1,"Tier":2,"Features":16,"ExitCountry":"US","City":"New York","Servers":[node]},{"Name":"free","Status":1,"Tier":0,"Features":16,"ExitCountry":"DE","City":"Frankfurt","Servers":[node]},{"Name":"off","Status":0,"Tier":0,"Features":16,"ExitCountry":"US","Servers":[node]}]});
-    let servers = available(&list, 0, &json!([51820])).unwrap();
+    let servers = available(&list, 0, &json!([51820]), &[]).unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].name, "free");
     assert_eq!(servers[0].country, "DE");
@@ -938,7 +971,7 @@ fn directory_without_logical_status_is_accepted() {
     // `StatusReference`; those servers must stay selectable.
     let node = json!({"Status":1,"Domain":"node-us-72.protonvpn.net","EntryIP":"89.187.185.161","X25519PublicKey":STANDARD.encode([3;32]),"Label":"0"});
     let list = json!({"LogicalServers":[{"Name":"US-FREE#46","Tier":0,"Features":16,"ExitCountry":"US","City":"Miami","StatusReference":{"Index":51,"Cost":0,"Penalty":3},"Servers":[node]}]});
-    let servers = available(&list, 0, &json!([443, 88, 1224, 51820, 500, 4500])).unwrap();
+    let servers = available(&list, 0, &json!([443, 88, 1224, 51820, 500, 4500]), &[]).unwrap();
     assert_eq!(servers.len(), 1);
     assert_eq!(servers[0].port, 443);
     assert_eq!(servers[0].domain, "node-us-72.protonvpn.net");
@@ -950,7 +983,7 @@ fn directory_without_logical_status_is_accepted() {
 fn directory_honors_inherited_and_explicit_node_status() {
     let node = json!({"Domain":"node.example","EntryIP":"89.187.185.161","X25519PublicKey":STANDARD.encode([3;32])});
     let mut list = json!({"LogicalServers":[{"Name":"US#1","Tier":0,"Features":16,"ExitCountry":"US","Servers":[node]}]});
-    let read = |list: &Value| available(list, 0, &json!([443]));
+    let read = |list: &Value| available(list, 0, &json!([443]), &[]);
     assert_eq!(read(&list).unwrap()[0].load, None);
     list["LogicalServers"][0]["Servers"][0]["Status"] = json!(false);
     assert!(read(&list).is_err());
@@ -963,17 +996,17 @@ fn directory_honors_inherited_and_explicit_node_status() {
 #[test]
 fn protocol_specific_port_and_ip_take_priority() {
     let mut directory = json!({"LogicalServers":[{"Name":"free","Status":1,"Tier":0,"Features":16,"ExitCountry":"CH","City":"Zurich","Servers":[{"Status":1,"EntryIP":"89.187.180.55","Domain":"vpn.example","X25519PublicKey":STANDARD.encode([1;32]),"EntryPerProtocol":{"WireGuardUDP":{"IPv4":"89.187.180.66","Ports":[443]}}}]}]});
-    let nodes = available(&directory, 0, &json!([51820])).unwrap();
+    let nodes = available(&directory, 0, &json!([51820]), &[]).unwrap();
     assert_eq!(nodes[0].port, 443);
     assert_eq!(nodes[0].ip.to_string(), "89.187.180.66");
     assert_eq!(nodes[0].country, "CH");
     directory["LogicalServers"][0]["Servers"][0]["EntryPerProtocol"]["WireGuardUDP"]["IPv4"] =
         json!("127.0.0.1");
-    assert!(available(&directory, 0, &json!([51820])).is_err());
+    assert!(available(&directory, 0, &json!([51820]), &[]).is_err());
     directory["LogicalServers"][0]["Servers"][0]["EntryPerProtocol"]["WireGuardUDP"]["IPv4"] =
         json!("89.187.180.66");
     directory["LogicalServers"][0]["Servers"][0]["X25519PublicKey"] = json!("not-a-valid-key");
-    assert!(available(&directory, 0, &json!([51820])).is_err());
+    assert!(available(&directory, 0, &json!([51820]), &[]).is_err());
 }
 
 #[test]
@@ -1067,4 +1100,54 @@ fn session_persists_across_restarts_and_clears_on_logout() {
     clear_session(&cfg);
     assert!(load_session(&cfg).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refresh_replaces_only_a_valid_guest_directory_and_preserves_known_restrictions() {
+    let dir = std::env::temp_dir().join(format!("duru-directory-{}", std::process::id()));
+    let mut cfg = Config::default();
+    cfg.paths.data_dir = dir.clone();
+    let mut s: Session = serde_json::from_value(json!({
+        "guest":true,"uid":"guest","token":"test","seed":vec![1;32]
+    }))
+    .unwrap();
+    let node = json!({"EntryIP":"89.187.185.161","Domain":"node.example","X25519PublicKey":STANDARD.encode([1;32])});
+    let logical = |name: &str, tier| json!({"Name":name,"Tier":tier,"Features":16,"ExitCountry":"US","Servers":[node]});
+    let mut data = json!({"LogicalServers":[logical("US-FREE#94",0),logical("US#1",2)]});
+    let ports = json!([443]);
+    data["LogicalServers"][0]["Load"] = json!(100);
+    data["LogicalServers"][0]["AutoEligible"] = json!(false);
+    install_directory(&cfg, &mut s, &data, 2, &ports).unwrap();
+    assert_eq!(s.servers.len(), 1);
+    assert_eq!(load_session(&cfg).unwrap().servers[0].load, Some(100));
+    s.refreshed_at = 0;
+    s.installed = Some("US-FREE#94".into());
+    save_session(&cfg, &s);
+    let mut restored = load_session(&cfg).unwrap();
+    assert_eq!(restored.servers[0].load, None);
+    data["LogicalServers"][0] = logical("US-FREE#94", 0);
+    data["LogicalServers"]
+        .as_array_mut()
+        .unwrap()
+        .push(logical("US-FREE#95", 0));
+    install_directory(&cfg, &mut restored, &data, 2, &ports).unwrap();
+    let saved = load_session(&cfg).unwrap();
+    assert!(saved.refreshed_at > 0);
+    assert_eq!(saved.installed.as_deref(), Some("US-FREE#94"));
+    assert_eq!(saved.servers.len(), 2);
+    assert_eq!(summary(&cfg, &saved)["servers"][0]["name"], "US-FREE#95");
+    let cache = std::fs::read(session_path(&cfg)).unwrap();
+    assert!(
+        install_directory(
+            &cfg,
+            &mut restored,
+            &json!({"LogicalServers":[]}),
+            2,
+            &ports
+        )
+        .is_err()
+    );
+    assert_eq!(restored.servers.len(), 2);
+    assert_eq!(cache, std::fs::read(session_path(&cfg)).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
 }
