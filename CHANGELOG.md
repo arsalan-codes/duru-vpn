@@ -1,5 +1,25 @@
 # Duru VPN changelog
 
+## [0.9.3-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.3-1) · 2026-12-22
+
+### Connection and dashboard
+
+- Pause Android VPN traffic from the notification, resume on the same tunnel or set a five-minute pause. Optional sounds signal connection changes.
+- Inspect download, upload, latency and packet history. Enable Graph Rotation to cycle through available charts every 20 seconds.
+- Improve Auto route selection, Tor bridge management and Proton server refresh when live status data is unavailable.
+
+### Privacy
+
+- Choose Auto DNS, Quad9, Cloudflare, OpenDNS, AdGuard or a custom IPv4 resolver. IP Leak Protection is on by default.
+- Android reports the system kill switch when available. Enable Always-on VPN and Block connections without VPN in Android settings for protection after disconnect.
+- Save bypass selections and opt into local usage-based suggestions. Service bypass requires Android 10+, Auto DNS, exclusion mode and system blocking off. Selected domains use direct DNS and web TCP connections that can reveal your IP.
+
+### Downloads
+
+- Android 8+ arm64-v8a APK, version code 20.
+- Arch Linux x86_64 package.
+- Verify downloads with SHA256SUMS.
+
 ## [0.9.2-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.2-1) · 2026-12-21
 
 ### Connection recovery
