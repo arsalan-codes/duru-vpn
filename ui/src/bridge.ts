@@ -6,6 +6,7 @@ import type {
   ExitCheck,
   InstalledAppsResponse,
   Settings,
+  ShareStatus,
   Snapshot,
   UiState,
   UpdateProgress,
@@ -34,6 +35,7 @@ export interface Backend {
   bridgesProbe(): Promise<BridgeReport>;
   bridgesUpdate(): Promise<BridgeReport>;
   installedApps(): Promise<InstalledAppsResponse>;
+  shareStatus(): Promise<ShareStatus>;
 }
 
 export const isTauri =
@@ -208,6 +210,7 @@ const tauriBackend: Backend = {
   bridgesProbe: () => call<BridgeReport>("bridges_probe"),
   bridgesUpdate: () => call<BridgeReport>("bridges_update"),
   installedApps: () => call<InstalledAppsResponse>("list_installed_apps"),
+  shareStatus: () => call<ShareStatus>("share_status"),
 };
 
 interface VpnStatus {
@@ -344,6 +347,10 @@ const defaultSettings: Settings = {
   prewarm: true,
   exit_country: null,
   socks_listen: "127.0.0.1:19050",
+  share_enabled: false,
+  share_port: 19051,
+  share_username: "duru",
+  share_password: "",
   log_targets: false,
   tun_enabled: false,
   tun_kill_switch: true,
@@ -675,6 +682,17 @@ const mockBackend: Backend = {
         { package: "com.example.bank", label: "Bank", system: false, icon: "" },
         { package: "com.example.notes", label: "Notes", system: false, icon: "" },
         { package: "com.android.settings", label: "Settings", system: true, icon: "" },
+      ],
+    };
+  },
+  async shareStatus() {
+    return {
+      active: Boolean(mockSettings.share_enabled && mockRunning && !mockBooting),
+      port: mockSettings.share_enabled && mockRunning && !mockBooting ? mockSettings.share_port : null,
+      clients: 0,
+      error: null,
+      addresses: [
+        { interface: "wlan0", address: "192.168.1.42", label: "Wi-Fi", primary: true },
       ],
     };
   },

@@ -7,6 +7,7 @@ import { useAutomaticFeedback } from "./components/Services";
 import { Titlebar } from "./components/Titlebar";
 import { Spinner, Toast } from "./components/ui";
 import { engineInfo, errorText, parseListen } from "./format";
+import { sameSettingsExceptShare } from "./pairshare";
 import { Icon } from "./icons";
 import { translate as t } from "./i18n";
 import {
@@ -327,7 +328,15 @@ export default function App() {
       saveRef.current = true;
       stateEpoch.current++;
       const current = dataRef.current;
-      const restart = current?.managed && engineInfo(current).active && !current.trafficPaused;
+      const manager = current?.settings;
+      const shareOnly =
+        Boolean(manager) &&
+        sameSettingsExceptShare(
+          manager as unknown as Record<string, unknown>,
+          draft as unknown as Record<string, unknown>,
+        );
+      const restart =
+        current?.managed && engineInfo(current).active && !current.trafficPaused && !shareOnly;
       updateBusy("save");
 
       try {

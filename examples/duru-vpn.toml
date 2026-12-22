@@ -49,6 +49,15 @@ username = "duru-vpn"
 # password_file = "/run/duru-vpn/socks.password"
 allow_non_loopback = false
 
+[share]
+# Pair & Share: share the active VPN through an authenticated HTTP/SOCKS5
+# proxy for nearby devices on the same Wi-Fi, hotspot or USB tethering link.
+# The app generates the pairing code when sharing is enabled; keep it secret.
+enabled = false
+port = 19051
+username = "duru"
+# password = "ABCD-EFGH-JKLM-NPQR"
+
 [log]
 level = "info"
 log_targets = false

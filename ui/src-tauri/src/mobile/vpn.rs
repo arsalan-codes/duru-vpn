@@ -342,6 +342,17 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_stop(
     -1
 }
 
+/// List Wi-Fi, Ethernet, hotspot and USB-tethering IPv4 addresses for Pair &
+/// Share. Only local interface metadata crosses the bridge.
+pub async fn share_addresses<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<serde_json::Value, String> {
+    handle(app)?
+        .run_mobile_plugin_async("shareAddresses", serde_json::json!({}))
+        .await
+        .map_err(|err| format!("Unable to read local network addresses: {err}"))
+}
+
 pub async fn open<R: Runtime>(app: &tauri::AppHandle<R>, kind: &str, value: &str) -> Result<(), String> {
     let _: serde_json::Value = handle(app)?
         .run_mobile_plugin_async("openExternal", serde_json::json!({"kind":kind,"value":value}))

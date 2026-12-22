@@ -4,6 +4,14 @@ const paths = {
   pause: <path d="M8 5v14M16 5v14" strokeWidth="3" />,
   play: <path d="M6 4v16l13-8Z" />,
   wifi: <><path d="M2 8q10-9 20 0M5 12q7-6 14 0M9 16q3-3 6 0"/><circle cx="12" cy="19" r="1"/></>,
+  share: (
+    <>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+    </>
+  ),
   signal: <path strokeWidth="3" d="M4 20v-3m5 3v-7m5 7V9m5 11V5"/> ,
   menu: <path d="M3 6h18M3 12h18M3 18h18"/>,
   power: (

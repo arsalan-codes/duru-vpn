@@ -304,6 +304,7 @@ pub fn start_engine(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
             let _ = shutdown_rx.await;
         })
         .await;
+        crate::share::stop_after_engine_exit().await;
         let error = outcome.err().map(|err| format!("{err:#}"));
         let mut life = lock(&state.life);
         if life.generation != generation {

@@ -21,6 +21,21 @@ export interface InstalledAppsResponse {
   supported?: boolean;
 }
 
+export interface ShareAddress {
+  interface: string;
+  address: string;
+  label: string;
+  primary: boolean;
+}
+
+export interface ShareStatus {
+  active: boolean;
+  port?: number | null;
+  clients: number;
+  error: string | null;
+  addresses: ShareAddress[];
+}
+
 export type Page = "dashboard" | "settings" | "logs";
 
 export interface TunSnapshot {
@@ -117,6 +132,10 @@ export interface Settings {
   prewarm: boolean;
   exit_country: string | null;
   socks_listen: string;
+  share_enabled: boolean;
+  share_port: number;
+  share_username: string;
+  share_password: string;
   log_targets: boolean;
   tun_enabled: boolean;
   tun_kill_switch: boolean;

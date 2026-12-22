@@ -238,6 +238,92 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun shareAddresses(invoke: Invoke) {
+        Thread({
+            try {
+                val items = org.json.JSONArray()
+                val seen = HashSet<String>()
+                fun add(iface: String, address: String, label: String, primary: Boolean) {
+                    if (address.isBlank()) return
+                    val key = "$iface|$address"
+                    if (!seen.add(key)) return
+                    items.put(JSObject().apply {
+                        put("interface", iface)
+                        put("address", address)
+                        put("label", label)
+                        put("primary", primary)
+                    })
+                }
+                val activeIfaces = HashSet<String>()
+                val manager = activity.getSystemService(android.net.ConnectivityManager::class.java)
+                if (manager != null) {
+                    val active = manager.activeNetwork
+                    for (network in manager.allNetworks) {
+                        val caps = manager.getNetworkCapabilities(network) ?: continue
+                        if (caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) continue
+                        val label = when {
+                            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+                            else -> continue
+                        }
+                        val lp = manager.getLinkProperties(network) ?: continue
+                        val iface = lp.interfaceName ?: label
+                        val isPrimary = network == active
+                        if (isPrimary) activeIfaces.add(iface)
+                        for (link in lp.linkAddresses) {
+                            val address = link.address
+                            if (
+                                address is java.net.Inet4Address &&
+                                !address.isLoopbackAddress &&
+                                !address.isLinkLocalAddress &&
+                                address.isSiteLocalAddress
+                            ) {
+                                val host = address.hostAddress ?: continue
+                                add(iface, host, label, isPrimary)
+                            }
+                        }
+                    }
+                }
+                // Hotspot AP and USB tethering interfaces are not exposed as
+                // internet networks; include their private IPv4 addresses too.
+                val interfaces = java.net.NetworkInterface.getNetworkInterfaces()
+                while (interfaces != null && interfaces.hasMoreElements()) {
+                    val iface = interfaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    val name = iface.name ?: continue
+                    val label = when {
+                        name.startsWith("ap") || name.startsWith("swlan") ||
+                            name.contains("softap", ignoreCase = true) || name.startsWith("br") -> "Hotspot"
+                        name.startsWith("wlan") || name.startsWith("wifi") -> "Wi-Fi"
+                        name.startsWith("eth") -> "Ethernet"
+                        name.startsWith("rndis") || name.startsWith("usb") -> "USB tethering"
+                        else -> continue
+                    }
+                    val addresses = iface.inetAddresses
+                    while (addresses.hasMoreElements()) {
+                        val address = addresses.nextElement()
+                        if (
+                            address is java.net.Inet4Address &&
+                            !address.isLoopbackAddress &&
+                            !address.isLinkLocalAddress &&
+                            address.isSiteLocalAddress
+                        ) {
+                            add(name, address.hostAddress ?: continue, label, name in activeIfaces)
+                        }
+                    }
+                }
+                val payload = JSObject()
+                payload.put("addresses", items)
+                activity.runOnUiThread { invoke.resolve(payload) }
+            } catch (err: Throwable) {
+                activity.runOnUiThread {
+                    invoke.reject("Unable to read local network addresses: ${err.message ?: err}")
+                }
+            }
+        }, "duru-share-addresses").start()
+    }
+
+    @Command
     fun status(invoke: Invoke) {
         invoke.resolve(statusObject())
     }

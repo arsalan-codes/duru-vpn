@@ -7,6 +7,7 @@
 
 #[cfg(target_os = "android")]
 mod mobile;
+mod share;
 mod tools;
 
 use std::collections::VecDeque;
@@ -74,6 +75,13 @@ listen = "127.0.0.1:19050"
 username = "duru-vpn"
 allow_non_loopback = false
 
+[share]
+# Pair & Share: share the active VPN with nearby devices as a local proxy.
+# The app generates the pairing code when sharing is enabled.
+enabled = false
+port = 19051
+username = "duru"
+
 [log]
 level = "info"
 # Log destination hostnames at info level (off for privacy).
@@ -128,6 +136,7 @@ struct Inner {
 struct AppState {
     inner: Arc<Mutex<Inner>>,
     writes: Mutex<()>,
+    share: share::ShareManager,
     #[cfg(not(target_os = "android"))]
     lifecycle: Arc<Mutex<()>>,
 }
@@ -224,6 +233,14 @@ struct Settings {
     #[serde(default)]
     exit_country: Option<String>,
     socks_listen: String,
+    #[serde(default)]
+    share_enabled: bool,
+    #[serde(default = "default_share_port")]
+    share_port: u16,
+    #[serde(default = "default_share_username")]
+    share_username: String,
+    #[serde(default)]
+    share_password: String,
     log_targets: bool,
     tun_enabled: bool,
     tun_kill_switch: bool,
@@ -347,6 +364,14 @@ fn default_bypass_mode() -> String {
     "exclude".to_owned()
 }
 
+fn default_share_port() -> u16 {
+    19051
+}
+
+fn default_share_username() -> String {
+    "duru".to_owned()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -357,6 +382,10 @@ impl Default for Settings {
             prewarm: true,
             exit_country: None,
             socks_listen: "127.0.0.1:19050".to_owned(),
+            share_enabled: false,
+            share_port: default_share_port(),
+            share_username: default_share_username(),
+            share_password: String::new(),
             log_targets: false,
             tun_enabled: false,
             tun_kill_switch: true,
@@ -642,6 +671,23 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         .and_then(toml::Value::as_str)
     {
         settings.socks_listen = listen.to_owned();
+    }
+
+    if let Some(share) = root.get("share") {
+        if let Some(enabled) = share.get("enabled").and_then(toml::Value::as_bool) {
+            settings.share_enabled = enabled;
+        }
+        if let Some(port) = share.get("port").and_then(toml::Value::as_integer) {
+            if let Ok(port) = u16::try_from(port) {
+                settings.share_port = port;
+            }
+        }
+        if let Some(username) = share.get("username").and_then(toml::Value::as_str) {
+            settings.share_username = username.to_owned();
+        }
+        if let Some(password) = share.get("password").and_then(toml::Value::as_str) {
+            settings.share_password = password.to_owned();
+        }
     }
 
     if let Some(targets) = root
@@ -1346,6 +1392,12 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         // An explicitly configured non-loopback address opts in to LAN access.
         socks["allow_non_loopback"] = value(!listen.ip().is_loopback());
 
+        let share = ensure_table(&mut document, "share")?;
+        share["enabled"] = value(settings.share_enabled);
+        share["port"] = value(settings.share_port as i64);
+        share["username"] = value(settings.share_username.trim());
+        share["password"] = value(settings.share_password.trim());
+
         let log = ensure_table(&mut document, "log")?;
         log["log_targets"] = value(settings.log_targets);
 
@@ -1725,35 +1777,44 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 #[tauri::command]
 async fn get_state(state: State<'_, AppState>, include_logs: Option<bool>) -> Result<UiState, String> {
     let inner = state.inner.clone();
-    tauri::async_runtime::spawn_blocking(move || build_state(&inner, include_logs.unwrap_or(false)))
+    let data = tauri::async_runtime::spawn_blocking(move || build_state(&inner, include_logs.unwrap_or(false)))
         .await
-        .map_err(|err| format!("state task failed: {err}"))?
+        .map_err(|err| format!("state task failed: {err}"))??;
+    if matches!(data.engine.as_str(), "stopped" | "error") {
+        share::stop(&state).await;
+    }
+    Ok(data)
 }
 
 #[tauri::command]
 async fn start_engine(state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(target_os = "android")]
-    {
+    let result = {
         let inner = state.inner.clone();
         tauri::async_runtime::spawn_blocking(move || mobile::start_engine(&inner))
             .await
             .map_err(|err| format!("start task failed: {err}"))?
-    }
+    };
     #[cfg(not(target_os = "android"))]
-    {
+    let result = {
         let inner = state.inner.clone();
         let lifecycle = state.lifecycle.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = lock(&lifecycle);
             start_impl(&inner)
         })
-            .await
-            .map_err(|err| format!("start task failed: {err}"))?
+        .await
+        .map_err(|err| format!("start task failed: {err}"))?
+    };
+    if result.is_ok() {
+        share::start_from_config(&state).await;
     }
+    result
 }
 
 #[tauri::command]
 async fn stop_engine(state: State<'_, AppState>) -> Result<(), String> {
+    share::stop(&state).await;
     #[cfg(target_os = "android")]
     {
         mobile::stop_engine(&state.inner).await
@@ -1766,20 +1827,23 @@ async fn stop_engine(state: State<'_, AppState>) -> Result<(), String> {
             let _operation = lock(&lifecycle);
             stop_impl(&inner)
         })
-            .await
-            .map_err(|err| format!("stop task failed: {err}"))?
+        .await
+        .map_err(|err| format!("stop task failed: {err}"))?
     }
 }
 
-#[tauri::command(async)]
-fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
-    let _write = lock(&state.writes);
-    let path = resolve_config()?;
-    write_settings(&path, &settings)?;
-    log_line(
-        &state.inner,
-        format!("settings saved to {}", path.display()),
-    );
+#[tauri::command]
+async fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    {
+        let _write = lock(&state.writes);
+        let path = resolve_config()?;
+        write_settings(&path, &settings)?;
+        log_line(
+            &state.inner,
+            format!("settings saved to {}", path.display()),
+        );
+    }
+    share::sync_after_settings(&state).await;
     Ok(())
 }
 
@@ -1922,6 +1986,14 @@ async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> 
 }
 
 #[tauri::command]
+async fn share_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<share::ShareStatusView, String> {
+    Ok(share::status(&app, &state).await)
+}
+
+#[tauri::command]
 async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -2052,6 +2124,7 @@ pub fn run() {
         .manage(AppState {
             inner,
             writes: Mutex::new(()),
+            share: share::manager().clone(),
             #[cfg(not(target_os = "android"))]
             lifecycle: Arc::new(Mutex::new(())),
         })
@@ -2094,6 +2167,7 @@ pub fn run() {
             vpn_status,
             vpn_control,
             vpn_privacy,
+            share_status,
             list_installed_apps
         ])
         .run(tauri::generate_context!())
@@ -2164,6 +2238,10 @@ mod tests {
             prewarm: false,
             exit_country: Some("nl".to_owned()),
             socks_listen: "127.0.0.1:19050".to_owned(),
+            share_enabled: true,
+            share_port: 19055,
+            share_username: "pair".to_owned(),
+            share_password: "ABCD-EFGH-JKLM-NPQR".to_owned(),
             log_targets: true,
             tun_enabled: true,
             tun_kill_switch: false,
@@ -2228,6 +2306,14 @@ mod tests {
         assert_eq!(read.bypass_mode, "only");
         assert_eq!(parsed["tun"]["bypass_mode"].as_str(), Some("only"));
         assert_eq!(read.socks_listen, "127.0.0.1:19050");
+        assert!(read.share_enabled);
+        assert_eq!(read.share_port, 19055);
+        assert_eq!(read.share_username, "pair");
+        assert_eq!(read.share_password, "ABCD-EFGH-JKLM-NPQR");
+        assert_eq!(parsed["share"]["enabled"].as_bool(), Some(true));
+        assert_eq!(parsed["share"]["port"].as_integer(), Some(19055));
+        assert_eq!(parsed["share"]["username"].as_str(), Some("pair"));
+        assert_eq!(parsed["share"]["password"].as_str(), Some("ABCD-EFGH-JKLM-NPQR"));
         assert!(read.log_targets);
         assert!(read.tun_enabled);
         assert!(!read.tun_kill_switch);
@@ -2279,12 +2365,16 @@ mod tests {
         assert!(write_settings(&path, &cleared).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), valid);
 
+        // Non-loopback upstream is allowed only after Pair & Share is off.
         cleared.backend = "auto".to_owned();
+        assert!(write_settings(&path, &cleared).is_err());
+        cleared.share_enabled = false;
         write_settings(&path, &cleared).unwrap();
         let raw = fs::read_to_string(&path).unwrap();
         let config: toml::Value = toml::from_str(&raw).unwrap();
         assert_eq!(settings_from(Some(&config)).backend, "auto");
         assert_eq!(config["socks"]["allow_non_loopback"].as_bool(), Some(true));
+        assert_eq!(config["share"]["enabled"].as_bool(), Some(false));
 
         let _ = fs::remove_dir_all(&dir);
     }

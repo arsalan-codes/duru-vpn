@@ -1,5 +1,13 @@
 # Duru VPN changelog
 
+## Unreleased
+
+### Pair & Share
+
+- Add **Settings → Sharing → Pair & Share** to share the active VPN connection with nearby devices as an authenticated local HTTP and SOCKS5 proxy.
+- Show a QR proxy link, copyable HTTP/SOCKS5 links, Wi-Fi/hotspot/Ethernet/USB-tethering addresses, a pairing code with rotation, port selection and active connection count.
+- Relay shared sessions through the loopback VPN proxy, block local/private destinations, cap concurrent sessions and stop sharing when the VPN disconnects.
+
 ## [0.9.3-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.3-1) · 2026-12-22
 
 ### Connection and dashboard

@@ -40,6 +40,7 @@ For a multi-hop route, select **Chain** and choose engines from entry to exit, s
 - **Pause** blocks tunneled traffic on Android while keeping the session open. Resume manually or after five minutes.
 - **DNS Service** offers virtual DNS, Quad9, Cloudflare, OpenDNS, AdGuard and a custom IPv4 resolver.
 - **Bypass** excludes Android apps, selected web services or Linux network ranges. Direct connections can reveal your IP. [Check service requirements](docs/guide.md#privacy-and-dashboard-settings).
+- **Pair & Share** shares the active VPN with nearby devices on the same Wi-Fi or hotspot through an authenticated local HTTP/SOCKS5 proxy with a QR pairing code. [Setup and security notes](docs/guide.md#pair--share-local-proxy-sharing).
 - **Internet Kill Switch** uses Android’s *Always-on VPN* and *Block connections without VPN*. On Linux, nftables protects the active System Tunnel until you disconnect.
 
 The screenshots use sample traffic. Usage-based bypass suggestions stay on the device. Optional feedback publishes diagnostic summaries to a public GitHub issue. [Review what gets shared](docs/guide.md#accounts-updates-and-support) before enabling it.

@@ -20,6 +20,7 @@ pub mod proton;
 mod chain;
 pub mod runtime;
 mod sidecar;
+pub mod share;
 pub mod socks;
 pub mod status;
 pub mod tun;

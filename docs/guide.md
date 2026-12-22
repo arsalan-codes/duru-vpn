@@ -242,6 +242,24 @@ To schedule maintenance on a headless machine, run `duru-vpn bridges --daily --c
 
 **Bypass → Services** on Android 10+ sends web TCP traffic on ports 80 and 443 for selected domains and subdomains directly, exposing your IP and DNS queries for those names. This requires Auto DNS, Bypass selected mode and Android lockdown off. Reconnect after changing lockdown. The service list uses names from virtual DNS, so shared IPs, QUIC and names hidden by encrypted DNS do not independently trigger an exclusion. Some sites depend on other domains. The dashboard counts packets at the TUN, including these service requests. Whole-app exclusions skip the TUN entirely.
 
+## Pair & Share (local proxy sharing)
+
+**Settings → Sharing → Pair & Share** shares the active VPN connection with nearby devices on the same Wi-Fi, hotspot or USB tethering network. It is off by default. Enabling it generates a 16-character pairing code (80 bits) and opens one LAN port (default `19051`) that accepts both **HTTP** (`CONNECT` and plain HTTP) and **SOCKS5** proxy clients. The panel shows a QR code plus copyable proxy links, the local address and port, username, pairing code, and the number of active shared connections. Devices can select among available Wi-Fi, hotspot, Ethernet and USB-tethering addresses. **New pairing code** rotates the secret immediately; connected devices must re-enter the new code.
+
+How it works:
+
+- One TCP port autodetects SOCKS5 (`0x05`) or HTTP on the first byte. Every session must authenticate: SOCKS5 uses RFC 1929 username/password; HTTP uses `Proxy-Authorization: Basic`.
+- Authenticated requests are relayed through the engine's loopback SOCKS listener (`127.0.0.1:<socks port>`), so shared devices use the active route (Aether, Proton, Tor and chains all work) and never get a direct fallback if the tunnel is unavailable.
+- Plain HTTP proxy requests are rewritten to origin-form requests with `Connection: close`; proxy headers are stripped. HTTPS and arbitrary TCP use `CONNECT`.
+- Loopback, private (`10/8`, `172.16/12`, `192.168/16`), link-local, CGNAT, multicast, documentation and other non-public destinations are blocked before connecting to upstream. Single-label, `.local` and `.localhost` hostnames are rejected too.
+- Up to 64 concurrent sessions are allowed. Handshakes time out after 15 seconds. Credentials are compared in constant time.
+- Pair & Share starts and stops with the VPN. Changing only Pair & Share settings (toggle, port, pairing code) updates the LAN listener without restarting the VPN. The **Proxy port** field can use any port from 1024 to 65535 and is saved in `[share] port`; the pairing code is stored in `[share] password` in the private config file.
+- On Android the app already has local-network access at target SDK 36 (`INTERNET` grants it implicitly); Android 17's `ACCESS_LOCAL_NETWORK` runtime permission is not needed until the app targets SDK 37. Sharing requires the app process to remain alive, which the foreground VPN service provides.
+
+Security notes: the local proxy protocol itself is not encrypted between the sharing phone and nearby devices, and HTTP Basic / SOCKS5 credentials cross the local network inside the proxy handshake. Use Pair & Share only on trusted Wi-Fi or a hotspot you control, and rotate the pairing code when someone should lose access. Anyone with the QR code or pairing code can use your VPN while sharing is on. The proxied client can see the destination it requests; the sharing device does not inspect or log destinations (hostnames are forwarded to the VPN exit and target logging stays off unless `log.log_targets` is enabled).
+
+Pause on Android gates traffic through the TUN device; an explicit local proxy client such as Pair & Share stays outside that packet gate, just like the loopback SOCKS listener. Disconnect the VPN or turn Pair & Share off to stop sharing immediately.
+
 ## Android
 
 The Android build produces `duru-vpn-0.9.3-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
@@ -332,6 +350,9 @@ See [`examples/duru-vpn.toml`](../examples/duru-vpn.toml). Notable options:
 | `tor.connect_attempts` | Failover attempts across lanes |
 | `tor.prewarm` | Build one circuit per lane at startup |
 | `socks.password_file` | Require SOCKS username/password auth |
+| `share.enabled` | Pair & Share: open the authenticated LAN HTTP/SOCKS5 proxy while connected |
+| `share.port` | Pair & Share LAN port (default 19051, differs from `socks.listen`) |
+| `share.username` / `share.password` | Pair & Share credentials; the app generates the pairing code |
 | `log.log_targets` | Log destination hostnames (off by default) |
 | `tun.enabled` | Route the system's TCP traffic through a TUN device |
 | `tun.kill_switch` | Fail-closed nftables kill switch (default on) |
