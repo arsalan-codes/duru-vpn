@@ -1,4 +1,3 @@
-import { Logo } from "../icons";
 import { country, flag, type ExitLocation } from "../countries";
 import { native } from "../components/Services";
 import { useState, useEffect, useRef } from "react";
@@ -10,6 +9,8 @@ import type { Translate } from "../i18n";
 import type { Busy, ExitCheck, Settings, UiState } from "../types";
 
 interface DashboardProps {
+  visible: boolean;
+  rotate: boolean;
   t: Translate;
   data: UiState;
   busy: Busy;
@@ -30,6 +31,8 @@ interface DashboardProps {
 }
 
 export function Dashboard({
+  visible,
+  rotate,
   t,
   data,
   busy,
@@ -76,31 +79,60 @@ export function Dashboard({
         "/",
       )
     : "";
-  const [location, setLocation] = useState<ExitLocation | null>(null);
+  const [trace, setTrace] = useState<{ session: string; value: ExitLocation } | null>(null);
+  const location = trace?.session === session ? trace.value : null;
+  const [latencyOpen, setLatencyOpen] = useState(false);
+  const [traceFailed, setTraceFailed] = useState(false);
+  const lastTrace = useRef(0);
+  const measuring = visible && latencyOpen;
   useEffect(() => {
-    setLocation(null);
-    if (!session || data.demo) return;
+    lastTrace.current = 0;
+    setTrace(null);
+    setTraceFailed(false);
+  }, [session]);
+
+  // Share one Cloudflare trace between the header and the latency graph.
+  // Manual exit checks use another origin and stay out of this series.
+  useEffect(() => {
+    if (!session || data.demo || !visible) return;
     let cancelled = false;
     let timer = 0;
+    let reading = false;
+    const interval = measuring ? 6000 : 300000;
     async function refresh() {
-      let delay = 300000;
-      if (document.visibilityState === "hidden") delay = 15000;
-      else
-        try {
-          const value = await native<ExitLocation>("exit_location");
-          if (!cancelled) setLocation(value);
-        } catch {
-          if (!cancelled) setLocation(null);
-          delay = 60000;
+      if (cancelled || reading || document.hidden) return;
+      window.clearTimeout(timer);
+      const left = lastTrace.current + interval - performance.now();
+      if (lastTrace.current && left > 0) {
+        timer = window.setTimeout(refresh, left);
+        return;
+      }
+      reading = true;
+      try {
+        const value = await native<ExitLocation>("exit_location");
+        if (!cancelled) {
+          lastTrace.current = performance.now();
+          setTrace({ session, value });
+          setTraceFailed(false);
         }
-      if (!cancelled) timer = window.setTimeout(refresh, delay);
+      } catch {
+        if (!cancelled) {
+          setTraceFailed(true);
+          setTrace(null);
+        }
+      } finally {
+        reading = false;
+        if (!cancelled) timer = window.setTimeout(refresh, Math.min(interval, 60000));
+      }
     }
     void refresh();
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [session, data.demo, exit]);
+  }, [session, data.demo, measuring, visible]);
 
   const route =
     engine === "chain"
@@ -191,7 +223,7 @@ export function Dashboard({
         <button aria-label="Settings" onClick={onOpenSettings}>
           <Icon name="menu" size={24} />
         </button>
-        <span className="brand"><Logo size={27} />Duru VPN</span>
+        <span className="brand">Duru VPN</span>
         <button
           className="toggle"
           aria-label={action}
@@ -231,6 +263,9 @@ export function Dashboard({
         <Notice title="Connection needs attention">{data.error}</Notice>
       )}
       <Traffic
+        rotate={rotate && visible}
+        onLatencyOpen={setLatencyOpen}
+        traceFailed={traceFailed}
         data={data}
         connected={connected}
         location={location}

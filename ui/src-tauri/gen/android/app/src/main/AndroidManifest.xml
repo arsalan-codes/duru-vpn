@@ -10,6 +10,9 @@
     <!-- Required for the App Bypass picker to list installed applications. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
+    <!-- Optional, only queried on request for local Bypass Suggestions. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 

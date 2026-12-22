@@ -1,4 +1,24 @@
-import type { Counters } from "./types";
+import type { Counters, LinkInfo, TunSnapshot, UiState } from "./types";
+
+export function hasStats(link: LinkInfo): link is LinkInfo & Counters {
+  return link.available !== false && link.rx != null && link.tx != null && link.packets != null;
+}
+
+// Linux counts packets from the kernel's perspective: TX on a TUN is
+// outbound from apps, RX is inbound from the userspace forwarder.
+export function desktopCounters(
+  network: UiState["network"], tun: TunSnapshot | null | undefined, sampledAt: number,
+): UiState["network"] {
+  if (!network) return network;
+  const interfaces = network.interfaces?.map(link => ({
+    ...link, sampledAt, tunnel: !!tun?.active && link.name === tun.name,
+  }));
+  if (!tun?.active || !tun.name) return { ...network, sampledAt, interfaces };
+  const tunnel = interfaces?.find(link => link.tunnel);
+  return tunnel && hasStats(tunnel)
+    ? { ...tunnel, interfaces }
+    : { name: tun.name, tunnel: true, available: false, rx: 0, tx: 0, packets: 0, interfaces };
+}
 
 export type Reading = Counters & { at: number };
 export type Totals = {
@@ -14,10 +34,12 @@ export function delta(prev: Reading | null, next: Reading) {
   if (
     !prev ||
     prev.name !== next.name ||
+    prev.counterId !== next.counterId ||
     next.at <= prev.at ||
     next.rx < prev.rx ||
     next.tx < prev.tx ||
-    next.packets < prev.packets
+    next.packets < prev.packets ||
+    next.packetStats !== prev.packetStats
   )
     return null;
   const seconds = (next.at - prev.at) / 1000;
@@ -27,7 +49,8 @@ export function delta(prev: Reading | null, next: Reading) {
     rx,
     tx,
     packets: next.packets - prev.packets,
-    perSecond: Math.round((next.packets - prev.packets) / seconds),
+    perSecond: (next.packets - prev.packets) / seconds,
+    seconds,
     dropped: Math.max(0, (next.dropped ?? 0) - (prev.dropped ?? 0)),
     at: next.at,
     down: rx / seconds,
@@ -111,12 +134,44 @@ export function sampleCounters(previous: Reading | null, next: Reading | null) {
   )
     return { baseline: previous, point: null, reset: false };
   if (
-    previous?.name === next.name &&
-    next.at - previous.at < 350 &&
-    next.at >= previous.at
+    previous?.name === next.name && previous.counterId === next.counterId &&
+    next.at - previous.at < 350
   )
     return { baseline: previous, point: null, reset: false };
-  const point =
-    previous && next.at - previous.at <= 15000 ? delta(previous, next) : null;
+  // Android identifies each TUN instance. After a sleep, keep its measured
+  // byte delta for totals only. Unidentified interfaces may have been reused.
+  const continuous = previous && (next.counterId != null || next.at - previous.at <= 15000);
+  const point = continuous ? delta(previous, next) : null;
   return { baseline: next, point, reset: !point };
+}
+
+// Retain byte totals through background throttling but never draw the average
+// over a suspended interval as if it were the current transfer rate.
+export type TrafficPoint = NonNullable<ReturnType<typeof delta>>;
+export type PlotPoint = { at: number; value: number; second?: number };
+export const MAX_SAMPLE_MS = 4000;
+
+export function timeWindow(samples: PlotPoint[], now: number, maxGap = MAX_SAMPLE_MS) {
+  const values = samples.filter(p =>
+    p.at >= now - 60_000 && p.at <= now && Number.isFinite(p.value) && p.value >= 0 &&
+    (p.second == null || (Number.isFinite(p.second) && p.second >= 0))
+  );
+  const span = now - (values[0]?.at ?? now);
+  const duration = span <= 15_000 ? 15_000 : span <= 30_000 ? 30_000 : 60_000;
+  const max = values.reduce((n, p) => Math.max(n, p.value, p.second ?? 0), 1);
+  // Rounded scale steps keep labels readable without cropping bursts.
+  const unit = 10 ** Math.floor(Math.log10(max));
+  const ceiling = ([1, 1.5, 2, 3, 5, 7.5, 10].find(n => n * unit >= max) ?? 10) * unit;
+  const points = values.map(p => ({ ...p, x: 1 - (now - p.at) / duration }));
+  const segments: (typeof points)[] = [];
+  points.forEach((point, i) => {
+    if (!i || point.at - points[i - 1].at > maxGap) segments.push([]);
+    segments[segments.length - 1].push(point);
+  });
+  return { duration, ceiling, points, segments };
+}
+
+export function lossSummary(results: boolean[]) {
+  const missed = results.filter(ok => !ok).length;
+  return { missed, percent: results.length ? Math.round(100 * missed / results.length) : null };
 }

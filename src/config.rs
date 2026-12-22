@@ -28,6 +28,9 @@ pub struct Config {
     pub engine: EngineConfig,
     #[serde(skip)]
     pub(crate) upstream: Option<SocketAddr>,
+    /// Runtime-only endpoints needed by pluggable transports.
+    #[serde(skip)]
+    pub(crate) bridge_routes: Vec<String>,
     #[serde(skip)]
     pub(crate) mark_chain_entry: bool,
     #[serde(skip)]
@@ -515,6 +518,12 @@ pub struct TunConfig {
     pub dns_addr: IpAddr,
     /// IPv4 prefix for fake-IP answers in "virtual" mode.
     pub virtual_dns_pool: String,
+    /// Disable all user split routes without forgetting the list.
+    pub bypass_enabled: bool,
+    /// Names in the shipped Android service catalog.
+    pub bypass_services: Vec<String>,
+    /// Guard the tunnel against unintended direct network access.
+    pub ip_leak_protection: bool,
     /// Extra destinations (IP or CIDR) that bypass the tunnel.
     pub bypass: Vec<String>,
     /// Android package IDs selected for per-app split tunneling.
@@ -540,6 +549,9 @@ impl Default for TunConfig {
             dns: TunDns::Virtual,
             dns_addr: IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
             virtual_dns_pool: "198.18.0.0/15".to_owned(),
+            bypass_enabled: true,
+            bypass_services: Vec::new(),
+            ip_leak_protection: true,
             bypass: Vec::new(),
             bypass_apps: Vec::new(),
             bypass_mode: AppBypassMode::Exclude,
@@ -552,6 +564,15 @@ impl Default for TunConfig {
 }
 
 impl TunConfig {
+    /// A disabled allowlist must become full-tunnel, never an empty allowlist.
+    pub fn android_routing(&self) -> (AppBypassMode, &[String]) {
+        if self.bypass_enabled {
+            (self.bypass_mode, &self.bypass_apps)
+        } else {
+            (AppBypassMode::Exclude, &[])
+        }
+    }
+
     /// User-configured bypass ranges, parsed.
     pub fn parsed_bypass(&self) -> Result<Vec<IpCidr>> {
         self.bypass
@@ -673,6 +694,15 @@ impl Config {
             bail!("tun.name must be 1-15 characters of ASCII letters, digits, '-', '_' or '.'");
         }
 
+        if !tun.bypass_services.is_empty() {
+            let catalog: BTreeMap<String, Vec<String>> =
+                serde_json::from_str(include_str!("engine/services.json"))?;
+            tun.bypass_services.sort();
+            tun.bypass_services.dedup();
+            if tun.bypass_services.iter().any(|name| !catalog.contains_key(name)) {
+                bail!("Unknown service in tun.bypass_services");
+            }
+        }
         let mut apps: Vec<String> = Vec::new();
         for raw in std::mem::take(&mut tun.bypass_apps) {
             let name = raw.trim();
@@ -704,9 +734,16 @@ impl Config {
             bail!("tun.dns_addr must be set when tun.dns is not \"virtual\"");
         }
 
+        if tun.dns == TunDns::OverTcp
+            && (tun.dns_addr.is_loopback() || tun.dns_addr.is_multicast()
+                || matches!(tun.dns_addr, IpAddr::V4(ip) if ip.is_broadcast() || ip.octets()[0] == 0))
+        {
+            bail!("Choose a unicast DNS server outside the local device");
+        }
+
         // A bypass range wins over the tunnel route, so it must not swallow
         // the fake-IP pool.
-        if tun.dns == TunDns::Virtual {
+        if tun.bypass_enabled && tun.dns == TunDns::Virtual {
             let mut ranges: Vec<IpCidr> = user_bypass;
             if tun.bypass_lan {
                 ranges.extend(
@@ -1031,6 +1068,25 @@ aether_peer = "--help"
         assert_eq!(safe.socks.password.as_deref(), Some("<redacted>"));
         assert_eq!(safe.socks.username, "alice");
         assert_eq!(cfg.socks.password.as_deref(), Some("super-secret"));
+    }
+
+    #[test]
+    fn privacy_defaults_and_disabled_allowlist_are_safe() {
+        let mut cfg = Config::default();
+        assert!(cfg.tun.bypass_enabled && cfg.tun.ip_leak_protection);
+        cfg.tun.bypass_mode = AppBypassMode::Only;
+        cfg.tun.bypass_apps.push("com.example.app".into());
+        cfg.tun.bypass_enabled = false;
+        assert_eq!(cfg.tun.android_routing(), (AppBypassMode::Exclude, &[][..]));
+        cfg.tun.bypass_enabled = true;
+        assert_eq!(cfg.tun.android_routing(), (AppBypassMode::Only, cfg.tun.bypass_apps.as_slice()));
+        cfg.tun.dns = TunDns::OverTcp;
+        for addr in ["127.0.0.1", "0.0.0.0", "224.1.1.1", "::1"] {
+            cfg.tun.dns_addr = addr.parse().unwrap();
+            assert!(cfg.validate_tun().is_err());
+        }
+        cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
+        cfg.validate_tun().unwrap();
     }
 
     #[test]

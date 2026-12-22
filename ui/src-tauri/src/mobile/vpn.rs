@@ -27,6 +27,12 @@ pub struct VpnStatus {
     #[serde(default)]
     pub network: Option<serde_json::Value>,
     #[serde(default)]
+    pub lockdown: Option<bool>,
+    #[serde(default)]
+    pub dns: Option<String>,
+    #[serde(default)]
+    pub guarded: Option<bool>,
+    #[serde(default)]
     pub stopping: bool,
     #[serde(default)]
     pub error: Option<String>,
@@ -52,7 +58,11 @@ fn handle<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PluginHandle<R>, Stri
 pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, String> {
     let config = super::super::load_engine_config()?;
     let port = config.socks.listen.port();
-    let apps = config.tun.bypass_apps.clone();
+    let (mode, apps) = config.tun.android_routing();
+    // Android never enabled direct DNS. Keep legacy desktop configurations
+    // on virtual DNS unless the user specifically selected a tunnel resolver.
+    let resolver = (config.tun.dns == duru_vpn::config::TunDns::OverTcp)
+        .then(|| config.tun.dns_addr.to_string()).unwrap_or_default();
     // The Android service renders a live notification that shows the active
     // route and engine details. Pass the configured engine summary (the
     // dynamic runtime state is read from the engine status file).
@@ -71,6 +81,11 @@ pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, S
         "psiphon_region": config.engine.psiphon_region,
         "psiphon_protocol": config.engine.psiphon_protocol,
         "socks": config.socks.listen.to_string(),
+        "resolver": resolver,
+        "guarded": config.tun.ip_leak_protection,
+        "services": if config.tun.bypass_enabled && mode.as_str() == "exclude" && resolver.is_empty() {
+            config.tun.bypass_services.join("\n")
+        } else { String::new() },
         "status_path": status_path.to_string_lossy(),
     });
     handle(app)?
@@ -79,7 +94,7 @@ pub async fn start<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, S
             serde_json::json!({
                 "socks_port": port,
                 "apps": apps,
-                "mode": config.tun.bypass_mode.as_str(),
+                "mode": mode.as_str(),
                 "engine": engine.to_string(),
             }),
         )
@@ -125,6 +140,7 @@ struct Tunnel {
     generation: i64,
     token: tun2proxy::CancellationToken,
     gate: duru_vpn::engine::packet_gate::PacketGate,
+    block_direct: tun2proxy::CancellationToken,
 }
 
 #[derive(Default)]
@@ -153,14 +169,20 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// clean exit, a negative value otherwise.
 #[no_mangle]
 pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
-    _env: jni::JNIEnv<'_>,
+    mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
     tun_fd: jni::sys::jint,
     socks_port: jni::sys::jint,
     mtu: jni::sys::jint,
     generation: jni::sys::jlong,
+    resolver: jni::objects::JString<'_>,
+    services: jni::objects::JString<'_>,
 ) -> jni::sys::jint {
     let mtu = mtu.max(1280);
+    let Ok(names) = env.get_string(&services) else { return -2 };
+    let services: Vec<String> = String::from(names).lines().map(String::from).collect();
+    let Ok(address) = env.get_string(&resolver) else { return -2 };
+    let address: String = address.into();
     let tokens = [
         "tun2proxy".to_owned(),
         "--tun-fd".to_owned(),
@@ -170,14 +192,16 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
         "--proxy".to_owned(),
         format!("socks5://127.0.0.1:{socks_port}"),
         "--dns".to_owned(),
-        "virtual".to_owned(),
+        if address.is_empty() { "virtual" } else { "over-tcp" }.to_owned(),
+        "--dns-addr".to_owned(),
+        if address.is_empty() { "10.111.222.2".to_owned() } else { address },
         "--mtu".to_owned(),
         mtu.to_string(),
         "--ipv6-enabled".to_owned(),
         "--verbosity".to_owned(),
         "info".to_owned(),
     ];
-    let args = match tun2proxy::Args::try_parse_from(tokens.iter().map(String::as_str)) {
+    let mut args = match tun2proxy::Args::try_parse_from(tokens.iter().map(String::as_str)) {
         Ok(args) => args,
         Err(err) => {
             tracing::error!("invalid tun2proxy arguments: {err}");
@@ -212,6 +236,8 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
         }
         let gate = duru_vpn::engine::packet_gate::PacketGate::default();
         let worker_gate = gate.clone();
+        let block_direct = token.child_token();
+        let policy_token = block_direct.clone();
         let thread_token = token.clone();
         let thread_state = state.clone();
         if let Err(err) = std::thread::Builder::new()
@@ -224,6 +250,9 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
                     .build()
                 {
                     Ok(runtime) => match runtime.block_on(async move {
+                        duru_vpn::engine::service_bypass::install(
+                            &mut args, &services, policy_token,
+                        ).await?;
                         let mut config = tun::Configuration::default();
                         config.raw_fd(tun_fd).close_fd_on_drop(false);
                         let device = tun::create_as_async(&config).map_err(std::io::Error::other)?;
@@ -266,7 +295,7 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_start(
             tracing::error!("cannot start tun2proxy thread: {err}");
             return -3;
         }
-        registry.active = Some(Tunnel { generation, token, gate });
+        registry.active = Some(Tunnel { generation, token, gate, block_direct });
     }
 
     // Wait for the forwarder to finish. `stop` cancels the token and wakes us.
@@ -358,6 +387,43 @@ pub extern "system" fn Java_dev_torbor_app_Tun2proxy_setPaused(
     0
 }
 
+/// Android lockdown may become active while a VPN is already running.
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_blockDirect(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    generation: jni::sys::jlong,
+) {
+    let registry = lock(&TUNNEL);
+    if let Some(tunnel) = registry.active.as_ref().filter(|t| t.generation == generation) {
+        tunnel.block_direct.cancel();
+    }
+}
+
+/// Read just the current generation. Never substitute device-wide totals.
+#[no_mangle]
+pub extern "system" fn Java_dev_torbor_app_Tun2proxy_traffic(
+    env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    generation: jni::sys::jlong,
+) -> jni::sys::jlongArray {
+    let values = {
+        let registry = lock(&TUNNEL);
+        let Some(active) = registry.active.as_ref().filter(|t| {
+            t.generation == generation && !t.token.is_cancelled()
+        }) else {
+            return std::ptr::null_mut();
+        };
+        active.gate.counters().map(|n| n as i64)
+    };
+    env.new_long_array(3)
+        .and_then(|array| {
+            env.set_long_array_region(&array, 0, &values)?;
+            Ok(array.into_raw())
+        })
+        .unwrap_or(std::ptr::null_mut())
+}
+
 pub async fn control<R: Runtime>(
     app: &tauri::AppHandle<R>, action: &str,
 ) -> Result<VpnStatus, String> {
@@ -365,4 +431,13 @@ pub async fn control<R: Runtime>(
         .run_mobile_plugin_async("control", serde_json::json!({ "action": action }))
         .await
         .map_err(|err| format!("VPN control failed: {err}"))
+}
+
+pub async fn privacy<R: Runtime>(
+    app: &tauri::AppHandle<R>, action: &str,
+) -> Result<serde_json::Value, String> {
+    handle(app)?
+        .run_mobile_plugin_async("privacy", serde_json::json!({ "action": action }))
+        .await
+        .map_err(|err| format!("Android privacy settings: {err}"))
 }

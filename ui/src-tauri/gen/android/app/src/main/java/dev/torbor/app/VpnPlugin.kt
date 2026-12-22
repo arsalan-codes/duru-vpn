@@ -288,22 +288,70 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun privacy(invoke: Invoke) {
+        val action = invoke.getArgs().optString("action")
+        if (action == "suggestions") {
+            Thread({
+                try {
+                    val ops = activity.getSystemService(android.app.AppOpsManager::class.java)
+                    @Suppress("DEPRECATION")
+                    val granted = ops?.checkOpNoThrow(
+                        android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                        android.os.Process.myUid(), activity.packageName
+                    ) == android.app.AppOpsManager.MODE_ALLOWED
+                    val payload = JSObject()
+                    payload.put("granted", granted)
+                    if (granted) {
+                        val usage = activity.getSystemService(android.app.usage.UsageStatsManager::class.java)
+                            ?: error("Usage statistics unavailable")
+                        val end = System.currentTimeMillis()
+                        val start = end - 7 * 86400000L
+                        // Only a ranked list of IDs crosses the local bridge.
+                        val recent = usage.queryAndAggregateUsageStats(start, end).values
+                            .filter { it.packageName != activity.packageName && it.lastTimeUsed >= start && it.totalTimeInForeground > 0 }
+                            .sortedByDescending { it.totalTimeInForeground }
+                            .take(32).map { it.packageName }
+                        payload.put("recent", org.json.JSONArray(recent))
+                    }
+                    activity.runOnUiThread { invoke.resolve(payload) }
+                } catch (_: Exception) {
+                    activity.runOnUiThread { invoke.reject("Usage statistics unavailable") }
+                }
+            }, "duru-local-usage").start()
+            return
+        }
+        val screen = when (action) {
+            "vpn" -> android.provider.Settings.ACTION_VPN_SETTINGS
+            "usage" -> android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS
+            else -> { invoke.reject("Unknown privacy action"); return }
+        }
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(Intent(screen))
+                invoke.resolve(JSObject())
+            } catch (_: Exception) {
+                invoke.reject("Open Android Settings manually to change this option.")
+            }
+        }
+    }
+
     private fun statusObject(): JSObject {
         val result = JSObject()
-        val rx = android.net.TrafficStats.getTotalRxBytes()
-        val tx = android.net.TrafficStats.getTotalTxBytes()
-        val down = android.net.TrafficStats.getTotalRxPackets()
-        val up = android.net.TrafficStats.getTotalTxPackets()
-        if (minOf(rx, tx) >= 0L) {
-            result.put("network", JSObject().apply {
-                put("name", "All interfaces")
-                put("interfaces", runCatching { interfaces() }.getOrDefault(org.json.JSONArray()))
-                put("rx", rx)
-                put("tx", tx)
-                put("packets", if (down >= 0 && up >= 0) down + up else 0L)
-                put("packetStats", down >= 0 && up >= 0)
-            })
-        }
+        val counters = DuruVpnService.traffic()
+        val sampledAt = android.os.SystemClock.elapsedRealtime()
+        result.put("network", JSObject().apply {
+            put("name", "VPN tunnel")
+            put("tunnel", true)
+            put("available", counters != null)
+            put("sampledAt", sampledAt)
+            if (counters != null) put("counterId", counters.generation)
+            put("rx", counters?.rx ?: 0L)
+            put("tx", counters?.tx ?: 0L)
+            put("packets", counters?.packets ?: 0L)
+            put("interfaces", runCatching { interfaces() }.getOrDefault(org.json.JSONArray()))
+        })
+        DuruVpnService.privacyStatus(result)
         result.put("paused", DuruVpnService.isPaused())
         result.put("sounds", activity.getSharedPreferences("vpn", 0).getBoolean("sounds", true))
         result.put("running", DuruVpnService.isRunning())

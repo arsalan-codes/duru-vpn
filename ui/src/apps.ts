@@ -53,3 +53,23 @@ export function filterInstalledApps(
     );
   });
 }
+
+// Never infer consent from usage. Only suggest visible, installed packages
+// that are not already selected, in Android's recent foreground-use order.
+export function appGroups(visible: InstalledApp[], selected: Set<string>, recent: string[]) {
+  const available = new Map(visible.filter(app => !selected.has(app.package))
+    .map(app => [app.package, app]));
+  const suggested: InstalledApp[] = [];
+  for (const id of recent) {
+    const app = available.get(id);
+    if (!app) continue;
+    suggested.push(app);
+    available.delete(id);
+    if (suggested.length === 5) break;
+  }
+  return {
+    chosen: visible.filter(app => selected.has(app.package)),
+    suggested,
+    others: [...available.values()],
+  };
+}

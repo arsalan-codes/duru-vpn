@@ -15,10 +15,16 @@ object Tun2proxy {
      * reached after the stop call.
      */
     @JvmStatic
-    external fun start(tunFd: Int, socksPort: Int, mtu: Int, generation: Long): Int
+    external fun start(tunFd: Int, socksPort: Int, mtu: Int, generation: Long, resolver: String, services: String): Int
+
+    @JvmStatic
+    external fun blockDirect(generation: Long)
 
     @JvmStatic
     external fun setPaused(generation: Long, paused: Boolean): Boolean
+
+    @JvmStatic
+    external fun traffic(generation: Long): LongArray?
 
     @JvmStatic
     external fun networkChanged(online: Boolean)

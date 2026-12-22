@@ -40,11 +40,15 @@ name = "duru0"
 # "virtual" answers DNS locally with fake IPs, so names are resolved at the
 # Tor exit and never leak. Other options: "over-tcp" and "direct".
 dns = "virtual"
+# dns_addr = "9.9.9.9"  # when dns = "over-tcp"
+ip_leak_protection = true
+bypass_enabled = true
+# bypass_services = ["ChatGPT"]  # Android, virtual DNS, exclude mode
 # Private/LAN ranges bypass the tunnel and DHCP keeps working.
 bypass_lan = true
 # Fail-closed nftables kill switch.
 kill_switch = true
-# Android per-app split tunneling (also edited in Settings -> App Bypass).
+# Android per-app split tunneling (also edited in Settings -> Bypass).
 # "exclude" bypasses the selected apps; "only" routes only the selected apps.
 # bypass_mode = "exclude"
 # bypass_apps = ["com.example.app"]

@@ -1,3 +1,4 @@
+import { readPreference, savePreference } from "./privacy";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionSounds } from "./sounds";
 import { native, backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
@@ -45,6 +46,7 @@ export default function App() {
   const [exitError, setExitError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [rotate, setRotate] = useState(() => readPreference("rotation"));
   const [theme, setTheme] = useState<ThemeMode>(() => storedTheme());
 
   useEffect(() => {
@@ -306,7 +308,9 @@ export default function App() {
 
   const listen = draft && parseListen(draft.socks_listen);
   const validation = listen && (
-    !listen.ok
+    data?.mobile && draft?.bypass_enabled && draft.bypass_mode === "only" && !draft.bypass_apps.length
+      ? "Select at least one app in Only selected mode."
+      : !listen.ok
       ? "Enter a valid listening address and port."
       : (draft?.backend === "aether" && !listen.loopback)
         ? "Aether requires a loopback listening address."
@@ -476,6 +480,8 @@ export default function App() {
           >
             <div hidden={page !== "dashboard"}>
               <Dashboard
+                visible={page === "dashboard"}
+                rotate={rotate}
                 t={t}
                 data={data}
                 busy={busy}
@@ -512,6 +518,10 @@ export default function App() {
                 onDiscard={discard}
                 onOpenConfig={() => void openConfig()}
                 onCopied={handleCopied}
+                rotation={{ enabled: rotate, change: value => {
+                  setRotate(value);
+                  savePreference("rotation", value);
+                } }}
                 theme={theme}
                 onTheme={changeTheme}
               />

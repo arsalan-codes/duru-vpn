@@ -64,3 +64,80 @@ test("country indicators only accept known-format region codes", () => {
   assert.equal(flag("XX"), "🌐");
   assert.equal(flag(""), "🌐");
 });
+
+import { desktopCounters, lossSummary, timeWindow } from "../src/traffic.ts";
+
+test("the active TUN wins over the default route without substituting physical traffic", () => {
+  const wifi = { name: "wlan0", rx: 12000, tx: 7000, packets: 70, primary: true };
+  const tun = { name: "duru0", rx: 1300, tx: 500, packets: 3 };
+  const network = { ...wifi, interfaces: [wifi, tun] };
+  const active = { active: true, name: "duru0" };
+  const selected = desktopCounters(network, active, 2500);
+  assert.equal(selected.name, tun.name);
+  assert.equal(selected.rx, 1300);
+  assert.equal(selected.tx, 500);
+  assert.equal(selected.tunnel, true);
+  assert.equal(selected.interfaces[0].tunnel, false);
+  assert.equal(selected.interfaces[0].sampledAt, 2500);
+  assert.equal(desktopCounters(network, null, 2500).name, wifi.name);
+  const missing = desktopCounters({ ...wifi, interfaces: [wifi] }, active, 2800);
+  assert.equal(missing.available, false);
+  assert.equal(missing.name, tun.name);
+});
+
+test("rates use fractional seconds and ignore out-of-order native samples", () => {
+  const base = { name: "VPN tunnel", at: 1000, rx: 0, tx: 0, packets: 0 };
+  assert.equal(sampleCounters(base, { ...base, at: 700, rx: 900 }).baseline, base);
+  const next = { ...base, at: 2600, rx: 640, tx: 160, packets: 1 };
+  const { point } = sampleCounters(base, next);
+  assert.equal(point.down, 400);
+  assert.equal(point.up, 100);
+  assert.equal(point.perSecond, 0.625);
+  assert.equal(sampleCounters(base, { ...next, packetStats: false }).reset, true);
+  assert.equal(sampleCounters(base, { ...next, at: 9500 }).point.rx, 640);
+});
+
+test("plot respects elapsed time, invalid samples, upload peaks and idle traffic", () => {
+  const { points, duration, ceiling, segments } = timeWindow([
+    { at: 9999, value: 1000000 },
+    { at: 10000, value: 10 },
+    { at: 40000, value: 5, second: 840 },
+    { at: 43000, value: -1 },
+    { at: 44000, value: NaN },
+    { at: 45000, value: 7, second: Infinity },
+    { at: 67000, value: 3 },
+    { at: 70000, value: 0 },
+    { at: 70001, value: 5000 },
+  ], 70000);
+  assert.equal(duration, 60000);
+  assert.deepEqual(points.map(p => p.x), [0, 0.5, 0.95, 1]);
+  assert.deepEqual(segments.map(s => s.length), [1, 1, 2]);
+  assert.equal(ceiling, 1000);
+  assert.equal(timeWindow([{ at: 0, value: 0 }], 0).ceiling, 1);
+});
+
+test("latency uses its own sampling cadence and plots gaps without interpolation", () => {
+  const values = [0, 6000, 12000, 28000].map(at => ({ at, value: 95 }));
+  assert.equal(timeWindow(values, 12000).duration, 15000);
+  const latency = timeWindow(values, 28000, 15000);
+  assert.equal(latency.duration, 30000);
+  assert.deepEqual(latency.segments.map(s => s.length), [3, 1]);
+  assert.equal(timeWindow(values, 100000).points.length, 0);
+});
+
+test("UDP loss is only measured from completed probes", () => {
+  assert.deepEqual(lossSummary([]), { missed: 0, percent: null });
+  assert.deepEqual(lossSummary([true, false, true]), { missed: 1, percent: 33 });
+  assert.deepEqual(lossSummary([false, false]), { missed: 2, percent: 100 });
+});
+
+test("sleep preserves byte totals only for the same tunnel instance", () => {
+  const base = { name: "VPN tunnel", counterId: 1, at: 1000, rx: 100, tx: 50, packets: 3 };
+  const awake = { ...base, at: 91000, rx: 600, tx: 70, packets: 8 };
+  const { point } = sampleCounters(base, awake);
+  assert.equal(point.rx, 500);
+  assert.equal(point.seconds, 90);
+  const replacement = { ...awake, at: 2200, counterId: 2 };
+  assert.equal(sampleCounters(base, replacement).reset, true);
+  assert.equal(sampleCounters(base, replacement).point, null);
+});

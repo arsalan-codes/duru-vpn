@@ -10,7 +10,6 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -83,9 +82,35 @@ class DuruVpnService : VpnService() {
         fun isPaused() = instance?.paused == true
         fun control(action: String) = instance?.applyControl(action) == true
 
+        data class Traffic(val generation: Long, val rx: Long, val tx: Long, val packets: Long)
+
+        fun traffic(): Traffic? {
+            val generation = instance?.activeGeneration ?: return null
+            if (generation == 0L || !running.get()) return null
+            val counts = Tun2proxy.traffic(generation) ?: return null
+            return Traffic(generation, counts[0], counts[1], counts[2])
+        }
+
         fun isRunning(): Boolean = running.get()
+
+        // Lockdown is an Android setting. A running interface alone proves nothing.
+        fun privacyStatus(result: JSONObject) {
+            val service = instance ?: return
+            if (Build.VERSION.SDK_INT >= 29) {
+                runCatching { service.isLockdownEnabled }.getOrNull()?.let { result.put("lockdown", it) }
+            }
+            if (!running.get()) return
+            result.put("guarded", service.guarded)
+            result.put("dns", service.resolver.ifEmpty { "virtual" })
+        }
     }
 
+    private fun directAllowed() = Build.VERSION.SDK_INT >= 29 &&
+        runCatching { !isLockdownEnabled }.getOrDefault(false)
+
+    private var serviceRoutes = false
+    private var guarded = true
+    private var resolver = ""
     private var tun: ParcelFileDescriptor? = null
     private var worker: Thread? = null
     @Volatile
@@ -160,6 +185,9 @@ class DuruVpnService : VpnService() {
     private val ticker = object : Runnable {
         override fun run() {
             if (!running.get()) return
+            if (serviceRoutes && !directAllowed()) {
+                Tun2proxy.blockDirect(activeGeneration)
+            }
             if (resumeAt != 0L && SystemClock.elapsedRealtime() >= resumeAt) {
                 applyControl("resume")
             }
@@ -239,6 +267,9 @@ class DuruVpnService : VpnService() {
         lastError = null
 
         try {
+            guarded = engineConfig?.optBoolean("guarded", true) ?: true
+            resolver = engineConfig?.optString("resolver", "").orEmpty()
+            val activeResolver = resolver
             val builder = Builder()
                 .setSession("Duru VPN")
                 .setMtu(MTU)
@@ -246,8 +277,11 @@ class DuruVpnService : VpnService() {
                 .addAddress("fd00:0:0:0:0:0:0:1", 128)
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
-                .addDnsServer("10.111.222.2")
+                .addDnsServer(activeResolver.ifEmpty { "10.111.222.2" })
                 .setBlocking(true)
+            // Default VpnService forbids bindProcessToNetwork escapes. Always
+            // keep both default routes, even in compatibility mode.
+            if (!guarded) builder.allowBypass()
             if (Build.VERSION.SDK_INT >= 29) {
                 builder.setMetered(false)
             }
@@ -292,6 +326,8 @@ class DuruVpnService : VpnService() {
             }
             val descriptor = builder.establish()
                 ?: throw IllegalStateException("VpnService.establish() returned null")
+            val services = if (directAllowed()) engineConfig?.optString("services", "").orEmpty() else ""
+            serviceRoutes = services.isNotEmpty()
             tun = descriptor
             running.set(true)
             lastTick = 0L
@@ -304,7 +340,7 @@ class DuruVpnService : VpnService() {
                 var code = 0
                 try {
                     // Blocks until the forwarder is stopped or fails.
-                    code = Tun2proxy.start(fd, port, MTU, generation)
+                    code = Tun2proxy.start(fd, port, MTU, generation, activeResolver, services)
                 } catch (err: Throwable) {
                     lastError = "tun2proxy failed to start: ${err.message ?: err}"
                     code = -1
@@ -528,17 +564,12 @@ class DuruVpnService : VpnService() {
     }
 
     private fun sampleRates(): String? {
-        // Device totals also include bypassed apps and virtual interfaces.
-        val uid = android.os.Process.myUid()
+        val counters = traffic() ?: return null
         val now = SystemClock.elapsedRealtime()
-        val rx = TrafficStats.getUidRxBytes(uid)
-        val tx = TrafficStats.getUidTxBytes(uid)
-        if (rx < 0 || tx < 0) {
-            lastTick = 0L
-            return null
-        }
+        val rx = counters.rx
+        val tx = counters.tx
         val dt = (now - lastTick) / 1000.0
-        val rates = if (lastTick > 0 && dt > 0 && rx >= lastRx && tx >= lastTx) {
+        val rates = if (lastTick > 0 && dt in 0.35..4.0 && rx >= lastRx && tx >= lastTx) {
             val down = formatRate(((rx - lastRx) / dt).toLong())
             val up = formatRate(((tx - lastTx) / dt).toLong())
             "↓ $down    ↑ $up"

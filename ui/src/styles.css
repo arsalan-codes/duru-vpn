@@ -1,6 +1,14 @@
 /* Duru VPN — base shell, tokens and shared components */
 
 @font-face {
+  font-family: "Quicksand";
+  src: url("/fonts/quicksand-latin-300-normal.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+}
+
+@font-face {
   font-family: "Inter";
   src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
   font-weight: 100 900;
@@ -202,16 +210,6 @@ kbd,
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.titlebar-brand .logo {
-  color: #85859a;
-}
-
-.titlebar-name {
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
 }
 
 .titlebar-version {
@@ -1509,32 +1507,13 @@ button {
   opacity: 0.42;
 }
 
-.titlebar-logo {
-  width: 26px;
-  height: 26px;
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  border-radius: 9px;
-  border: 1px solid rgba(167, 139, 250, 0.26);
-  background: linear-gradient(
-    135deg,
-    rgba(139, 92, 246, 0.34),
-    rgba(45, 212, 191, 0.17)
-  );
-  color: #e2dbff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-
 .app-compact .titlebar-brand {
   gap: 7px;
   flex: 0 1 auto;
 }
 
 .app-compact .titlebar-name {
-  font-size: 12.5px;
-  font-weight: 650;
-  letter-spacing: 0;
+  font-size: 17px;
 }
 
 .app-compact .titlebar-version {

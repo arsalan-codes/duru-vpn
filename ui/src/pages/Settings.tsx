@@ -1,3 +1,5 @@
+import { ServiceList, PrivacyPanel, BypassSwitch, killState, type Rotation } from "../components/Privacy";
+import { dnsName } from "../privacy";
 import {Psiphon} from "../components/Psiphon";
 import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
 import { useEffect, useState } from "react";
@@ -21,7 +23,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch"];
 const engines = ["aether","proton","tor","psiphon",...proxyKinds];
 const routes: string[][] = [];
 for (const first of engines) {
@@ -50,6 +52,7 @@ export function SettingsPage({
   onOpenConfig,
   onCopied,
   theme,
+  rotation,
   onTheme,
 }: {
   initialPanel: number;
@@ -58,6 +61,7 @@ export function SettingsPage({
   onLogs: () => void;
   t: Translate;
   theme: ThemeMode;
+  rotation: Rotation;
   onTheme: (mode: ThemeMode) => void;
   data: UiState;
   draft: Settings;
@@ -70,6 +74,7 @@ export function SettingsPage({
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
+  const [websites, setWebsites] = useState(false);
   const [panel,setPanel] = useState(initialPanel);
   useEffect(() => {
     document.querySelector(".page-body")?.scrollTo(0,0);
@@ -259,10 +264,10 @@ export function SettingsPage({
     <div
       className="settings"
       onFocusCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range]):not([type=file])")) onEditText(true);
+        if (event.target.matches("textarea, input:not([type=range]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=search])")) onEditText(true);
       }}
       onBlurCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range]):not([type=file])")) onEditText(false);
+        if (event.target.matches("textarea, input:not([type=range]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=search])")) onEditText(false);
       }}
     >
       <header className="bar">
@@ -271,12 +276,25 @@ export function SettingsPage({
       </header>
       {panel < 0 && <nav className="preferences">
         <h3>Connection</h3>
-        {[0,1,2,6,3,5,7,4].map(i => data.mobile && i === 5 ? null :
+        {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
-            {data.mobile && i === 7 ? "App Bypass" : panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : i===7 && data.mobile ? draft.bypass_apps.length ? `${draft.bypass_apps.length} ${draft.bypass_apps.length === 1 ? "app" : "apps"}` : "Off" : ""}</span>
+            {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
+        <h3>Privacy</h3>
+        {[
+          { id: 13, value: dnsName(draft) },
+          { id: 14, value: draft.ip_leak_protection ? "On" : "Off" },
+          { id: 15, value: killState(data, draft) },
+          { id: 7, value: !draft.bypass_enabled ? "Off" : data.mobile
+            ? draft.bypass_mode === "only" ? draft.bypass_apps.length + " VPN only" : (draft.bypass_apps.length + (draft.bypass_services?.length ?? 0)) + " selected"
+            : draft.bypass.length + (draft.bypass_lan ? " + LAN" : " ranges") },
+        ].map(({id, value}) =>
+          <button key={id} className="line" onClick={() => setPanel(id)}>
+            {panels[id]}<span>{value}</span><Icon name="chevronRight" size={17}/>
+          </button>)}
         <h3>Personalization</h3>
+        <button className="line" onClick={()=>setPanel(12)}>Graph Rotation<span>{rotation.enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Diagnostics and support</h3>
         {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
@@ -296,6 +314,16 @@ export function SettingsPage({
       </div>
       <div className="settings-grid">
         {panel >= 8 && panel <= 10 && <Support key={panel} panel={panel} data={data}/>}
+        {panel >= 12 && <PrivacyPanel panel={panel} draft={draft} patch={onPatch} data={data} rotation={rotation}/>}
+        {panel === 7 && <div className="privacy-panel">
+          <BypassSwitch settings={draft} patch={onPatch} />
+          {data.mobile && draft.bypass_enabled && <div className="app-filter-pills bypass-kind">
+            {[false, true].map(web => <button key={String(web)} data-active={websites === web || undefined}
+              aria-pressed={websites === web} onClick={() => setWebsites(web)}>
+              {web ? "Services" : "Apps"}</button>)}
+          </div>}
+          {data.lockdown && <p className="privacy-note">Android is blocking connections outside the VPN. Excluded apps may have no internet access.</p>}
+        </div>}
         {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme}/>}
         {panel === 0 && (
         <section className="card form-card engine-card">
@@ -910,7 +938,8 @@ export function SettingsPage({
         </section>
         )}
 
-        {panel === 7 && (data.mobile ? (
+        {panel === 7 && draft.bypass_enabled && (data.mobile && websites ?
+          <ServiceList draft={draft} patch={onPatch} lockdown={data.lockdown} /> : data.mobile ? (
           <AppBypassPanel
             apps={draft.bypass_apps}
             mode={draft.bypass_mode}

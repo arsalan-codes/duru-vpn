@@ -3,7 +3,7 @@ import {
   minimizeWindow,
   toggleMaximizeWindow,
 } from "../bridge";
-import { Icon, Logo } from "../icons";
+import { Icon } from "../icons";
 import type { Translate } from "../i18n";
 
 export function Titlebar({
@@ -29,9 +29,6 @@ export function Titlebar({
       }}
     >
       <div className="titlebar-brand" data-tauri-drag-region>
-        <span className="titlebar-logo" data-tauri-drag-region>
-          <Logo size={18} />
-        </span>
         <span className="titlebar-name" data-tauri-drag-region>
           Duru VPN
         </span>

@@ -120,8 +120,13 @@ export interface Settings {
   log_targets: boolean;
   tun_enabled: boolean;
   tun_kill_switch: boolean;
+  tun_dns: "virtual" | "direct" | "over-tcp";
+  tun_dns_addr: string;
+  bypass_enabled: boolean;
+  ip_leak_protection: boolean;
   bypass: string[];
   bypass_apps: string[];
+  bypass_services: string[];
   bypass_mode: AppBypassMode;
   bypass_lan: boolean;
   bridges_enabled: boolean;
@@ -162,10 +167,23 @@ export interface Settings {
   aether_exit_loc: string | null;
 }
 
-export type Counters = { name: string; rx: number; tx: number; packets: number; packetStats?: boolean; dropped?: number };
+export type Counters = {
+  name: string;
+  rx: number;
+  tx: number;
+  packets: number;
+  packetStats?: boolean;
+  dropped?: number;
+  sampledAt?: number;
+  counterId?: number;
+  tunnel?: boolean;
+  available?: boolean;
+};
 export type LinkInfo = Partial<Counters> & {name: string; label: string; primary:boolean; metered?:boolean; validated?:boolean};
 
 export interface UiState {
+  lockdown?: boolean | null;
+  guarded?: boolean | null;
   trafficPaused?: boolean;
   sounds?: boolean;
   engine: EngineState;

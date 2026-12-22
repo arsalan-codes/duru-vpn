@@ -4,6 +4,8 @@ mod smart;
 pub mod connectivity;
 #[cfg(any(target_os = "android", test))]
 pub mod packet_gate;
+#[cfg(any(target_os = "android", test))]
+pub mod service_bypass;
 mod quality;
 pub mod bridge_feed;
 pub mod bridge_monitor;
@@ -134,11 +136,7 @@ where F: Future<Output = ()> + Send + 'static,
         (client, bridge_status, bridge_lines)
     };
     if cfg.tun.enabled {
-        for cidr in bridges::bypass_cidrs(&bridge_lines) {
-            if !cfg.tun.bypass.contains(&cidr) {
-                cfg.tun.bypass.push(cidr);
-            }
-        }
+        cfg.bridge_routes = bridges::bypass_cidrs(&bridge_lines);
     }
     let cfg = Arc::new(cfg);
 

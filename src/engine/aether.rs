@@ -136,11 +136,7 @@ where
     // Pluggable transports sit outside the Aether tunnel; let their bridge
     // endpoints bypass the Linux TUN kill switch, just like Arti mode.
     if cfg.tun.enabled && !bridge_lines.is_empty() {
-        for cidr in bridges::bypass_cidrs(&bridge_lines) {
-            if !cfg.tun.bypass.contains(&cidr) {
-                cfg.tun.bypass.push(cidr);
-            }
-        }
+        cfg.bridge_routes = bridges::bypass_cidrs(&bridge_lines);
     }
 
     let binary = find_binary(&cfg)?;

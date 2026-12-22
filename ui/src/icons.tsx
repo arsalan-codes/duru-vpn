@@ -178,7 +178,3 @@ export function Icon({
     </svg>
   );
 }
-
-export function Logo({ size = 24 }: { size?: number }) {
-  return <img src="/logo.svg" className="logo" width={size} height={size} alt="" draggable={false} />;
-}

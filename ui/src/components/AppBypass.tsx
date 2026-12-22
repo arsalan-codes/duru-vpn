@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   MAX_BYPASS_APPS,
+  appGroups,
   filterInstalledApps,
   normalizePackages,
   sortInstalledApps,
   validPackageName,
 } from "../apps";
-import { backend } from "../bridge";
+import { readPreference, savePreference } from "../privacy";
+import { backend, native } from "../bridge";
 import { Icon } from "../icons";
 import type { AppBypassMode, InstalledApp } from "../types";
-import { Badge, Segmented, Spinner } from "./ui";
+import { Badge, Segmented, Spinner, Switch } from "./ui";
 
 let catalogCache: InstalledApp[] | null = null;
 
@@ -91,6 +93,35 @@ export function AppBypassPanel({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "selected">("all");
   const [showSystem, setShowSystem] = useState(false);
+  const [suggestions, setSuggestions] = useState(() => readPreference("suggestions"));
+  const [usage, setUsage] = useState<{granted: boolean; recent?: string[]} | null>(null);
+  const [usageError, setUsageError] = useState("");
+  useEffect(() => {
+    if (!suggestions || mode !== "exclude") {
+      setUsage(null);
+      setUsageError("");
+      return;
+    }
+    let revision = 0;
+    async function refresh() {
+      if (document.hidden) return;
+      const id = ++revision;
+      try {
+        const result = await native<{granted: boolean; recent?: string[]}>("vpn_privacy", {action: "suggestions"});
+        if (id === revision) { setUsage(result); setUsageError(""); }
+      } catch {
+        if (id === revision) { setUsage(null); setUsageError("Unable to read usage statistics."); }
+      }
+    }
+    void refresh();
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      revision++;
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [suggestions, mode]);
   const [manual, setManual] = useState("");
   const [manualError, setManualError] = useState<string | null>(null);
 
@@ -142,9 +173,9 @@ export function AppBypassPanel({
       filterInstalledApps(
         catalog ?? [],
         query,
-        showSystem,
+        true,
         filter === "selected" ? selectedSet : null,
-      ),
+      ).filter(app => !app.system || showSystem || !!query.trim() || selectedSet.has(app.package)),
     [catalog, query, showSystem, filter, selectedSet],
   );
   const missing = useMemo(() => {
@@ -154,12 +185,14 @@ export function AppBypassPanel({
       .filter((pkg) => !catalogMap.has(pkg))
       .filter(
         (pkg) =>
-          filter === "selected" ||
           !needle ||
           pkg.toLowerCase().includes(needle),
       );
   }, [apps, catalog, catalogMap, query, filter]);
 
+  const { chosen, suggested, others } = useMemo(() => appGroups(
+    visible, selectedSet, mode === "exclude" && suggestions && usage?.granted ? usage.recent ?? [] : [],
+  ), [visible, selectedSet, mode, suggestions, usage]);
   const atLimit = apps.length >= MAX_BYPASS_APPS;
   const canSelectVisible =
     !atLimit && visible.some((app) => !selectedSet.has(app.package));
@@ -206,80 +239,7 @@ export function AppBypassPanel({
   const rowCount = missing.length + visible.length;
 
   return (
-    <section className="card form-card app-bypass-card" aria-labelledby="app-bypass-title">
-      <div className="card-head">
-        <div>
-          <h2 id="app-bypass-title">App Bypass</h2>
-          <p>Choose which Android apps stay outside the VPN or use it exclusively.</p>
-        </div>
-        <span className="card-icon">
-          <Icon name="shield" size={17} />
-        </span>
-      </div>
-
-      <div className="app-bypass-mode">
-        <span className="field-label">Split-tunnel mode</span>
-        <Segmented
-          value={mode}
-          options={MODE_OPTIONS}
-          onChange={(value) => onMode(value)}
-        />
-        <p className="hint">
-          {mode === "only"
-            ? "Only selected apps are routed through the VPN. Every other app, including Duru VPN, uses your normal connection."
-            : "Selected apps use your normal internet connection outside the VPN. Every other app is routed through Duru VPN."}
-        </p>
-      </div>
-
-      <div className="app-bypass-stats" aria-label="App bypass summary">
-        <div className="app-stat">
-          <strong>{apps.length}</strong>
-          <span>{mode === "only" ? "apps in VPN" : "apps bypassing"}</span>
-        </div>
-        <div className="app-stat">
-          <strong>{catalog ? catalog.length : "—"}</strong>
-          <span>installed apps</span>
-        </div>
-        <div className="app-stat">
-          <strong>{mode === "only" ? "Allowlist" : "Bypass list"}</strong>
-          <span>mode</span>
-        </div>
-      </div>
-
-      <div className="app-bypass-note">
-        <Icon name="info" size={15} />
-        <span>
-          {mode === "only"
-            ? "Duru VPN is never routed through itself; its engine always uses the normal connection."
-            : "Duru VPN is always excluded automatically so its Tor engine can reach the network safely."}
-        </span>
-      </div>
-
-      {apps.length > 0 && (
-        <div className="app-selected-chips" aria-label="Selected apps">
-          {apps.slice(0, 12).map((pkg) => {
-            const label = labelFor(pkg);
-            return (
-              <span key={pkg} className="app-chip">
-                <span>{label}</span>
-                <button
-                  type="button"
-                  aria-label={`Remove ${label}`}
-                  onClick={() => toggle(pkg)}
-                >
-                  <Icon name="x" size={11} />
-                </button>
-              </span>
-            );
-          })}
-          {apps.length > 12 && (
-            <span className="app-chip app-chip-more">
-              +{apps.length - 12} more
-            </span>
-          )}
-        </div>
-      )}
-
+    <section className="card form-card app-bypass-card" aria-label="App Bypass">
       <div className="app-bypass-toolbar">
         <div className="app-search">
           <Icon name="search" size={15} />
@@ -315,6 +275,22 @@ export function AppBypassPanel({
         </button>
       </div>
 
+      {mode === "exclude" && <>
+        <div className="line usage-permission">
+          <div>Bypass Suggestions</div>
+          <Switch label="Bypass Suggestions" checked={suggestions} onChange={value => {
+            savePreference("suggestions", value);
+            setSuggestions(value);
+          }}/>
+        </div>
+        <p className="hint">Based on seven days of local app usage. Only apps you select are excluded.</p>
+        {suggestions && usage?.granted === false &&
+          <button className="line privacy-link" onClick={() => {
+            void native("vpn_privacy", {action: "usage"}).catch(err => setUsageError(String(err)));
+          }}>Allow usage access for Duru VPN <Icon name="chevronRight" size={16}/></button>}
+        {usageError && <p role="status" className="field-error">{usageError}</p>}
+      </>}
+      {mode === "only" && <p className="hint">Only selected apps use the VPN. Other apps connect directly.</p>}
       <div className="app-bypass-filters">
         <div className="app-filter-pills" role="group" aria-label="App filter">
           <button
@@ -342,30 +318,6 @@ export function AppBypassPanel({
           />
           <span>System apps</span>
         </label>
-      </div>
-
-      <div className="app-bypass-actions">
-        <button
-          type="button"
-          className="btn btn-ghost btn-small"
-          disabled={!canSelectVisible || loading}
-          onClick={selectVisible}
-        >
-          Select shown
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-small"
-          disabled={!apps.length}
-          onClick={() => onApps([])}
-        >
-          Clear all
-        </button>
-        {atLimit && (
-          <span className="field-warn">
-            Limit of {MAX_BYPASS_APPS} apps reached.
-          </span>
-        )}
       </div>
 
       <div
@@ -405,6 +357,8 @@ export function AppBypassPanel({
                 <span>{error}</span>
               </div>
             )}
+            {(missing.length + chosen.length > 0) &&
+              <h3 className="privacy-section">Selected ({missing.length + chosen.length})</h3>}
             {missing.map((pkg) => (
               <AppRow
                 key={`missing:${pkg}`}
@@ -419,7 +373,11 @@ export function AppBypassPanel({
                 onToggle={() => toggle(pkg)}
               />
             ))}
-            {visible.map((app) => (
+            {chosen.map(app => <AppRow key={app.package} app={app} checked onToggle={() => toggle(app.package)} />)}
+            {suggested.length > 0 && <h3 className="privacy-section">Suggested</h3>}
+            {suggested.map(app => <AppRow key={app.package} app={app} checked={false} onToggle={() => toggle(app.package)} />)}
+            {others.length > 0 && <h3 className="privacy-section">Available ({others.length})</h3>}
+            {others.map((app) => (
               <AppRow
                 key={app.package}
                 app={app}
@@ -446,6 +404,44 @@ export function AppBypassPanel({
             )}
           </>
         )}
+      </div>
+
+      <div className="app-bypass-actions">
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          disabled={!canSelectVisible || loading}
+          onClick={selectVisible}
+        >
+          Select shown
+        </button>
+        <button
+          type="button"
+          className="btn btn-ghost btn-small"
+          disabled={!apps.length}
+          onClick={() => onApps([])}
+        >
+          Clear all
+        </button>
+        {atLimit && (
+          <span className="field-warn">
+            Limit of {MAX_BYPASS_APPS} apps reached.
+          </span>
+        )}
+      </div>
+
+      <div className="app-bypass-mode">
+        <span className="field-label">Split-tunnel mode</span>
+        <Segmented
+          value={mode}
+          options={MODE_OPTIONS}
+          onChange={(value) => onMode(value)}
+        />
+        <p className="hint">
+          {mode === "only"
+            ? "Only selected apps are routed through the VPN. Every other app, including Duru VPN, uses your normal connection."
+            : "Selected apps use your normal internet connection outside the VPN. Every other app is routed through Duru VPN."}
+        </p>
       </div>
 
       <div className="app-manual">

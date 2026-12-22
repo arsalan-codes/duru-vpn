@@ -133,7 +133,7 @@ pub fn effective_bypass(cfg: &Config) -> Result<Vec<IpCidr>> {
     let mut seen = BTreeSet::new();
     let mut list = Vec::new();
 
-    if cfg.tun.bypass_lan {
+    if cfg.tun.bypass_enabled && cfg.tun.bypass_lan {
         for raw in LAN_BYPASS_V4 {
             let cidr: IpCidr = raw.parse().expect("built-in CIDR is valid");
             if seen.insert(cidr.to_string()) {
@@ -141,7 +141,13 @@ pub fn effective_bypass(cfg: &Config) -> Result<Vec<IpCidr>> {
             }
         }
     }
-    for cidr in cfg.tun.parsed_bypass()? {
+    // Pluggable transports must reach their endpoints even when the user
+    // disables all personal exclusions.
+    let mut routes = if cfg.tun.bypass_enabled { cfg.tun.parsed_bypass()? } else { Vec::new() };
+    for endpoint in &cfg.bridge_routes {
+        routes.push(endpoint.parse().context("invalid bridge endpoint")?);
+    }
+    for cidr in routes {
         if seen.insert(cidr.to_string()) {
             list.push(cidr);
         }
@@ -218,6 +224,26 @@ pub fn nft_script(cfg: &Config, bypass: &[IpCidr]) -> String {
         "    udp dport 53 meta mark set 0x{DNS_MARK:x}\n"
     ));
     script.push_str("  }\n");
+
+    // tun2proxy only remaps DNS addressed to private resolvers. Pin other
+    // system resolvers too, leaving local stubs and engine sockets alone.
+    if let (TunDns::OverTcp, IpAddr::V4(ip)) = (cfg.tun.dns, cfg.tun.dns_addr) {
+        script.push_str(&format!(
+            "  chain dns_service {{\n    type nat hook output priority dstnat; policy accept;\n    meta mark 0x{DNS_MARK:x} ip daddr != 127.0.0.0/8 dnat ip to {ip}\n  }}\n"
+        ));
+    }
+    // Guard DNS and IPv6 even with the broader kill switch turned off.
+    // Preserve explicit IPv6 exclusions, but never let them divert DNS.
+    if cfg.tun.ip_leak_protection {
+        script.push_str("  chain leak_guard {\n    type filter hook output priority filter; policy accept;\n");
+        script.push_str(&format!(
+            "    oifname \"lo\" accept\n    oifname \"{name}\" accept\n    meta mark 0x{ENGINE_MARK:x} accept\n    meta mark 0x{DNS_MARK:x} drop\n"
+        ));
+        if !v6.is_empty() {
+            script.push_str(&format!("    ip6 daddr {{ {} }} accept\n", v6.join(", ")));
+        }
+        script.push_str("    meta nfproto ipv6 drop\n  }\n");
+    }
 
     if cfg.tun.kill_switch {
         script.push_str("  chain killswitch {\n    type filter hook output priority filter; policy accept;\n");
@@ -859,6 +885,27 @@ mod tests {
         v6.tun.bypass = vec!["2001:db8::/32".into()];
         let script = nft_script(&v6, &effective_bypass(&v6).unwrap());
         assert!(script.contains("ip6 daddr { 2001:db8::/32 } accept"));
+    }
+
+    #[test]
+    fn privacy_rules_follow_dns_and_bypass_independently() {
+        let mut cfg = tun_cfg();
+        cfg.tun.bypass_enabled = false;
+        cfg.tun.bypass = vec!["203.0.113.1".into()];
+        cfg.tun.kill_switch = false;
+        assert!(effective_bypass(&cfg).unwrap().is_empty());
+        cfg.bridge_routes.push("192.0.2.1/32".to_owned());
+        assert_eq!(effective_bypass(&cfg).unwrap(), vec!["192.0.2.1/32".parse::<IpCidr>().unwrap()]);
+        let script = nft_script(&cfg, &[]);
+        assert!(script.contains("chain leak_guard"));
+        assert!(!script.contains("chain dns_service"));
+        cfg.tun.dns = TunDns::OverTcp;
+        cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
+        cfg.tun.ip_leak_protection = false;
+        let script = nft_script(&cfg, &[]);
+        assert!(!script.contains("chain leak_guard"));
+        assert!(script.contains("dnat ip to 9.9.9.9"));
+        assert!(script.contains("ip daddr != 127.0.0.0/8"));
     }
 
     #[test]

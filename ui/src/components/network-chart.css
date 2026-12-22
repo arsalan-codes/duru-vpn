@@ -1,0 +1,155 @@
+.network-panel {
+  --download: #0876df;
+  --upload: #008678;
+  background: var(--surface);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+:root[data-theme="dark"] .network-panel {
+  --download: #49b3ff;
+  --upload: #37dbb8;
+}
+.connection .network-panel .tabs {
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--side);
+  gap: 2px;
+}
+.connection .network-panel .tabs button {
+  flex: 1 0 auto;
+  padding-inline: 3px;
+  font-size: clamp(.69rem, 3.2vw, .825rem);
+  text-transform: none;
+  font-weight: 550;
+}
+.connection .network-panel .tabs button::before { display: none; }
+.connection .network-panel .tabs button[aria-pressed=true] {
+  color: var(--accent-strong);
+  font-weight: 700;
+}
+.network-panel .tabs button[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  inset: auto 10% -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--download);
+}
+.network-panel .graph {
+  display: grid;
+  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: clamp(10rem, 23vh, 13rem);
+  padding: 14px var(--side);
+  font-variant-numeric: tabular-nums;
+  background: linear-gradient(180deg,var(--surface),var(--input-bg));
+}
+.graph .chart-message, .graph .bypass-tab {
+  text-align: center;
+  font-size: .83rem;
+  color: var(--text-dim);
+}
+.net-primary { color: var(--download); }
+.net-secondary { color: var(--upload); }
+.net-readout {
+  display: flex;
+  align-items: flex-start;
+  gap: clamp(.75rem, 5vw, 2.75rem);
+  margin-bottom: 1.1rem;
+}
+.net-readout > div { min-width: 0; overflow-wrap: anywhere; }
+.net-readout span {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .73rem;
+  line-height: 1.25;
+  font-weight: 500;
+  color: var(--text-dim);
+}
+.net-readout :is(.net-primary,.net-secondary) > span::before {
+  content: "";
+  height: 8px;
+  width: 8px;
+  border-radius: 50%;
+  background: var(--download);
+}
+.net-readout .net-secondary > span::before {
+  border-radius: 2px;
+  background: var(--upload);
+}
+.net-readout strong {
+  display: block;
+  margin-top: 4px;
+  font-size: clamp(.95rem, 4.5vw, 1.35rem);
+  line-height: 1.15;
+  font-weight: 650;
+  letter-spacing: -.025em;
+}
+.net-source { margin-left: auto; text-align: right; align-self: center; max-width: 32%; }
+.net-source span { justify-content: flex-end; }
+.net-source strong { font-size: .78rem; font-weight: 550; letter-spacing: 0; }
+.net-plot {
+  display: grid;
+  grid-template-columns: clamp(3.8rem, 19vw, 5rem) 1fr;
+  gap: .45rem;
+  margin: 0 5px 1.45rem 0;
+  height: clamp(4.5rem, 10.5vh, 7.5rem);
+}
+.net-scale, .net-axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--text-dim);
+  font-size: clamp(.6rem, 2.7vw, .72rem);
+  line-height: 1.1;
+}
+.net-scale { flex-direction: column; margin-block: -.35rem; }
+.net-axis { position: absolute; inset: calc(100% + .55rem) 0 auto; }
+.net-axis span { position: absolute; }
+.net-axis span:nth-child(2) { left: 33.333%; transform: translateX(-50%); }
+.net-axis span:nth-child(3) { left: 66.667%; transform: translateX(-50%); }
+.net-axis span:last-child { right: 0; }
+.net-trace { position: relative; min-width: 0; touch-action: pan-y; cursor: crosshair; }
+.net-trace svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.net-line, .net-grid {
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+.net-grid { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 2 5; }
+.net-grid:nth-child(3) { stroke-dasharray: none; }
+.net-secondary .net-line { stroke-width: 1.8; }
+.net-marker, .net-guide { position: absolute; pointer-events: none; }
+.net-guide { top: 0; bottom: 0; border-left: 1px dashed var(--text-dim); }
+.net-marker {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--surface);
+  background: currentColor;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1px currentColor;
+}
+.net-marker.net-secondary { width: 7px; height: 7px; border-radius: 2px; }
+.probe-row { display: flex; gap: clamp(3px, 1.1vw, 9px); }
+.probe-row span { flex: 1; text-align: center; color: var(--text-dim); font-size: .7rem; }
+.probe-row b {
+  display: grid;
+  place-items: center;
+  height: 2.6rem;
+  margin-bottom: .45rem;
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+  font-size: 1rem;
+  border-radius: .45rem;
+}
+.probe-row [data-ok=false] b { background: var(--danger-bg); color: var(--danger-fg); }
+@media (max-width: 360px) {
+  .net-readout { gap: .6rem; }
+  .net-source span { font-size: .66rem; }
+  .net-source { max-width: 26%; }
+}
+.chart-message { display: grid; justify-items: center; gap: .7rem; }
+.chart-message svg { color: var(--accent-strong); }

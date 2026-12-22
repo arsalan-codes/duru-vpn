@@ -84,6 +84,10 @@ log_targets = false
 enabled = false
 name = "duru0"
 dns = "virtual"
+# dns_addr = "9.9.9.9"  # when dns = "over-tcp"
+ip_leak_protection = true
+bypass_enabled = true
+# bypass_services = ["ChatGPT"]  # Android, virtual DNS, exclude mode
 bypass_lan = true
 kill_switch = true
 # Android split tunneling: "exclude" bypasses the selected apps, "only" routes
@@ -223,8 +227,16 @@ struct Settings {
     log_targets: bool,
     tun_enabled: bool,
     tun_kill_switch: bool,
+    #[serde(default = "default_true")]
+    ip_leak_protection: bool,
+    #[serde(default = "default_true")]
+    bypass_enabled: bool,
+    tun_dns: String,
+    tun_dns_addr: String,
     #[serde(default)]
     bypass: Vec<String>,
+    #[serde(default)]
+    bypass_services: Vec<String>,
     #[serde(default)]
     bypass_apps: Vec<String>,
     #[serde(default = "default_bypass_mode")]
@@ -348,8 +360,13 @@ impl Default for Settings {
             log_targets: false,
             tun_enabled: false,
             tun_kill_switch: true,
+            ip_leak_protection: true,
+            bypass_enabled: true,
+            tun_dns: "virtual".into(),
+            tun_dns_addr: "8.8.8.8".into(),
             bypass: Vec::new(),
             bypass_apps: Vec::new(),
+            bypass_services: Vec::new(),
             bypass_mode: default_bypass_mode(),
             bypass_lan: true,
             bridges_enabled: false,
@@ -706,6 +723,18 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         let list = |key: &str| tun.get(key).and_then(toml::Value::as_array).into_iter().flatten()
             .filter_map(toml::Value::as_str).map(str::to_owned).collect::<Vec<_>>();
         settings.bypass = list("bypass");
+        settings.bypass_services = list("bypass_services");
+        settings.ip_leak_protection = tun.get("ip_leak_protection").and_then(toml::Value::as_bool).unwrap_or(true);
+        settings.bypass_enabled = tun.get("bypass_enabled").and_then(toml::Value::as_bool).unwrap_or(true);
+        if let Some(dns) = tun.get("dns").and_then(toml::Value::as_str) {
+            settings.tun_dns = match dns {
+                "overtcp" | "over_tcp" => "over-tcp",
+                other => other,
+            }.to_owned();
+        }
+        if let Some(addr) = tun.get("dns_addr").and_then(toml::Value::as_str) {
+            settings.tun_dns_addr = addr.to_owned();
+        }
         settings.bypass_apps = list("bypass_apps")
             .into_iter()
             .map(|value| value.trim().to_owned())
@@ -1399,6 +1428,11 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         let tun = ensure_table(&mut document, "tun")?;
         tun["enabled"] = value(settings.tun_enabled);
         tun["kill_switch"] = value(settings.tun_kill_switch);
+        tun["dns"] = value(settings.tun_dns.as_str());
+        tun["dns_addr"] = value(settings.tun_dns_addr.trim());
+        tun["ip_leak_protection"] = value(settings.ip_leak_protection);
+        tun["bypass_services"] = value(settings.bypass_services.iter().map(String::as_str).collect::<toml_edit::Array>());
+        tun["bypass_enabled"] = value(settings.bypass_enabled);
         tun["bypass_lan"] = value(settings.bypass_lan);
         tun["bypass"] = value(settings.bypass.iter().map(String::as_str).collect::<toml_edit::Array>());
         let bypass_apps: Vec<&str> = settings
@@ -1861,6 +1895,19 @@ async fn vpn_control(app: tauri::AppHandle, action: String) -> Result<serde_json
 }
 
 #[tauri::command]
+async fn vpn_privacy(app: tauri::AppHandle, action: String) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::vpn::privacy(&app, &action).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, action);
+        Err("Only available on Android".to_owned())
+    }
+}
+
+#[tauri::command]
 async fn vpn_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -2046,6 +2093,7 @@ pub fn run() {
             vpn_stop,
             vpn_status,
             vpn_control,
+            vpn_privacy,
             list_installed_apps
         ])
         .run(tauri::generate_context!())
@@ -2119,8 +2167,13 @@ mod tests {
             log_targets: true,
             tun_enabled: true,
             tun_kill_switch: false,
+            ip_leak_protection: false,
+            bypass_enabled: false,
+            tun_dns: "over-tcp".into(),
+            tun_dns_addr: "9.9.9.9".into(),
             bypass: Vec::new(),
             bypass_apps: vec!["com.example.app".to_owned()],
+            bypass_services: vec!["ChatGPT".to_owned()],
             bypass_mode: "only".to_owned(),
             bypass_lan: true,
             bridges_enabled: true,
@@ -2178,6 +2231,11 @@ mod tests {
         assert!(read.log_targets);
         assert!(read.tun_enabled);
         assert!(!read.tun_kill_switch);
+        assert!(!read.ip_leak_protection);
+        assert!(!read.bypass_enabled);
+        assert_eq!(read.bypass_services, ["ChatGPT"]);
+        assert_eq!(read.tun_dns, "over-tcp");
+        assert_eq!(read.tun_dns_addr, "9.9.9.9");
         assert_eq!(parsed["socks"]["allow_non_loopback"].as_bool(), Some(false));
         assert_eq!(parsed["tun"]["enabled"].as_bool(), Some(true));
         assert_eq!(parsed["tun"]["kill_switch"].as_bool(), Some(false));

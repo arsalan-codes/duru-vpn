@@ -1,0 +1,15 @@
+{
+  "Apple Updates": ["swcdn.apple.com", "swscan.apple.com", "mesu.apple.com"],
+  "ChatGPT": ["chatgpt.com", "chat.openai.com", "auth.openai.com", "oaistatic.com", "oaiusercontent.com"],
+  "Claude": ["claude.ai", "claudeusercontent.com"],
+  "Cox Contour TV": ["watchtv.cox.com"],
+  "Disney+": ["disneyplus.com", "dssott.com"],
+  "Gemini": ["gemini.google.com"],
+  "HBO Max": ["hbomax.com", "max.com"],
+  "Hotstar": ["hotstar.com", "hotstarext.com"],
+  "Hulu": ["hulu.com", "huluim.com"],
+  "Netflix": ["netflix.com", "nflxvideo.net", "nflximg.net", "nflxso.net"],
+  "Prime Video": ["primevideo.com"],
+  "Spotify": ["spotify.com", "scdn.co"],
+  "YouTube": ["youtube.com", "youtu.be", "ytimg.com", "googlevideo.com", "youtubei.googleapis.com"]
+}

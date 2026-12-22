@@ -1,13 +1,16 @@
+import { nextGraph, rotationMs } from "../privacy";
 import { ConfirmAction } from "./ui";
 import type { ExitLocation } from "../countries";
-import { native } from "./Services";
+import { LossChart, NetworkChart } from "./NetworkChart";
 import { useEffect, useRef, useState } from "react";
-import type { Busy, ExitCheck, UiState, Counters, LinkInfo } from "../types";
+import type { Busy, ExitCheck, UiState } from "../types";
 import { Icon } from "../icons";
 import { backend } from "../bridge";
 import {
   day,
-  delta,
+  hasStats,
+  lossSummary,
+  MAX_SAMPLE_MS,
   sampleCounters,
   empty,
   initial,
@@ -16,7 +19,7 @@ import {
   sum,
   updateStreams,
 } from "../traffic";
-import type { History, Reading } from "../traffic";
+import type { History, Reading, PlotPoint, TrafficPoint } from "../traffic";
 
 function readHistory(key: string): History {
   try {
@@ -133,63 +136,10 @@ function Streams({ data, session }: { data: UiState; session: string }) {
   );
 }
 
-function Chart({
-  down,
-  up = [],
-  label,
-}: {
-  down: number[];
-  up?: number[];
-  label: string;
-}) {
-  const peak = Math.max(1, ...down, ...up);
-  const path = (values: number[]) =>
-    values
-      .map((v, i) =>
-        [316 - (values.length - 1 - i) * 6.5, 79 - (75 * v) / peak].join(","),
-      )
-      .join(" ");
-  return (
-    <svg
-      viewBox="0 0 320 84"
-      preserveAspectRatio="none"
-      role="img"
-      aria-label={label}
-    >
-      {up.length === 1 && (
-        <circle cx="316" cy={79 - (75 * up[0]) / peak} r="2" fill="#06ae93" />
-      )}
-      {up.length > 1 && (
-        <polyline
-          points={path(up)}
-          fill="none"
-          stroke="#06ae93"
-          vectorEffect="non-scaling-stroke"
-          strokeWidth="1.6"
-        />
-      )}
-      {down.map((v, i) => (
-        <rect
-          key={i}
-          x={314 - (down.length - 1 - i) * 6.5}
-          y={79 - (75 * v) / peak}
-          width="3.5"
-          height={Math.max(1, (75 * v) / peak)}
-          rx="1.5"
-          fill="#14bedb"
-        />
-      ))}
-    </svg>
-  );
-}
-
-function hasStats(link: LinkInfo): link is LinkInfo & Counters {
-  return (
-    link.rx !== undefined && link.tx !== undefined && link.packets !== undefined
-  );
-}
-
 export function Traffic({
+  onLatencyOpen,
+  rotate,
+  traceFailed,
   data,
   connected,
   exit,
@@ -200,6 +150,9 @@ export function Traffic({
   onBypass,
 }: {
   data: UiState;
+  rotate: boolean;
+  onLatencyOpen: (active: boolean) => void;
+  traceFailed: boolean;
   connected: boolean;
   exit: ExitCheck | null;
   location: ExitLocation | null;
@@ -209,13 +162,14 @@ export function Traffic({
   onBypass: () => void;
 }) {
   const [tab, setTab] = useState("Usage");
+  const [interaction, setInteraction] = useState(0);
+  const [inspecting, setInspecting] = useState(false);
   const [range, setRange] = useState("Today");
   const [expanded, setExpanded] = useState("");
   const [monitor, setMonitor] = useState("");
-  const [points, setPoints] = useState<NonNullable<ReturnType<typeof delta>>[]>(
-    [],
-  );
-  const [latency, setLatency] = useState<number[]>([]);
+  const [points, setPoints] = useState<TrafficPoint[]>([]);
+  const [latency, setLatency] = useState<PlotPoint[]>([]);
+  const [source, setSource] = useState("");
   const [loss, setLoss] = useState<boolean[]>([]);
   const [speed, setSpeed] = useState<number | null>(null);
   const [testing, setTesting] = useState("");
@@ -239,6 +193,8 @@ export function Traffic({
   const links = data.network?.interfaces ?? [];
   const preferred = links.find((item) => item.name === monitor);
   const network = preferred && hasStats(preferred) ? preferred : data.network;
+  const available = network && network.available !== false;
+  const scope = network?.tunnel ? "VPN tunnel" : network?.name ?? "Interface";
   const exitEngine =
     data.settings.backend === "chain"
       ? data.settings.chain.at(-1)
@@ -251,6 +207,7 @@ export function Traffic({
   useEffect(() => {
     previous.current = null;
     setPoints([]);
+    setSource("");
     setTotal(empty);
     setLatency([]);
     setLoss([]);
@@ -259,58 +216,42 @@ export function Traffic({
     setError("");
     generation.current++;
   }, [session]);
+  const trace = data.demo ? exit : location;
   useEffect(() => {
-    if (connected && exit)
-      setLatency((list) => [...list.slice(-39), exit.latency_ms]);
-  }, [exit, connected]);
-  useEffect(() => {
-    if (location && connected)
-      setLatency((list) => [...list.slice(-47), location.latency_ms]);
-  }, [location, connected]);
-  useEffect(() => {
-    if (data.trafficPaused || tab !== "Latency" || !session || data.demo) return;
-    let cancelled = false;
-    let timer = 0;
-    async function tick() {
-      if (document.visibilityState !== "hidden") {
-        try {
-          const result = await native<ExitLocation>("exit_location");
-          if (!cancelled)
-            setLatency((list) => [...list.slice(-47), result.latency_ms]);
-        } catch {
-          /* Failed measurements are not zero latency. */
-        }
-      }
-      if (!cancelled) timer = window.setTimeout(tick, 6000);
+    if (data.trafficPaused) {
+      setLatency([]);
+    } else if (trace && connected) {
+      const now = performance.now();
+      setLatency(list => [...list.filter(p => now - p.at <= 60000), { at: now, value: trace.latency_ms }]);
     }
-    void tick();
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [tab, session, data.demo, data.trafficPaused]);
+  }, [trace, connected, data.trafficPaused]);
+
   useEffect(() => {
-    if (data.trafficPaused) { previous.current = null; return; }
-    const next =
-      network && session ? { ...network, at: performance.now() } : null;
-    const {
-      baseline,
-      point: sample,
-      reset,
-    } = sampleCounters(previous.current, next);
+    if (data.trafficPaused) {
+      previous.current = null;
+      generation.current++;
+      setTesting("");
+      return;
+    }
+    const next = available && session
+      ? { ...network, at: network.sampledAt ?? performance.now() } : null;
+    const { baseline, point: sample, reset } = sampleCounters(previous.current, next);
     previous.current = baseline;
-    if (reset) setPoints([]);
+    if (reset) {
+      setSource(next?.name ?? "");
+      setPoints([]);
+    }
     if (!sample) return;
     setPoints((list) => [
-      ...list.filter((p) => p.at > sample.at - 300000).slice(-299),
-      sample,
+      ...list.filter(p => p.at - p.seconds * 1000 >= sample.at - 300000),
+      ...(sample.seconds <= 300 ? [sample] : []),
     ]);
     setTotal((value) => sum(value, sample));
     const key = day(new Date());
     if (sample.rx || sample.tx || sample.packets || sample.dropped) {
       setHistory((old) => ({ ...old, [key]: sum(old[key] ?? empty, sample) }));
     }
-  }, [network, session, data.trafficPaused]);
+  }, [available, network, session, data.trafficPaused]);
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(history));
@@ -336,28 +277,63 @@ export function Traffic({
       if (generation.current === epoch) setTesting("");
     }
   }
-  const current = network ? points.at(-1) : undefined;
-  const recent = network ? points.slice(-48) : [];
-  const down =
-    tab === "Latency"
-      ? latency
-      : tab === "Loss"
-        ? loss.map((ok) => (ok ? 0 : 1))
-        : recent.map((p) => (tab === "Packets" ? p.perSecond : p.down));
-  const up = tab === "Usage" ? recent.map((p) => p.up) : [];
-  const label =
-    tab === "Latency"
-      ? latency.at(-1) + " ms"
-      : tab === "Loss"
-        ? ((100 * loss.filter((ok) => !ok).length) / loss.length).toFixed(0) +
-          "% missed"
-        : tab === "Packets"
-          ? current?.perSecond + " packets/s"
-          : current
-            ? "↓ " + size(current.down) + "/s   ↑ " + size(current.up) + "/s"
-            : "";
+  const last = available && network.name === source ? points.at(-1) : undefined;
+  const current = last && last.seconds * 1000 <= MAX_SAMPLE_MS && !data.trafficPaused ? last : undefined;
+  const now = performance.now();
+  const lossPercent = lossSummary(loss).percent;
+  const hasCounters = !!available;
+  const hasPackets = network?.packetStats !== false;
+  const hasLoss = udp && loss.length > 0;
+  useEffect(() => { onLatencyOpen(tab === "Latency"); }, [tab, onLatencyOpen]);
+  useEffect(() => {
+    if (!rotate || !session || data.trafficPaused || inspecting || testing || tab === "Bypass") return;
+    let timer = 0;
+    function schedule() {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      timer = window.setTimeout(() => {
+        setTab(nextGraph(tab, hasCounters, hasPackets, hasLoss));
+      }, rotationMs);
+    }
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [rotate, session, data.trafficPaused, inspecting, testing, tab, interaction, hasCounters, hasPackets, hasLoss]);
+  function graph() {
+    if (data.trafficPaused) return "Traffic paused · Session totals preserved";
+    if (!connected) return "Connect to see live statistics";
+    if (tab === "Loss") {
+      if (!udp) return "UDP testing requires an Aether or Proton exit";
+      if (testing === "Loss") return "Testing UDP packet loss…";
+      return loss.length ? <LossChart results={loss} /> : "Run a UDP loss test below";
+    }
+    if (tab === "Latency") {
+      if (traceFailed) return "Latency unavailable · Retrying…";
+      if (!latency.length || now - latency[latency.length - 1].at > 15000)
+        return data.demo ? "Run an exit check below" : "Measuring exit latency…";
+      return <NetworkChart metric="Latency" source={data.demo ? "Preview" : "Cloudflare"}
+        samples={latency} now={now} />;
+    }
+    if (!available) return "Interface counters unavailable";
+    if (tab === "Packets" && network.packetStats === false) return "Packet counters unavailable on this device";
+    if (!current) return "Collecting traffic samples…";
+    const packets = tab === "Packets";
+    const samples = points
+      .filter(p => current.at - p.at <= 60000 && p.seconds * 1000 <= MAX_SAMPLE_MS)
+      .map(p => packets ? { at: p.at, value: p.perSecond }
+        : { at: p.at, value: p.down, second: p.up });
+    return <NetworkChart metric={packets ? "Packets" : "Usage"} source={scope}
+      samples={samples} now={current.at} />;
+  }
+  const content = tab === "Bypass" ? null : graph();
   const disabled = !!data.trafficPaused || !connected || busy !== null || !!testing;
-  const bypass = data.mobile ? data.settings.bypass_apps : data.settings.bypass;
+  const bypass = data.mobile ? [
+    ...data.settings.bypass_apps,
+    ...(data.settings.bypass_mode === "only" ? [] : data.settings.bypass_services ?? []),
+  ] : data.settings.bypass;
   const stats =
     range === "Session"
       ? total
@@ -366,56 +342,46 @@ export function Traffic({
         : period(history, range, new Date());
   return (
     <>
-      <Tabs
-        names={["Usage", "Latency", "Loss", "Packets", "Bypass"]}
-        value={tab}
-        select={setTab}
-      />
-      <div className="graph">
-        {tab === "Bypass" ? (
-          <div className="bypass-tab">
-            <strong>
-              {data.mobile
-                ? data.settings.bypass_mode === "only"
-                  ? "VPN-only apps"
-                  : "Bypassed apps"
-                : "Bypass ranges"}
-            </strong>
-            <span>
-              {bypass.length
-                ? `${bypass.length} configured`
-                : "None configured"}
-            </span>
-            <button className="manage" onClick={onBypass}>
-              {data.mobile ? "Manage app bypass" : "Manage exclusions"} (
-              {bypass.length}) ›
-            </button>
-          </div>
-        ) : data.trafficPaused ? (
-          "Traffic paused · Session totals preserved"
-        ) : connected && tab === "Packets" && network?.packetStats === false ? (
-          "Packet counters unavailable on this device"
-        ) : down.length ? (
-          <>
-            <Chart down={down} up={up} label={label} />
-            <small>{label}</small>
-          </>
-        ) : !connected ? (
-          "Connect to see live statistics"
-        ) : tab === "Latency" ? (
-          "Measuring exit latency…"
-        ) : tab === "Loss" ? (
-          udp ? (
-            "Run a UDP loss test below"
-          ) : (
-            "UDP testing requires an Aether or Proton exit"
-          )
-        ) : network ? (
-          "Collecting traffic samples…"
-        ) : (
-          "Interface counters unavailable"
-        )}
-      </div>
+      <section className="network-panel" aria-label="Network activity">
+        <Tabs
+          names={["Usage", "Latency", "Loss", "Packets", "Bypass"]}
+          value={tab}
+          select={name => { setTab(name); setInteraction(n => n + 1); setInspecting(false); }}
+        />
+        <div className="graph"
+          onPointerDown={() => setInspecting(true)}
+          onPointerUp={() => setInspecting(false)}
+          onPointerCancel={() => setInspecting(false)}
+          onPointerLeave={() => setInspecting(false)}
+          onKeyDown={() => setInspecting(true)}
+          onBlur={() => setInspecting(false)}>
+          {tab === "Bypass" ? (
+            <div className="bypass-tab">
+              <strong>
+                {data.mobile
+                  ? data.settings.bypass_mode === "only"
+                    ? "VPN-only apps"
+                    : "Apps and services"
+                  : "Bypass ranges"}
+              </strong>
+              <span>
+                {data.settings.bypass_enabled === false ? "Off · selections saved" : bypass.length
+                  ? `${bypass.length} configured`
+                  : "None configured"}
+              </span>
+              <button className="manage" onClick={onBypass}>
+                {data.mobile ? "Manage bypass" : "Manage exclusions"} (
+                {bypass.length}) ›
+              </button>
+            </div>
+          ) : typeof content === "string" ? (
+            <div className="chart-message">
+              <Icon name={data.trafficPaused ? "pause" : "activity"} size={22} />
+              <span>{content}</span>
+            </div>
+          ) : content}
+        </div>
+      </section>
       {tab === "Loss" && udp && (
         <button
           className="line"
@@ -429,7 +395,7 @@ export function Traffic({
             <strong>{testing === "Loss" ? "Testing…" : "Test UDP loss"}</strong>
             <small>10 DNS probes via the tunnel to 1.1.1.1</small>
           </div>
-          <span>{loss.length ? label : "Run"}</span>
+          <span>{lossPercent == null ? "Run" : lossPercent + "% missed"}</span>
         </button>
       )}
       {links.map((link) => (
@@ -487,7 +453,7 @@ export function Traffic({
                   {link.validated
                     ? "Internet validated"
                     : "Validation unavailable"}
-                  . Android reports device totals.
+                  . The chart counts VPN tunnel traffic across links.
                 </p>
               )}
             </div>
@@ -509,8 +475,8 @@ export function Traffic({
         <span>
           {busy === "test"
             ? "Testing…"
-            : connected && latency.length
-              ? latency.at(-1) + " ms"
+            : connected && !data.trafficPaused && (exit || location)
+              ? (exit?.latency_ms ?? location?.latency_ms) + " ms"
               : "—"}
         </span>
       </button>
@@ -551,9 +517,9 @@ export function Traffic({
           <Icon name="activity" size={19} />
         </i>
         <div>
-          <strong>Interface traffic</strong>
+          <strong>Observed traffic · {range}</strong>
           <small>
-            {network?.name ?? "Counters unavailable"} · observed while connected
+            {available ? scope : "Counters unavailable"} · observed while connected
           </small>
         </div>
         <span>{size(stats.rx + stats.tx)}</span>
@@ -566,8 +532,9 @@ export function Traffic({
             ↓ {size(stats.rx)} · ↑ {size(stats.tx)} · {stats.packets} packets
           </p>
           <p>
-            Includes all traffic on the monitored interface. History contains
-            daily totals only.
+            {network?.tunnel
+              ? "Counts IP packets through the VPN, excluding bypassed traffic and tunnel overhead."
+              : "Includes all traffic on the monitored interface."} History combines monitored sources and can include device totals from older versions.
           </p>
           <ConfirmAction label="Clear history" className="manage"
             message="Clear daily traffic history?" onConfirm={() => setHistory({})} />

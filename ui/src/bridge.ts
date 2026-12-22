@@ -1,3 +1,4 @@
+import { desktopCounters } from "./traffic";
 import { version as appVersion } from "../package.json";
 import type {
   BridgeEntry,
@@ -108,9 +109,14 @@ const tauriBackend: Backend = {
     const epoch = attachEpoch;
     const state = await call<UiState>("get_state", { includeLogs });
     mobileKnown = state.mobile;
-    if (!state.mobile) return state;
+    if (!state.mobile) {
+      state.network = desktopCounters(state.network, state.snapshot?.tun, performance.now());
+      return state;
+    }
     const vpn = await vpnStatus().catch(() => null);
     state.network = vpn?.network;
+    state.lockdown = vpn?.lockdown;
+    state.guarded = vpn?.guarded;
     state.trafficPaused = vpn?.running && vpn.paused;
     state.sounds = vpn?.sounds;
     if (epoch === attachEpoch && vpn?.running && (state.engine === "stopped" || state.engine === "error")) {
@@ -140,8 +146,8 @@ const tauriBackend: Backend = {
           enabled: true,
           active,
           name: active ? "Android VPN" : "",
-          kill_switch: active,
-          dns: active ? "virtual" : "",
+          kill_switch: vpn?.lockdown === true,
+          dns: active ? vpn?.dns ?? "" : "",
         },
       };
     }
@@ -205,6 +211,9 @@ const tauriBackend: Backend = {
 };
 
 interface VpnStatus {
+  lockdown?: boolean | null;
+  guarded?: boolean | null;
+  dns?: string;
   paused?: boolean;
   sounds?: boolean;
   network?: UiState["network"];
@@ -338,9 +347,14 @@ const defaultSettings: Settings = {
   log_targets: false,
   tun_enabled: false,
   tun_kill_switch: true,
+  tun_dns: "virtual",
+  tun_dns_addr: "8.8.8.8",
+  ip_leak_protection: true,
+  bypass_enabled: true,
   bypass_lan: true,
   bypass: [],
   bypass_apps: [],
+  bypass_services: [],
   bypass_mode: "exclude",
   bridges_enabled: false,
   bridges_mode: "auto",
@@ -502,7 +516,7 @@ function mockSnapshot(): Snapshot | null {
         mockSettings.tun_kill_switch &&
         mockRunning &&
         !mockBooting,
-      dns: mockSettings.tun_enabled ? "virtual" : "",
+      dns: mockSettings.tun_enabled ? mockSettings.tun_dns : "",
     },
     bridges: {
       enabled: mockSettings.bridges_enabled,

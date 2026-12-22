@@ -63,6 +63,10 @@ mtu = 1500
 # "virtual" answers DNS with fake IPs and lets the Tor exit resolve names.
 # Also available: "over-tcp" and "direct".
 dns = "virtual"
+# dns_addr = "9.9.9.9"  # when dns = "over-tcp"
+ip_leak_protection = true
+bypass_enabled = true
+# bypass_services = ["ChatGPT"]  # Android, virtual DNS, exclude mode
 virtual_dns_pool = "198.18.0.0/15"
 # Private/LAN ranges bypass the tunnel and DHCP keeps working.
 bypass_lan = true
@@ -72,7 +76,7 @@ bypass_lan = true
 kill_switch = true
 max_sessions = 200
 tcp_timeout_s = 600
-# Android per-app split tunneling (also edited in Settings -> App Bypass).
+# Android per-app split tunneling (also edited in Settings -> Bypass).
 # "exclude" bypasses the selected apps; "only" routes only the selected apps.
 # bypass_mode = "exclude"
 # bypass_apps = ["com.example.app"]
