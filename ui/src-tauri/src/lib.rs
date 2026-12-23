@@ -708,7 +708,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "xray", "sing-box", "proton", "chain"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "subscription", "xray", "sing-box", "proton", "chain"], "tor");
         if let Some(hops) = engine.get("chain").and_then(toml::Value::as_array) {
             settings.chain = hops.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect();
         }
@@ -1406,6 +1406,7 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             "auto" => "auto",
             "aether" => "aether",
             "psiphon" => "psiphon",
+            "subscription" => "subscription",
             "xray" => "xray",
             "sing-box" => "sing-box",
             "proton" => "proton",
@@ -1667,7 +1668,7 @@ fn proxy_client() -> Result<(reqwest::Client,String), String> {
         .and_then(toml::Value::as_str)
         .unwrap_or("duru-vpn");
 
-    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "xray" | "sing-box" | "proton" | "chain") {
+    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "subscription" | "xray" | "sing-box" | "proton" | "chain") {
         // Both sidecars expose unauthenticated loopback SOCKS.
         format!("socks5h://{listen}")
     } else {
@@ -1994,6 +1995,19 @@ async fn share_status(
 }
 
 #[tauri::command]
+async fn paste_subscription(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        mobile::vpn::paste_subscription(&app).await
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err("Clipboard unavailable".into())
+    }
+}
+
+#[tauri::command]
 async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -2150,6 +2164,7 @@ pub fn run() {
             bridges_probe,
             bridges_update,
             proton_profile_ready,
+            paste_subscription,
             tools::server_library,
             tools::feedback,
             tools::default_psiphon,

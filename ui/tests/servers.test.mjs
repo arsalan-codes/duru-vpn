@@ -19,3 +19,11 @@ test("rank across all feeds, unknown before failed, preserve source indexes", ()
   assert.deepEqual(ids("original", "west"), ["0,0", "1,0"]);
   assert.deepEqual(ids("name", "foo"), []);
 });
+test("mixed subscription filters keep the original catalog positions", () => {
+  const sources = [
+    { names: ["West"], cores: ["xray"] },
+    { names: ["West", "East"], cores: ["sing-box", "xray"] },
+  ];
+  const rows = serverRows(sources, results, "XRAY", "best", 1);
+  assert.deepEqual(rows.map(({ key, core }) => [key, core]), [["1,1", "xray"]]);
+});

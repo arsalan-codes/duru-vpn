@@ -1,3 +1,4 @@
+import { RouteIcon } from "./RouteIcon";
 import catalog from "../../../src/engine/services.json";
 import { useState } from "react";
 import { native } from "../bridge";
@@ -11,7 +12,7 @@ type Patch = (settings: Partial<Settings>) => void;
 export type Rotation = { enabled: boolean; change: (enabled: boolean) => void };
 
 function Choice({ label, detail, selected, choose }: {
-  label: string; detail?: string; selected: boolean; choose: () => void;
+  label: React.ReactNode; detail?: string; selected: boolean; choose: () => void;
 }) {
   return <button className="line choice" aria-pressed={selected} onClick={choose}>
     <div>{label}{detail && <small>{detail}</small>}</div>
@@ -155,7 +156,7 @@ export function ServiceList({ draft, patch, lockdown }: {
       return rows.length > 0 && <div key={String(selected)}>
         <h3 className="privacy-section">{selected ? "Selected" : "Available"} ({rows.length})</h3>
         {rows.map(([name, domains]) =>
-          <Choice key={name} selected={selected} label={name} detail={domains.join(" · ")}
+          <Choice key={name} selected={selected} label={<><RouteIcon name={name}/>{name}</>} detail={domains.join(" · ")}
             choose={() => patch({ bypass_services: selected ? names.filter(item => item !== name) : [...names, name] })} />
         )}
       </div>;

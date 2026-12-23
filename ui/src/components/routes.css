@@ -1,0 +1,30 @@
+.route-icon { width: 25px; height: 25px; padding: 4px; box-sizing: border-box; border-radius: 30%; vertical-align: middle; margin-inline-end: 8px; flex: none; }
+.route-picker { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,145px),1fr)); gap: 8px; }
+.route-picker button {
+  display:flex;
+  align-items:center;
+  text-align:start;
+  background:var(--surface-2);
+  color:var(--text);
+  border:1px solid var(--border);
+  border-radius:14px;
+  padding:11px 9px;
+  font-size:13px;
+  font-weight:600;
+  min-height:50px;
+  overflow-wrap:anywhere;
+}
+.route-picker button[aria-pressed=true] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent-strong); box-shadow:inset 0 0 0 1px var(--accent); }
+.sub-import { display:grid; gap:10px; border:1px solid var(--border); border-radius:18px; padding:14px; background:linear-gradient(135deg,var(--accent-soft),var(--surface) 85%); }
+.sub-import textarea { resize:vertical; width:100%; min-width:0; }
+.sub-import input[type=file] { max-width:100%; min-width:0; }
+.server-row .route-icon { width:18px; height:18px; padding:2px; margin-right:4px; }
+@media (max-width:375px) {
+  .route-picker { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .route-picker button { padding:8px 5px; font-size:12px; }
+  .route-picker .route-icon { width:21px; height:21px; margin-right:4px; }
+}
+.sub-filters, .sub-summary { display:flex; gap:8px; overflow-x:auto; padding:3px; }
+.sub-filters button { flex:none; border-radius:20px; padding:8px 13px; font-size:13px; color:var(--text); background:var(--surface-2); border:1px solid var(--border); }
+.sub-filters button[aria-pressed=true] { color:var(--accent-strong); background:var(--accent-soft); border-color:var(--accent); }
+.sub-summary { flex-wrap:wrap; color:var(--text-dim); }

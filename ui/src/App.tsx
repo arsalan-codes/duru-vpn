@@ -267,7 +267,7 @@ export default function App() {
       const backendKind = data?.snapshot?.backend || data?.settings.backend;
       const aetherMode =
         data?.snapshot?.aether_mode || data?.settings.aether_mode;
-      const endsInTor = backendKind === "chain" ? aetherMode?.endsWith("tor") : backendKind !== "xray" && backendKind !== "sing-box" && backendKind !== "psiphon" && backendKind !== "proton" &&
+      const endsInTor = backendKind === "chain" ? aetherMode?.endsWith("tor") : backendKind !== "subscription" && backendKind !== "xray" && backendKind !== "sing-box" && backendKind !== "psiphon" && backendKind !== "proton" &&
         (backendKind !== "aether" || aetherMode === "aether-tor");
       if (endsInTor) {
         showToast(
@@ -315,7 +315,7 @@ export default function App() {
       ? "Enter a valid listening address and port."
       : (draft?.backend === "aether" && !listen.loopback)
         ? "Aether requires a loopback listening address."
-        : (draft && ["proton","chain","psiphon","xray","sing-box"].includes(draft.backend) && !["127.0.0.1", "localhost"].includes(listen.host))
+        : (draft && ["proton","chain","psiphon","subscription","xray","sing-box"].includes(draft.backend) && !["127.0.0.1", "localhost"].includes(listen.host))
           ? "This mode requires the SOCKS listener on 127.0.0.1."
           : null
   );

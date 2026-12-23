@@ -162,7 +162,7 @@ export interface Settings {
   bridges_top_n: number;
   bridges_startup_probe_limit: number;
   bridges_fetch_country: string | null;
-  backend: "auto" | "tor" | "aether" | "psiphon" | "xray" | "sing-box" | "proton" | "chain";
+  backend: "auto" | "tor" | "aether" | "psiphon" | "subscription" | "xray" | "sing-box" | "proton" | "chain";
   chain: string[];
   aether_mode: "aether" | "aether-tor" | "tor-aether";
   aether_protocol: "masque" | "wg" | "gool" | "mim";

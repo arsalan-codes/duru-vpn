@@ -1,3 +1,4 @@
+import { RouteIcon } from "../components/RouteIcon";
 import { ServiceList, PrivacyPanel, BypassSwitch, killState, type Rotation } from "../components/Privacy";
 import { dnsName } from "../privacy";
 import {Psiphon} from "../components/Psiphon";
@@ -25,7 +26,11 @@ import {
 } from "../components/ui";
 
 const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share"];
-const engines = ["aether","proton","tor","psiphon",...proxyKinds];
+const modes = [
+  ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
+  ["psiphon","Psiphon"], ["proton","Proton VPN"], ["chain","Chain"],
+] as const;
+const engines = ["aether","proton","tor","psiphon","subscription"];
 const routes: string[][] = [];
 for (const first of engines) {
   for (const second of engines) {
@@ -99,6 +104,7 @@ export function SettingsPage({
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
   const [pending,setPending] = useState<{backend: Settings["backend"]; chain: string[]} | null>(null);
   const selected = pending?.backend ?? draft.backend;
+  const mode = selected === "xray" || selected === "sing-box" ? "subscription" : selected;
   const order = pending?.chain ?? draft.chain;
   const includes = (name:string) => selected === name || (selected === "chain" && order.includes(name));
   const [libraries,available] = useState<Record<string,boolean>>({});
@@ -279,7 +285,7 @@ export function SettingsPage({
         <h3>Connection</h3>
         {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
-            {panels[i]}<span>{i===0 ? draft.backend === "proton" ? "Proton VPN" : draft.backend : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
+            {panels[i]}<span>{i===0 ? modes.find(([id]) => id === mode)?.[1] : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
         <h3>Privacy</h3>
@@ -326,7 +332,7 @@ export function SettingsPage({
               <Badge>{data.version}{data.demo && " · Browser preview"}</Badge>
             </div>
             <p>Open-source VPN client for Android and Linux. Auto compares available routes using speed, latency and recent failures.</p>
-            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, Xray or sing-box, or chain up to three compatible engines.</p>
+            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN or a subscription powered by Xray or sing-box, or chain up to three compatible engines.</p>
             <div className="path-row">
               <div>
                 <span className="field-label">Source code · AGPL-3.0-only</span>
@@ -364,26 +370,17 @@ export function SettingsPage({
 
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
-            <Segmented
-              value={selected}
-              onChange={engine => {
-                if (!importing && engine !== selected) selectRoute(engine);
-              }}
-              options={[
-                { value: "auto", label: "Auto" },
-                { value: "tor", label: t("engine.backend.tor") },
-                { value: "aether", label: t("engine.backend.aether") },
-                { value: "psiphon", label: "Psiphon" },
-                { value: "proton", label: "Proton VPN" },
-                { value: "xray", label: "Xray" },
-                { value: "sing-box", label: "sing-box" },
-                { value: "chain", label: "Chain" },
-              ]}
-            />
+            <div className="route-picker" role="group" aria-label="Connection mode">
+              {modes.map(([id,label]) => <button key={id} type="button"
+                disabled={importing} aria-pressed={mode === id}
+                onClick={() => { if (id !== selected) selectRoute(id); }}>
+                <RouteIcon name={id}/><span>{label}</span>
+              </button>)}
+            </div>
             <p className="hint">
               {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
-                : selected === "xray" || selected === "sing-box" ? "Select a personal server below. Place TUIC and Hysteria2 first in a chain."
+                : mode === "subscription" ? "Duru chooses Xray or sing-box for each server in a mixed list."
                 : selected === "auto"
                 ? "Compares Tor, bridges, Aether, Psiphon and configured personal engines. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
                 : selected === "psiphon"
@@ -405,13 +402,13 @@ export function SettingsPage({
                 {hops.map(name=>name === "proton" ? "Proton VPN" : name[0].toUpperCase()+name.slice(1)).join(" → ")}
               </option>)}
             </select>
-            <p className="hint">Proton VPN needs UDP. Place it first or directly after Aether. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
+            <p className="hint">Place subscriptions with TUIC or Hysteria2 first. Proton VPN needs UDP. Place it first or directly after Aether. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
             {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
             {!data.mobile && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
           </div>}
-          {proxyKinds.map(kind=>includes(kind) && <Servers key={kind} kind={kind} changed={ok=>{
+          {proxyKinds.map(kind=>(selected === "chain" ? includes(kind) : kind === mode) && <Servers key={kind} kind={kind} changed={ok=>{
             available(old=>({...old,[kind]:ok}));
-            if(ok) selectRoute(selected,order,kind);
+            if(ok) selectRoute(selected === "chain" ? selected : kind,order,kind);
             else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
           }}/>)}
           {includes("proton") && <div className="form-field">

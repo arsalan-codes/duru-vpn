@@ -116,6 +116,15 @@ pub async fn status<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<VpnStatus, 
         .map_err(|err| format!("VPN status failed: {err}"))
 }
 
+pub async fn paste_subscription<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<serde_json::Value, String> {
+    handle(app)?
+        .run_mobile_plugin_async("pasteSubscription", serde_json::json!({}))
+        .await
+        .map_err(|_| "Clipboard unavailable".to_string())
+}
+
 /// List installed Android applications for the App Bypass picker. The native
 /// plugin returns app labels, package IDs and small PNG icon data URIs.
 pub async fn installed_apps<R: Runtime>(

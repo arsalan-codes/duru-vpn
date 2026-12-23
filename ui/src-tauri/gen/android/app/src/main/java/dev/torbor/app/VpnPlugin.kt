@@ -35,6 +35,22 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
     init { PhysicalNetworks.observe(activity.applicationContext) }
 
     @Command
+    fun pasteSubscription(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                check(activity.hasWindowFocus())
+                val clipboard = activity.getSystemService(android.content.ClipboardManager::class.java)
+                val clip = clipboard?.primaryClip
+                val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString().orEmpty() else ""
+                require(text.toByteArray().size <= 2097152)
+                invoke.resolve(JSObject().apply { put("text", text) })
+            } catch (_: Exception) {
+                invoke.reject("Cannot paste this clipboard entry.")
+            }
+        }
+    }
+
+    @Command
     fun openExternal(invoke: Invoke) {
         try {
             val value = invoke.getArgs().optString("value", "")

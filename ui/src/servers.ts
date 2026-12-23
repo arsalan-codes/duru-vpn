@@ -5,12 +5,13 @@ export type Sample = {
   score: number;
   time: number;
 };
-export type Feed = { names: string[]; skipped: number; remote: boolean };
+export type Feed = { cores?: string[]; names: string[]; skipped: number; remote: boolean };
 export function serverRows(
   feeds: Feed[],
   results: Map<string, Sample>,
   query: string,
   sort: string,
+  list = -1,
 ) {
   const needle = query.trim().toLowerCase();
   const rows = feeds
@@ -26,10 +27,11 @@ export function serverRows(
               : sort === "latency"
                 ? sample.latency
                 : sample.score;
-        return { i, j, key, name, sample, value };
+        return { i, j, key, name, core: f.cores?.[j], sample, value };
       }),
     )
-    .filter((row) => row.name.toLowerCase().includes(needle));
+    .filter((row) => (list < 0 || row.i === list) &&
+      (row.name.toLowerCase().includes(needle) || row.core?.toLowerCase().includes(needle)));
   if (sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
   else if (sort !== "original")
     rows.sort(

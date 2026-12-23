@@ -1,3 +1,4 @@
+import { RouteIcon } from "./RouteIcon";
 import { ConfirmAction } from "./ui";
 import { serverRows, type Sample, type Feed } from "../servers";
 import { useEffect, useState, useMemo } from "react";
@@ -14,7 +15,7 @@ type Catalog = {
   active: [number, number];
   fallback: boolean;
 };
-export const proxyKinds = ["xray", "sing-box"] as const;
+export const proxyKinds = ["subscription", "xray", "sing-box"] as const;
 export const library = (
   kind: string,
   action = "list",
@@ -33,6 +34,7 @@ function LiveServers({
   busy: boolean;
   run: (action: string, value?: string, at?: number[]) => Promise<void>;
 }) {
+  const [list, setList] = useState(-1);
   const [sort, order] = useState("best"),
     [query, filter] = useState("");
   const [samples, update] = useState(
@@ -85,8 +87,8 @@ function LiveServers({
     };
   }, [kind, c.revision, total, round]);
   const rows = useMemo(
-    () => serverRows(c.feeds, samples, query, sort),
-    [c.feeds, samples, query, sort],
+    () => serverRows(c.feeds, samples, query, sort, list),
+    [c.feeds, samples, query, sort, list],
   );
   return (
     <>
@@ -107,10 +109,15 @@ function LiveServers({
         Auto compares recent response times, variation and failures across lists.
         It checks a sample at startup when results are stale. Tap a row to pin it manually.
       </p>
+      {c.feeds.length > 1 && <div className="sub-filters" role="group" aria-label="Filter by list">
+        <button aria-pressed={list === -1} onClick={() => setList(-1)}>All · {total}</button>
+        {c.feeds.map((feed, i) => <button key={i} aria-pressed={list === i}
+          onClick={() => setList(i)}>List {i + 1} · {feed.names.length}</button>)}
+      </div>}
       <input
         className="input"
         type="search"
-        placeholder="Find a server"
+        placeholder="Find a server or core"
         aria-label="Find a server"
         value={query}
         onChange={(e) => filter(e.target.value)}
@@ -142,7 +149,7 @@ function LiveServers({
         aria-label={kind + " servers"}
         role="group"
       >
-        {rows.map(({ i, j, key, name, sample: s }) => {
+        {rows.map(({ i, j, key, name, core, sample: s }) => {
           const active = c.automatic !== true && key === c.active.join(",");
           return (
             <button
@@ -155,6 +162,7 @@ function LiveServers({
             >
               <strong>{name}</strong>
               <small>
+                {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
                 List {i + 1} · #{j + 1}
                 {active ? " · Selected" : ""}
               </small>
@@ -189,7 +197,7 @@ export function Servers({
     [input, edit] = useState(""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
-  const title = kind === "xray" ? "Xray" : "sing-box";
+  const title = kind === "subscription" ? "Subscription" : kind === "xray" ? "Xray" : "sing-box";
   useEffect(() => {
     let alive = true;
     library(kind)
@@ -220,10 +228,26 @@ export function Servers({
   }
   return (
     <div className="form-field services">
-      <h3>{title} servers</h3>
+      <div className="sub-import">
+      <h3><RouteIcon name={kind}/>{kind === "subscription" ? "Add subscription" : title + " servers"}</h3>
+      <button type="button" className="btn btn-quiet" disabled={busy} onClick={async () => {
+        try {
+          const value = isTauri && /Android/i.test(navigator.userAgent)
+            ? (await native<{text:string}>("paste_subscription")).text
+            : await navigator.clipboard.readText();
+          const text = value.trim();
+          if (!text) return fail("Clipboard is empty.");
+          if (new Blob([text]).size > 2097152) return fail("Input exceeds 2 MiB");
+          edit(text);
+          fail("");
+        } catch {
+          fail("Clipboard unavailable. Paste into the field below.");
+        }
+      }}>Paste from clipboard</button>
       <textarea
         className="input mono"
-        rows={3}
+        disabled={busy}
+        rows={2}
         value={input}
         placeholder="Share links, HTTPS subscription or outbound JSON"
         aria-label={title + " import"}
@@ -255,8 +279,10 @@ export function Servers({
         disabled={busy || !input.trim()}
         onClick={() => run("add", input)}
       >
-        Import and select
+        {kind === "subscription" ? "Add & use automatically" : "Import and select"}
       </button>
+      </div>
+      {!!state?.feeds.length && <h3>My lists · {state.feeds.length}</h3>}
       {!!state?.feeds.length && (
         <>
           <LiveServers
@@ -272,6 +298,12 @@ export function Servers({
                 {f.remote ? "Subscription" : "Local import"} {i + 1} ·{" "}
                 {f.names.length} servers
               </strong>
+              {f.cores && <div className="sub-summary">
+                {["xray", "sing-box"].map(core => {
+                  const count = f.cores?.filter(k => k === core).length;
+                  return count ? <small key={core}><RouteIcon name={core}/>{core === "xray" ? "Xray" : core} · {count}</small> : null;
+                })}
+              </div>}
               {!!f.skipped && (
                 <p className="hint">{f.skipped} unsupported entries skipped</p>
               )}
@@ -811,7 +843,7 @@ export function Support({ panel, data }: { panel: number; data: UiState }) {
           <div aria-live="polite">
             {codes?.map(([name, code]) => (
               <div className="access-result" key={name}>
-                <strong>{name}</strong>
+                <strong><RouteIcon name={name}/>{name}</strong>
                 <span data-ok={code >= 200 && code < 300}>
                   {code ? "HTTP " + code : "No response"}
                 </span>
