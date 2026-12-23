@@ -76,7 +76,7 @@ fn routes(cfg: &Config) -> Vec<BackendKind> {
         return vec![Tor];
     }
     match cfg.engine.backend {
-        Tor | Psiphon | Aether | Xray | SingBox => vec![cfg.engine.backend],
+        Tor | Psiphon | Aether | Xray | SingBox | Subscription => vec![cfg.engine.backend],
         Chain => match cfg.engine.chain.iter().position(|k| *k == Proton) {
             Some(0) => vec![Psiphon, Aether],
             Some(1) => vec![cfg.engine.chain[0]],

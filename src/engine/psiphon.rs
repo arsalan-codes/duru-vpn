@@ -311,7 +311,7 @@ pub(super) async fn supervise(
     let stderr = child
         .take_stderr()
         .context("Provider error pipe is unavailable")?;
-    let proxy = matches!(name, "xray" | "sing-box");
+    let proxy = matches!(name, "xray" | "sing-box" | "subscription");
     let online = Arc::new(AtomicBool::new(proxy));
     let ready = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));

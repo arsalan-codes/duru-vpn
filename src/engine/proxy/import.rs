@@ -308,7 +308,11 @@ fn native(out: &Value, x: bool) -> Result<Node> {
         out: out.clone(),
     })
 }
+#[cfg(test)]
 pub(super) fn parse(text: &str, x: bool, url: Option<String>) -> Result<Feed> {
+    parse_for(text, Some(x), url)
+}
+pub(super) fn parse_for(text: &str, engine: Option<bool>, url: Option<String>) -> Result<Feed> {
     ensure!(text.len() <= LIMIT, "Input exceeds 2 MiB");
     let mut s = text.trim().trim_start_matches('\u{feff}').trim().to_owned();
     if !s.starts_with(['[', '{']) && !s.contains("://") {
@@ -332,7 +336,10 @@ pub(super) fn parse(text: &str, x: bool, url: Option<String>) -> Result<Feed> {
                 .map(Vec::as_slice)
                 .unwrap_or(std::slice::from_ref(item))
             {
-                add(native(v, x));
+                add(native(
+                    v,
+                    engine.unwrap_or_else(|| v.get("protocol").is_some()),
+                ));
             }
         }
     } else {
@@ -341,7 +348,10 @@ pub(super) fn parse(text: &str, x: bool, url: Option<String>) -> Result<Feed> {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.starts_with('#'))
         {
-            add(link(line, x));
+            add(match engine {
+                Some(x) => link(line, x),
+                None => link(line, true).or_else(|_| link(line, false)),
+            });
         }
     }
     ensure!(

@@ -72,6 +72,7 @@ pub enum BackendKind {
     Psiphon,
     Xray,
     SingBox,
+    Subscription,
     Proton,
     Chain,
 }
@@ -84,6 +85,7 @@ impl BackendKind {
             Self::Aether => "aether",
             Self::Psiphon => "psiphon",
             Self::Xray => "xray",
+            Self::Subscription => "subscription",
             Self::SingBox => "sing-box",
             Self::Proton => "proton",
             Self::Chain => "chain",
@@ -911,7 +913,7 @@ impl Config {
                 bail!("Aether after another engine requires MASQUE");
             }
         }
-        if matches!(self.engine.backend, BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
+        if matches!(self.engine.backend, BackendKind::Subscription | BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
             if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
                 || self.socks.listen.port() == 0
                 || self.socks.allow_non_loopback

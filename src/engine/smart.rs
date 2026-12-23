@@ -64,7 +64,7 @@ fn candidates(cfg: &Config) -> Vec<Route> {
     let mut add = |kind: BackendKind, name: &str| {
         let mut c = cfg.clone();
         c.engine.backend = kind;
-        c.auto_select_servers = matches!(kind, Xray | SingBox);
+        c.auto_select_servers = matches!(kind, Subscription | Xray | SingBox);
         routes.push(Route {
             name: name.into(),
             cfg: c,
@@ -76,7 +76,7 @@ fn candidates(cfg: &Config) -> Vec<Route> {
     if proton::check_profile(cfg).is_ok() {
         add(Proton, "proton");
     }
-    for kind in [Xray, SingBox] {
+    for &kind in proxy::catalog_kinds(cfg) {
         if proxy::configured(cfg, kind) {
             add(kind, kind.as_str());
         }

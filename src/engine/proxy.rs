@@ -50,7 +50,21 @@ fn path(cfg: &Config) -> PathBuf {
 fn load(cfg: &Config) -> Result<Catalog> {
     let p = path(cfg);
     if !p.try_exists()? {
-        return Ok(Catalog::default());
+        let mut merged = Catalog::default();
+        if cfg.engine.backend == BackendKind::Subscription {
+            for kind in [BackendKind::Xray, BackendKind::SingBox] {
+                let mut legacy = cfg.clone();
+                legacy.engine.backend = kind;
+                let old = load(&legacy)?;
+                if merged.feeds.is_empty() && !old.feeds.is_empty() {
+                    merged.active = old.active;
+                    merged.automatic = old.automatic;
+                    merged.fallback = old.fallback;
+                }
+                merged.feeds.extend(old.feeds);
+            }
+        }
+        return Ok(merged);
     }
     let catalog: Catalog = serde_json::from_slice(&std::fs::read(p)?)?;
     ensure!(
@@ -64,7 +78,28 @@ fn load(cfg: &Config) -> Result<Catalog> {
     );
     Ok(catalog)
 }
-async fn download(url: String, x: bool) -> Result<Feed> {
+
+// Retain the old catalogs for existing chains. Once a merged library exists,
+// Auto must respect removals and pins in that library.
+pub(super) fn catalog_kinds(cfg: &Config) -> &'static [BackendKind] {
+    let mut c = cfg.clone();
+    c.engine.backend = BackendKind::Subscription;
+    if path(&c).exists() {
+        &[BackendKind::Subscription]
+    } else {
+        &[BackendKind::Xray, BackendKind::SingBox]
+    }
+}
+
+fn core(node: &Node) -> BackendKind {
+    if node.out.get("protocol").is_some() {
+        BackendKind::Xray
+    } else {
+        BackendKind::SingBox
+    }
+}
+
+async fn download(url: String, x: Option<bool>) -> Result<Feed> {
     super::install_crypto_provider();
     let err =
         || anyhow::anyhow!("Could not retrieve subscription. Your existing servers are unchanged.");
@@ -88,7 +123,7 @@ async fn download(url: String, x: bool) -> Result<Feed> {
         );
         data.extend_from_slice(&chunk);
     }
-    import::parse(
+    import::parse_for(
         std::str::from_utf8(&data).context("Expected text subscription")?,
         x,
         Some(url),
@@ -103,14 +138,15 @@ pub async fn manage(
     at: [usize; 2],
 ) -> Result<Value> {
     cfg.engine.backend = match kind {
+        "subscription" => BackendKind::Subscription,
         "xray" => BackendKind::Xray,
         "sing-box" => BackendKind::SingBox,
-        _ => bail!("Choose Xray or sing-box"),
+        _ => bail!("Unknown server library"),
     };
     if action == "probe" {
         return latency::probe(&cfg, &load(&cfg)?, input.parse()?, at[0]).await;
     }
-    let x = kind == "xray";
+    let x = (kind != "subscription").then_some(kind == "xray");
     let _guard = EDIT.lock().await;
     let mut c = load(&cfg)?;
     let [i, j] = at;
@@ -123,11 +159,19 @@ pub async fn manage(
             let f = if s.starts_with("https://") && !s.contains('\n') {
                 download(s.to_owned(), x).await?
             } else {
-                import::parse(s, x, None)?
+                import::parse_for(s, x, None)?
             };
+            ensure!(
+                !c.feeds.iter().any(|old| if f.url.is_some() {
+                    old.url == f.url
+                } else {
+                    old.nodes == f.nodes
+                }),
+                "Already imported. Use Refresh to update a subscription."
+            );
             c.active = [c.feeds.len(), 0];
             c.feeds.push(f);
-            c.automatic = None;
+            c.automatic = x.is_none().then_some(true);
         }
         "select" => {
             c.feeds.get(i).and_then(|f| f.nodes.get(j)).context(stale)?;
@@ -179,12 +223,12 @@ pub async fn manage(
         let _ = std::fs::remove_file(path(&cfg).with_extension("recent"));
     }
     Ok(
-        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
+        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"cores":f.nodes.iter().map(|n|core(n).as_str()).collect::<Vec<_>>(),"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
     )
 }
 
 fn config(cfg: &Config, node: &Node) -> Result<Value> {
-    let x = cfg.engine.backend == BackendKind::Xray;
+    let x = core(node) == BackendKind::Xray;
     let mut out = node.out.clone();
     out["tag"] = json!("selected");
     let listen = cfg.socks.listen.port();
@@ -374,7 +418,13 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
     let count = order.len();
     let mut last = None;
     for [i, index] in order {
-        let mut cmd = command(cfg.engine.backend)?;
+        let mut cmd = match command(core(&c.feeds[i].nodes[index])) {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
         #[cfg(target_os = "linux")]
         if cfg.tun.enabled || super::tun::parked(&cfg) {
             super::tun::inherit_net_admin(&mut cmd);
@@ -502,6 +552,57 @@ mod tests {
             std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
         }
     }
+    #[tokio::test]
+    async fn mixed_subscription_dispatches_per_node_and_keeps_secrets_native() {
+        let mut cfg = setup(true);
+        cfg.paths.data_dir =
+            std::env::temp_dir().join(format!("duru-mixed-{}", std::process::id()));
+        cfg.engine.backend = BackendKind::Subscription;
+        let input = STANDARD.encode(format!(
+            "{VLESS}\nhy2://password@server.example:443#Fast\nunknown://bad"
+        ));
+        let add = || manage(cfg.clone(), "subscription", "add", input.clone(), [0, 0]);
+        let result = add().await.unwrap();
+        assert_eq!(result["feeds"][0]["cores"], json!(["xray", "sing-box"]));
+        assert_eq!(result["feeds"][0]["skipped"], 1);
+        assert_eq!(result["automatic"], true);
+        assert!(!result.to_string().contains("password"));
+        assert!(add().await.is_err());
+        let pinned = manage(cfg.clone(), "subscription", "select", String::new(), [0, 1])
+            .await
+            .unwrap();
+        assert_eq!(pinned["active"], json!([0, 1]));
+        assert_eq!(pinned["automatic"], false);
+        let catalog = load(&cfg).unwrap();
+        let nodes = &catalog.feeds[0].nodes;
+        assert_eq!(
+            config(&cfg, &nodes[0]).unwrap()["outbounds"][0]["protocol"],
+            "vless"
+        );
+        assert_eq!(
+            config(&cfg, &nodes[1]).unwrap()["outbounds"][0]["type"],
+            "hysteria2"
+        );
+        std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn removing_migrated_feeds_does_not_restore_them_in_auto() {
+        let mut cfg = setup(true);
+        cfg.paths.data_dir =
+            std::env::temp_dir().join(format!("duru-migration-{}", std::process::id()));
+        manage(cfg.clone(), "xray", "add", VLESS.into(), [0, 0])
+            .await
+            .unwrap();
+        assert!(configured(&cfg, BackendKind::Subscription));
+        manage(cfg.clone(), "subscription", "remove", String::new(), [0, 0])
+            .await
+            .unwrap();
+        assert!(!configured(&cfg, BackendKind::Subscription));
+        assert_eq!(catalog_kinds(&cfg), &[BackendKind::Subscription]);
+        std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+    }
+
     #[test]
     fn import_filters_untrusted_options() {
         for x in [true, false] {

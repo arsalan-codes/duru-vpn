@@ -74,7 +74,7 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
     cfg.socks.listen = addr;
     cfg.tun.enabled = false;
     let bytes = serde_json::to_vec(&config(&cfg, &node)?)?;
-    let mut cmd = command(cfg.engine.backend)?;
+    let mut cmd = command(core(&node))?;
     #[cfg(target_os = "linux")]
     if crate::engine::tun::parked(&cfg) {
         crate::engine::tun::inherit_net_admin(&mut cmd);
@@ -99,7 +99,8 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
         check_either(
             https_check(addr, super::super::smart::BACKUP),
             https_check(addr, ALTERNATE),
-        ).await?;
+        )
+        .await?;
         Ok((ping, elapsed(start)))
     };
     let result = tokio::select! {
@@ -167,7 +168,9 @@ pub(super) async fn failed(cfg: &Config, c: &Catalog, id: Id) {
 }
 
 async fn batch(cfg: &Config, c: &Catalog, keys: &[Id], startup: bool) -> Result<Vec<Sample>> {
-    binary(cfg.engine.backend)?;
+    if cfg.engine.backend != BackendKind::Subscription {
+        binary(cfg.engine.backend)?;
+    }
     let mut jobs = JoinSet::new();
     let mut pending = keys.iter().copied();
     let mut results = vec![];

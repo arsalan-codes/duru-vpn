@@ -80,7 +80,7 @@ where F: Future<Output = ()> + Send + 'static,
         BackendKind::Chain => anyhow::bail!("Nested chains are unsupported"),
         BackendKind::Proton => return proton::run_until(cfg, shutdown).await,
         BackendKind::Psiphon => return psiphon::run_until(cfg, shutdown).await,
-        BackendKind::Xray | BackendKind::SingBox => return proxy::run(cfg, shutdown).await,
+        BackendKind::Subscription | BackendKind::Xray | BackendKind::SingBox => return proxy::run(cfg, shutdown).await,
         BackendKind::Tor | BackendKind::Auto => {}
     }
     let socks_password = cfg

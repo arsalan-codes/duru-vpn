@@ -81,6 +81,7 @@ impl Report {
             [
                 BackendKind::Tor,
                 BackendKind::Aether,
+                BackendKind::Subscription,
                 BackendKind::Xray,
                 BackendKind::SingBox,
                 BackendKind::Psiphon,
