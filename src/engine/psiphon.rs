@@ -311,7 +311,7 @@ pub(super) async fn supervise(
     let stderr = child
         .take_stderr()
         .context("Provider error pipe is unavailable")?;
-    let proxy = matches!(name, "xray" | "sing-box" | "subscription");
+    let proxy = matches!(name, "xray" | "sing-box" | "subscription" | "lantern");
     let online = Arc::new(AtomicBool::new(proxy));
     let ready = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));
@@ -365,7 +365,7 @@ pub(super) async fn supervise(
             biased;
             _ = &mut shutdown => return Ok(()),
             status = child.wait() => bail!("{name} stopped during startup ({})", status?),
-            result = tokio::time::timeout(if proxy {Duration::from_secs(20)} else {STARTUP_TIMEOUT}, startup) => {
+            result = tokio::time::timeout(if proxy && name != "lantern" {Duration::from_secs(20)} else {STARTUP_TIMEOUT}, startup) => {
                 result.with_context(|| format!("{name} did not establish a tunnel before the startup deadline"))??;
             }
         }

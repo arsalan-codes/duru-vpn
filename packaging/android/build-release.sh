@@ -46,7 +46,8 @@ BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -
   exit 1
 }
 "$ROOT/packaging/proxies/fetch.sh" android
-for name in xray sing-box; do
+"$ROOT/packaging/lantern/build.sh" android
+for name in xray sing-box lantern; do
   install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$MAIN/assets/duru-vpn/LICENSE.$name"
 done
 install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/duru-vpn/LICENSE.psiphon"

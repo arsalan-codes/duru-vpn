@@ -649,6 +649,7 @@ class DuruVpnService : VpnService() {
         "aether" -> "Aether"
         "psiphon" -> "Psiphon"
         "subscription" -> "Subscriptions"
+        "lantern" -> "Lantern"
         "xray" -> "Xray"
         "sing-box", "singbox" -> "sing-box"
         "proton" -> "Proton VPN"

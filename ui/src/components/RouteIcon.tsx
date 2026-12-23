@@ -8,6 +8,7 @@ const marks: Record<string, [string,string]> = {
   proton: ["#7255e9","M3 5q0-2 2-1l16 5-12 12L3 5zm0 0 9 10 9-6M9 21l3-6"],
   psiphon: ["#d64448","M7 21V4h7a5 5 0 0 1 0 10h-4V8h4a1 1 0 0 1 0 2"],
   subscription: ["#0b9a79","m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"],
+  lantern: ["#059aae","M9 5V4a3 3 0 0 1 6 0v1M6 6h12l-2 12H8L6 6zm1 15h10m-5-6v-5"],
   chain: ["#516582","M10 14l4-4m-5 0-4 4a4 4 0 0 0 6 6l4-4m0-2 4-4a4 4 0 0 0-6-6L9 8"],
   xray: ["#2263b6","M5 4l14 16M5 20 19 4"],
   "sing-box": ["#208e82","m3 7 9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10"],

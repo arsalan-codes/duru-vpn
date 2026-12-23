@@ -15,3 +15,4 @@ keystore.properties
 /ui/src-tauri/gen/android/app/src/main/assets/duru-vpn/
 /packaging/android/jniLibs/arm64-v8a/libxray.so
 /packaging/android/jniLibs/arm64-v8a/libsingbox.so
+/packaging/android/jniLibs/arm64-v8a/liblantern.so

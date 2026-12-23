@@ -271,7 +271,9 @@ fn binary(kind: BackendKind) -> Result<PathBuf> {
     let mut paths = Vec::new();
     #[cfg(target_os = "android")]
     if let Some(dir) = super::bridges::android_native_lib_dir() {
-        paths.push(dir.join(if kind == BackendKind::Xray {
+        paths.push(dir.join(if kind == BackendKind::Lantern {
+            "liblantern.so"
+        } else if kind == BackendKind::Xray {
             "libxray.so"
         } else {
             "libsingbox.so"
@@ -383,6 +385,21 @@ impl Attempt {
             }
         }
     }
+}
+
+pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    ensure!(
+        cfg.upstream.is_none() && !cfg.tun.enabled,
+        "Experimental Lantern requires local proxy mode on Linux"
+    );
+    std::net::TcpListener::bind(cfg.socks.listen).context("Lantern proxy port already in use")?;
+    let dir = cfg.paths.data_dir.join("lantern");
+    std::fs::create_dir_all(&dir)?;
+    let mut cmd =
+        Command::new(binary(BackendKind::Lantern).context("Radiance is missing from this build")?);
+    cmd.arg(dir)
+        .env("RADIANCE_SOCKS_ADDRESS", cfg.socks.listen.to_string());
+    super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None).await
 }
 
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {

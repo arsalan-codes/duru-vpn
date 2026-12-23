@@ -144,6 +144,7 @@ export function Dashboard({
               : name.charAt(0).toUpperCase() + name.slice(1),
           )
           .join(" → ")
+      : engine === "lantern" ? "Lantern · Beta"
       : engine === "subscription" ? "Subscriptions"
       : engine === "xray"
         ? "Xray"

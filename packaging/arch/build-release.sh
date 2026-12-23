@@ -19,6 +19,7 @@ PKGREL=${PKGREL:-1}
 ARCH=x86_64
 PKGNAME=duru-vpn
 "$ROOT/packaging/proxies/fetch.sh" host
+"$ROOT/packaging/lantern/build.sh" host
 CORE="$ROOT/target/release/duru-vpn"
 GUI="$ROOT/ui/src-tauri/target/release/duru-vpn-ui"
 AETHER="$ROOT/target/aether/release/aether"
@@ -44,7 +45,7 @@ done
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/duru-vpn-pkg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
-for name in xray sing-box; do
+for name in xray sing-box lantern; do
   install -Dm755 "$ROOT/target/proxies/$name" "$STAGE/usr/lib/duru-vpn/$name"
   install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.$name"
 done

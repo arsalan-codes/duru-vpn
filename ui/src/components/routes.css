@@ -28,3 +28,4 @@
 .sub-filters button { flex:none; border-radius:20px; padding:8px 13px; font-size:13px; color:var(--text); background:var(--surface-2); border:1px solid var(--border); }
 .sub-filters button[aria-pressed=true] { color:var(--accent-strong); background:var(--accent-soft); border-color:var(--accent); }
 .sub-summary { flex-wrap:wrap; color:var(--text-dim); }
+.route-picker small { display:block; font-size:10px; text-transform:uppercase; letter-spacing:.08em; color:var(--text-dim); }

@@ -73,6 +73,7 @@ pub enum BackendKind {
     Xray,
     SingBox,
     Subscription,
+    Lantern,
     Proton,
     Chain,
 }
@@ -85,6 +86,7 @@ impl BackendKind {
             Self::Aether => "aether",
             Self::Psiphon => "psiphon",
             Self::Xray => "xray",
+            Self::Lantern => "lantern",
             Self::Subscription => "subscription",
             Self::SingBox => "sing-box",
             Self::Proton => "proton",
@@ -893,7 +895,7 @@ impl Config {
             use BackendKind::*;
             let hops = &self.engine.chain;
             if !(2..=3).contains(&hops.len()) || hops.iter().enumerate().any(|(i, h)| {
-                matches!(h, Chain | Auto) || hops[..i].contains(h)
+                matches!(h, Chain | Auto | Lantern) || hops[..i].contains(h)
             }) {
                 bail!("Choose two or three distinct engines in entry-to-exit order");
             }
@@ -913,7 +915,7 @@ impl Config {
                 bail!("Aether after another engine requires MASQUE");
             }
         }
-        if matches!(self.engine.backend, BackendKind::Subscription | BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
+        if matches!(self.engine.backend, BackendKind::Lantern | BackendKind::Subscription | BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
             if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
                 || self.socks.listen.port() == 0
                 || self.socks.allow_non_loopback

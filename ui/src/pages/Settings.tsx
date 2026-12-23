@@ -28,7 +28,7 @@ import {
 const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share"];
 const modes = [
   ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
-  ["psiphon","Psiphon"], ["proton","Proton VPN"], ["chain","Chain"],
+  ["psiphon","Psiphon"], ["proton","Proton VPN"], ["lantern","Lantern"], ["chain","Chain"],
 ] as const;
 const engines = ["aether","proton","tor","psiphon","subscription"];
 const routes: string[][] = [];
@@ -332,7 +332,7 @@ export function SettingsPage({
               <Badge>{data.version}{data.demo && " · Browser preview"}</Badge>
             </div>
             <p>Open-source VPN client for Android and Linux. Auto compares available routes using speed, latency and recent failures.</p>
-            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN or a subscription powered by Xray or sing-box, or chain up to three compatible engines.</p>
+            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.</p>
             <div className="path-row">
               <div>
                 <span className="field-label">Source code · AGPL-3.0-only</span>
@@ -374,12 +374,13 @@ export function SettingsPage({
               {modes.map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
-                <RouteIcon name={id}/><span>{label}</span>
+                <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>Experimental</small>}</span>
               </button>)}
             </div>
             <p className="hint">
               {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
+                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. Android VPN or Linux local proxy only."
                 : mode === "subscription" ? "Duru chooses Xray or sing-box for each server in a mixed list."
                 : selected === "auto"
                 ? "Compares Tor, bridges, Aether, Psiphon and configured personal engines. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
@@ -406,6 +407,8 @@ export function SettingsPage({
             {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
             {!data.mobile && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
           </div>}
+          {selected === "lantern" && !data.mobile && draft.tun_enabled &&
+            <p role="alert" className="field-error">Turn off System Tunnel to test Lantern in local proxy mode.</p>}
           {proxyKinds.map(kind=>(selected === "chain" ? includes(kind) : kind === mode) && <Servers key={kind} kind={kind} changed={ok=>{
             available(old=>({...old,[kind]:ok}));
             if(ok) selectRoute(selected === "chain" ? selected : kind,order,kind);
