@@ -45,7 +45,7 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 
 - **Connection** lets you connect or cancel from the dashboard. While connected, tap the switch or status banner for **Reconnect**, **Disconnect** or **New connection**. Android also offers **Pause** and **Resume**. Reconnect restarts the current settings. New connection opens the route picker and keeps the previous route running until you apply a valid choice.
 - **Settings → Service Access** checks the public pages for Google, Gemini, YouTube, ChatGPT and Claude in parallel through the active proxy. Each request has a 12-second deadline and uses no browser cookies. An HTTP response describes public web access only. Regional restrictions and account permissions still apply.
-- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Xray, sing-box, Proton VPN or Chain), lanes, exit country, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
+- **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Subscriptions, experimental Lantern, Proton VPN or Chain), lanes, exit country, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Appearance:** light, dark or follow-system theme with a Speedify-inspired palette, applied live and remembered on the device.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
@@ -262,12 +262,12 @@ Pause on Android gates traffic through the TUN device; an explicit local proxy c
 
 ## Android
 
-The Android build produces `duru-vpn-0.9.3-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android build produces `duru-vpn-0.9.4-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/duru-vpn-0.9.3-arm64-v8a.apk
+adb install -r release/duru-vpn-0.9.4-arm64-v8a.apk
 ```
 
 Open Duru VPN and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). The compact Android notification shows the route, connection status, elapsed time and VPN traffic rates. Expand it for **Pause**, **Pause 5 min** and **Disconnect**. During a pause, use **Resume** to continue early. The chart and notification measure IP packets at the VPN interface, excluding bypassed traffic, packets discarded during pause and outer tunnel overhead. Their sampling intervals can differ. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -308,12 +308,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/duru-vpn-0.9.3-1-x86_64.pkg.tar.zst
+sudo pacman -U release/duru-vpn-0.9.4-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/duru-vpn` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.3-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.4-1`).
 
 It installs `duru-vpn-ui` with a desktop launcher (search for *Duru VPN*), hicolor icons, documentation, the `duru-vpn` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/duru-vpn/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/duru-vpn/config.toml`, so the app itself runs as your user without root.
 
@@ -418,11 +418,15 @@ The optional download test retrieves 1 MB from speed.cloudflare.com through SOCK
 Settings → Bypass accepts one Android package ID per line on Android or IP addresses and CIDRs for the Linux system tunnel. Excluded connections use the regular network. Run the statistics tests with Node 24 using `node --test ui/tests/*.mjs`.
 
 
+## Experimental Lantern
+
+Build the [Radiance](https://github.com/getlantern/radiance/tree/ea33a3b5de1f) adapter with `packaging/lantern/build.sh host` (Go 1.26.12). Android packaging builds the same pinned revision with the NDK. The `novpn` build exposes a loopback proxy to Duru. Select **Lantern** explicitly in Connection Mode. Use local proxy mode on Linux. Auto and chains do not start Lantern. The adapter requests Smart Location without an account and disables optional telemetry. Lantern receives your IP and a persistent installation identifier. Service availability and quotas are provider-controlled.
+
 ## Personal servers
 
 Run `packaging/proxies/fetch.sh host` for Linux development. Release packages include [Xray-core 26.11.9](https://github.com/XTLS/Xray-core/releases/tag/v26.11.9) and [sing-box 1.14.10](https://github.com/SagerNet/sing-box/releases/tag/v1.14.10). The build script pins the source and artifact hashes. Android builds sing-box from source for 16 KiB page support.
 
-In **Settings → Connection Mode**, select Xray or sing-box, paste a link, a list, a base64 subscription, outbound JSON or a trusted HTTPS subscription URL, then import. The two libraries are independent. Refresh is manual and uses HTTPS without redirects. A failed refresh leaves the previous list in place. Credentials and URLs are stored unencrypted in owner-only files in the data directory. Removing a list does not terminate an already running session. Disconnect first.
+Choose **Settings → Connection Mode → Subscriptions**. Paste a trusted HTTPS URL, share links, a Base64 list or outbound JSON, or choose a file. Confirm with **Add & use automatically**. Xray handles compatible share links by default. Duru uses sing-box for links requiring it and follows the schema of each JSON outbound. Existing libraries appear together. The first edit saves the combined library separately. Legacy files remain for older chain configurations. Refresh is manual and uses HTTPS without redirects. A failed refresh leaves the previous list in place. Credentials and URLs are stored unencrypted in owner-only files in the data directory. Removing a list does not terminate an already running session. Disconnect first.
 
 - Common link formats include VLESS, VMess, Trojan and Shadowsocks. WebSocket, gRPC, HTTPUpgrade and TLS/Reality parameters are supported. XHTTP requires Xray. TUIC, Hysteria2 and AnyTLS require sing-box. Place UDP-only transports first in chains.
 - Use matching native outbound JSON for advanced options. Duru VPN owns the listener, routing and upstream SOCKS detour. Inbound definitions, plugins, unsafe TLS flags and unsupported protocols are excluded. Check skipped counts. Only use sources you trust.

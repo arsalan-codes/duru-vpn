@@ -1,6 +1,13 @@
 # Duru VPN changelog
 
-## Unreleased
+## 0.9.4-1
+
+### Subscriptions and Lantern
+
+- Paste an HTTPS subscription from the clipboard or import a file. Duru chooses Xray or sing-box for each server and ranks available routes across lists.
+- Filter by list, search by core and pin a server. Existing server libraries appear in Subscriptions.
+- Try experimental Lantern Smart Location on Android or in Linux local proxy mode. Free server access depends on Lantern availability.
+
 
 ### Pair & Share
 

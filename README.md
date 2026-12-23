@@ -10,10 +10,10 @@ Duru VPN is an open-source VPN client for **Android and Linux**. Let Auto compar
 
 | Platform | Install |
 | --- | --- |
-| Android 8+ · ARM64 | [Download the signed APK](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.3-1/duru-vpn-0.9.3-arm64-v8a.apk), open it and approve the VPN request on first connection. |
-| Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.3-1/duru-vpn-0.9.3-1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.3-1-x86_64.pkg.tar.zst`. |
+| Android 8+ · ARM64 | [Download the signed APK](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-arm64-v8a.apk), open it and approve the VPN request on first connection. |
+| Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.4-1-x86_64.pkg.tar.zst`. |
 
-[Verify the 0.9.3-1 downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.3-1/SHA256SUMS).
+[Verify the 0.9.4-1 downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/SHA256SUMS).
 
 Open **Settings → Connection Mode**, choose **Auto**, then tap the connection switch. Auto weighs startup time, latency, throughput and recent failures. **Choose Tor explicitly if you need a Tor exit.** Auto can use any eligible engine.
 
@@ -27,8 +27,8 @@ On Linux, enable **System Tunnel** for device-wide routing. In local proxy mode,
 | Aether | Connect to Cloudflare WARP over MASQUE or WireGuard. |
 | Psiphon | Use the bundled bootstrap list and select a region or transport. |
 | Proton VPN | Import a WireGuard profile or try experimental guest access and device sign-in. |
-| Xray | Import personal links, outbound JSON or HTTPS subscriptions, including VLESS and VMess. |
-| sing-box | Import personal servers and subscriptions, including Hysteria2, TUIC and AnyTLS. |
+| Subscriptions | Paste an HTTPS link from the clipboard or import a file. Duru chooses Xray or sing-box per server. Compare latency or pin a server. |
+| Lantern (experimental) | Try Radiance Smart Location on Android or in Linux local proxy mode. Provider limits apply. |
 
 For a multi-hop route, select **Chain** and choose engines from entry to exit, such as **Aether → Proton VPN**. [Supported combinations](docs/guide.md#custom-chains-and-proton-vpn) depend on the platform and transport.
 
