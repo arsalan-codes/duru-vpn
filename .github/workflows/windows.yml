@@ -29,13 +29,18 @@ jobs:
           cd ..
           cargo build --release --manifest-path ui/src-tauri/Cargo.toml --features custom-protocol --message-format short 2>&1 | Tee-Object build.log
           if ($LASTEXITCODE) {
-            Select-String -Path build.log -Pattern 'error' | Select-Object -Last 25 | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            Select-String -Path build.log -Pattern 'error[:\[]|failed to run|fatal error|unresolved external|LNK[0-9]' | Select-Object -Last 9 | ForEach-Object { Write-Output "::error::$($_.Line)" }
             exit 1
           }
-          cargo build --release --bin duru-vpn
-          if ($LASTEXITCODE) { exit 1 }
+          cargo build --release --bin duru-vpn --message-format short 2>&1 | Tee-Object core.log
+          if ($LASTEXITCODE) {
+            Select-String -Path core.log -Pattern 'error[:\[]|failed to run|fatal error|unresolved external|LNK[0-9]' | Select-Object -Last 9 | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            exit 1
+          }
       - name: Package and smoke test
-        run: ./packaging/windows/package.ps1
+        run: |
+          try { ./packaging/windows/package.ps1 }
+          catch { Write-Output "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows

@@ -111,6 +111,8 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         )
     })?;
     emit_update(&app, "verifying", 1, 1);
+    #[cfg(windows)]
+    { let _ = path; return Err("Extract the portable ZIP from GitHub Releases to update Windows.".into()); }
     #[cfg(target_os = "android")]
     {
         emit_update(&app, "installing", 1, 1);
@@ -121,7 +123,7 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         }
         result
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(unix, not(target_os = "android")))]
     {
         emit_update(&app, "installing", 1, 1);
         let status = tauri::async_runtime::spawn_blocking(move || {

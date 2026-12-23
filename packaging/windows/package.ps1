@@ -7,6 +7,7 @@ function Install-ProxyCore($name, $url, $digest) {
     Expand-Archive "$name.zip" -DestinationPath $name
     $binary = Get-ChildItem $name -Recurse -Filter "$name.exe" | Select-Object -First 1
     Copy-Item $binary.FullName $stage
+    if ($name -eq "sing-box") { Copy-Item (Join-Path $binary.DirectoryName libcronet.dll) $stage }
     Copy-Item (Join-Path $binary.DirectoryName LICENSE) "$stage/LICENSE.$name"
     & "$stage/$name.exe" version
     if ($LASTEXITCODE) { throw "$name failed to launch" }
