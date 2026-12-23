@@ -1,6 +1,6 @@
 # Duru VPN
 
-Duru VPN is an open-source VPN client for **Android and Linux**. Let Auto compare available routes, connect to a personal server, or combine two or three engines in a chain.
+Duru VPN is an open-source VPN client for **Android and Linux**, with a portable local proxy preview for **Windows**. Let Auto compare available routes, connect to a personal server, or combine two or three engines in a chain.
 
 [Download the latest release](https://github.com/arsalan-codes/duru-vpn/releases/latest) · [Technical guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/arsalan-codes/duru-vpn/issues)
 
@@ -10,12 +10,15 @@ Duru VPN is an open-source VPN client for **Android and Linux**. Let Auto compar
 
 | Platform | Install |
 | --- | --- |
+| Windows 10/11 · x64 preview | [Download the unsigned ZIP](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-windows-x64.zip) · [SHA256](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-windows-x64.zip.sha256). Extract all files and launch `duru-vpn-ui.exe` with WebView2 installed. |
 | Android 8+ · ARM64 | [Download the signed APK](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-arm64-v8a.apk), open it and approve the VPN request on first connection. |
 | Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.4-1-x86_64.pkg.tar.zst`. |
 
-[Verify the 0.9.4-1 downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/SHA256SUMS).
+[Verify the Android and Linux downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/SHA256SUMS).
 
 Open **Settings → Connection Mode**, choose **Auto**, then tap the connection switch. Auto weighs startup time, latency, throughput and recent failures. **Choose Tor explicitly if you need a Tor exit.** Auto can use any eligible engine.
+
+**Windows preview** supports direct Tor and Xray or sing-box subscriptions. Configure each app for SOCKS5 at `127.0.0.1:19050` and enable proxy DNS. Other traffic stays direct. System Tunnel and Kill Switch are unavailable. [Setup](packaging/windows/README.txt)
 
 On Linux, enable **System Tunnel** for device-wide routing. In local proxy mode, configure individual apps to use SOCKS5 at `127.0.0.1:19050`.
 
