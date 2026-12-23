@@ -1,0 +1,39 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-release]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
+        with:
+          cache-on-failure: true
+          workspaces: ". -> target"
+      - name: Build Windows desktop
+        run: |
+          cd ui
+          npm ci
+          npm run build
+          cd ..
+          cargo build --release --manifest-path ui/src-tauri/Cargo.toml --features custom-protocol --message-format short 2>&1 | Tee-Object build.log
+          if ($LASTEXITCODE) {
+            Select-String -Path build.log -Pattern 'error' | Select-Object -Last 25 | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            exit 1
+          }
+          cargo build --release --bin duru-vpn
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows
+          path: target\release\duru-vpn*.exe
+          if-no-files-found: error
