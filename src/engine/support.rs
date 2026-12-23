@@ -5,7 +5,6 @@ use semver::Version;
 use serde_json::{Value, json};
 use std::{
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -89,6 +88,8 @@ fn release_info(release: &Value) -> Result<Value> {
     let rev = option_env!("PKGREL").unwrap_or("1").parse::<u32>()?;
     let file = if cfg!(target_os = "android") {
         format!("duru-vpn-{v}-arm64-v8a.apk")
+    } else if cfg!(windows) {
+        format!("duru-vpn-{v}-{r}-windows-x64.zip")
     } else {
         format!("duru-vpn-{v}-{r}-x86_64.pkg.tar.zst")
     };
@@ -215,10 +216,10 @@ pub async fn download_with_progress<F: FnMut(u64, u64)>(
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file);
     let tmp = path.with_extension(format!("part.{}.{}", std::process::id(), super::unix_now()));
-    let mut fd = std::fs::OpenOptions::new()
+    let mut fd = crate::private_file()
         .create_new(true)
         .write(true)
-        .mode(0o600)
+
         .open(&tmp)?;
     progress(0, total);
     let result = async {

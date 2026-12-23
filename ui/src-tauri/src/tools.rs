@@ -62,7 +62,7 @@ pub async fn open_page(app: tauri::AppHandle, page: String, body: String) -> Res
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        std::process::Command::new("xdg-open")
+        std::process::Command::new(if cfg!(windows) { "explorer.exe" } else { "xdg-open" })
             .arg(url)
             .spawn()
             .map_err(|_| "Could not open your browser".to_owned())?;

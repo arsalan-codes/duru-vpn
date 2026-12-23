@@ -98,6 +98,10 @@ impl Drop for TunHandle {
 }
 
 /// Check whether the current process may reconfigure the network.
+#[cfg(windows)]
+pub fn has_net_admin() -> bool { false }
+
+#[cfg(unix)]
 pub fn has_net_admin() -> bool {
     let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
         return unsafe { libc::geteuid() } == 0;

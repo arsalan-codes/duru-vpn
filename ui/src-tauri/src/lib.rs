@@ -35,6 +35,9 @@ static ANDROID_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 #[cfg(target_os = "android")]
 static ANDROID_STATUS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+#[cfg(windows)]
+mod windows_job;
+
 const DEFAULT_CONFIG: &str = r#"# Duru VPN configuration.
 # The desktop app and `duru-vpn core` both read this file.
 
@@ -128,6 +131,8 @@ startup_probe_limit = 0
 #[derive(Default)]
 struct Inner {
     child: Option<Child>,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
     log: VecDeque<String>,
     error: Option<String>,
     stopping: bool,
@@ -479,7 +484,7 @@ struct TorProjectAnswer {
 // ---------------------------------------------------------------------------
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
@@ -494,11 +499,7 @@ fn user_config_path() -> PathBuf {
 }
 
 fn default_status_path() -> PathBuf {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let uid = unsafe { libc::geteuid() };
-    runtime.join(format!("duru-vpn-{uid}")).join("status.json")
+    duru_vpn::config::StatusConfig::default().path
 }
 
 fn search_roots() -> Vec<PathBuf> {
@@ -544,6 +545,8 @@ fn resolve_config() -> Result<PathBuf, String> {
         ));
     }
 
+    #[cfg(unix)]
+    {
     let system = duru_vpn::config::default_config_path(Path::new("/etc"));
     if system.is_file() {
         return Ok(system);
@@ -556,10 +559,13 @@ fn resolve_config() -> Result<PathBuf, String> {
         }
     }
 
+    }
     let user = user_config_path();
     if user.is_file() {
         // Tighten legacy permissive config files that may hold a SOCKS password.
+        #[cfg(unix)]
         use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
         if let Ok(meta) = fs::metadata(&user) {
             if meta.permissions().mode() & 0o077 != 0 {
                 let _ = fs::set_permissions(&user, fs::Permissions::from_mode(0o600));
@@ -567,15 +573,15 @@ fn resolve_config() -> Result<PathBuf, String> {
         }
     } else {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+
         if let Some(parent) = user.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
         }
-        match fs::OpenOptions::new()
+        match duru_vpn::private_file()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+
             .open(&user)
         {
             Ok(mut file) => {
@@ -926,6 +932,7 @@ fn current_status_path() -> PathBuf {
 // Binary and process helpers
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match fs::metadata(path) {
@@ -935,6 +942,13 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Finds `duru-vpn`, preferring a release build (Arti is much faster there).
+#[cfg(windows)]
+fn find_binary() -> Option<PathBuf> {
+    let path = std::env::current_exe().ok()?.with_file_name("duru-vpn.exe");
+    path.is_file().then_some(path)
+}
+
+#[cfg(unix)]
 fn find_binary() -> Option<PathBuf> {
     if let Some(value) = std::env::var_os("DURU_VPN_BIN").or_else(|| std::env::var_os("TORBOR_BIN")) {
         let path = PathBuf::from(value);
@@ -974,6 +988,7 @@ fn find_binary() -> Option<PathBuf> {
     None
 }
 
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -990,6 +1005,7 @@ fn pid_alive(pid: u32) -> bool {
     !matches!(state, "Z" | "X" | "x")
 }
 
+#[cfg(unix)]
 fn pid_is_engine(pid: u32) -> bool {
     fs::read_to_string(format!("/proc/{pid}/comm"))
         .map(|name| matches!(name.trim(), "duru-vpn" | "torbor"))
@@ -1056,6 +1072,7 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
     let status_path = status_path_from(value.as_ref());
+    #[cfg(unix)]
     if let Some(snapshot) = read_snapshot(&status_path) {
         if snapshot.pid != std::process::id()
             && pid_alive(snapshot.pid)
@@ -1072,7 +1089,13 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         "cannot find the duru-vpn binary; build it with `cargo build --release`".to_owned()
     })?;
 
-    let mut child = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
         .arg("core")
         .arg("--config")
         .arg(&config)
@@ -1082,6 +1105,11 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         .spawn()
         .map_err(|err| format!("failed to start {}: {err}", binary.display()))?;
 
+    #[cfg(windows)]
+    let job = windows_job::attach(&child).map_err(|err| {
+        let _ = child.kill();
+        format!("Cannot manage Windows engine: {err}")
+    })?;
     let pid = child.id();
     if let Some(stdout) = child.stdout.take() {
         pump(stdout, inner.clone());
@@ -1093,6 +1121,8 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     let mut guard = lock(inner);
     guard.error = None;
     guard.stopping = false;
+    #[cfg(windows)]
+    { guard.job = Some(job); }
     guard.child = Some(child);
     push_log(
         &mut guard,
@@ -1101,7 +1131,22 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(windows)]
+fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
+    let child = {
+        let mut state = lock(inner);
+        state.error = None;
+        state.job.take();
+        state.child.take()
+    };
+    if let Some(mut child) = child {
+        child.wait().map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(current_status_path());
+    }
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     let path = current_status_path();
     let managed_pid = {
@@ -1140,6 +1185,7 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "android"))]
+#[cfg(unix)]
 fn signal_engine(pid: u32, signal: libc::c_int) -> Result<(), String> {
     if unsafe { libc::kill(pid as i32, signal) } == 0 {
         return Ok(());
@@ -1152,6 +1198,7 @@ fn signal_engine(pid: u32, signal: libc::c_int) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "android"))]
+#[cfg(unix)]
 fn wait_for_exit(
     inner: &Arc<Mutex<Inner>>,
     managed_pid: Option<u32>,
@@ -1211,6 +1258,8 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         if let Some(status) = exited {
             let requested = guard.stopping;
             guard.child = None;
+            #[cfg(windows)]
+            { guard.job.take(); }
             if !requested {
                 if let Some(code) = status.code() {
                     if code != 0 {
@@ -1227,6 +1276,11 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
     let mut error = config.error.clone();
     let settings = settings_from(config.value.as_ref());
     let status_path = status_path_from(config.value.as_ref());
+    #[cfg(windows)]
+    let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
+        lock(inner).child.as_ref().map(Child::id) == Some(snapshot.pid)
+    });
+    #[cfg(unix)]
     let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
         snapshot.pid != std::process::id()
             && pid_alive(snapshot.pid)
@@ -1577,11 +1631,12 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
     }
 
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
 
     let temporary = path.with_extension(format!("tmp.{}.{}", std::process::id(), SystemTime::now()
         .duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+    let mut file = duru_vpn::private_file().write(true).create_new(true)
         .open(&temporary)
         .map_err(|err| format!("failed to open {}: {err}", temporary.display()))?;
 
@@ -1589,6 +1644,7 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         file.write_all(serialized.as_bytes())?;
         // The configuration can hold the SOCKS password, so never keep a
         // permissive mode inherited from an older file.
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
         file.sync_all()?;
         fs::rename(&temporary, path)
@@ -1872,7 +1928,7 @@ fn open_config() -> Result<(), String> {
     }
     #[cfg(not(target_os = "android"))]
     {
-        Command::new("xdg-open")
+        Command::new(if cfg!(windows) { "notepad.exe" } else { "xdg-open" })
             .arg(&path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

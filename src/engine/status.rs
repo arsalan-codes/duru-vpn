@@ -260,7 +260,10 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
 
     let mut snapshot: Snapshot = serde_json::from_slice(&raw)
         .with_context(|| format!("invalid status file {}", path.display()))?;
-    snapshot.running = Path::new(&format!("/proc/{}", snapshot.pid)).exists();
+    #[cfg(unix)]
+    { snapshot.running = Path::new(&format!("/proc/{}", snapshot.pid)).exists(); }
+    #[cfg(windows)]
+    { snapshot.running = super::unix_now().saturating_sub(snapshot.updated_at) < 8; }
 
     if json {
         println!("{}", serde_json::to_string_pretty(&snapshot)?);
@@ -329,11 +332,11 @@ pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
     let tmp = path.with_file_name(format!(".{stem}.tmp.{}.{unique}", std::process::id()));
 
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
+
+    let mut file = crate::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+
         .open(&tmp)
         .with_context(|| format!("failed to create {}", tmp.display()))?;
     let write_result = file.write_all(&bytes);
@@ -352,6 +355,14 @@ pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
 /// Create the status directory with private permissions, or verify that an
 /// existing one is a real directory owned by this user. This keeps other local
 /// users from pre-creating `/tmp/duru-vpn-<uid>` as a symlink or shared folder.
+#[cfg(windows)]
+fn ensure_private_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    anyhow::ensure!(std::fs::symlink_metadata(dir)?.is_dir(), "Invalid status directory");
+    Ok(())
+}
+
+#[cfg(unix)]
 fn ensure_private_dir(dir: &Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     let verify = |dir: &Path| -> Result<()> {

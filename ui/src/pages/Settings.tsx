@@ -25,6 +25,7 @@ import {
   Switch,
 } from "../components/ui";
 
+const windowsProxy = import.meta.env.VITE_WINDOWS_PROXY === "1";
 const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share"];
 const modes = [
   ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
@@ -283,11 +284,12 @@ export function SettingsPage({
       </header>
       {panel < 0 && <nav className="preferences">
         <h3>Connection</h3>
-        {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
+        {[0,1,2,6,3,5,4].map(i => (data.mobile || windowsProxy) && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
             {panels[i]}<span>{i===0 ? modes.find(([id]) => id === mode)?.[1] : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
+        {windowsProxy ? <p className="hint">Windows preview · Set your browser or app to SOCKS5 at {draft.socks_listen}. Enable proxy DNS in your browser. Other traffic stays direct.</p> : <>
         <h3>Privacy</h3>
         {[
           { id: 13, value: dnsName(draft) },
@@ -300,13 +302,14 @@ export function SettingsPage({
           <button key={id} className="line" onClick={() => setPanel(id)}>
             {panels[id]}<span>{value}</span><Icon name="chevronRight" size={17}/>
           </button>)}
+        </>}
         <h3>Sharing</h3>
         <button className="line" onClick={()=>setPanel(17)}>Pair &amp; Share<span>{draft.share_enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Personalization</h3>
         <button className="line" onClick={()=>setPanel(12)}>Graph Rotation<span>{rotation.enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Diagnostics and support</h3>
-        {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
+        {(windowsProxy ? [10,9] : [10,9,8]).map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={() => setPanel(16)}>
           {panels[16]}<span>{data.version}</span><Icon name="chevronRight" size={17}/>
@@ -371,7 +374,7 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <div className="route-picker" role="group" aria-label="Connection mode">
-              {modes.map(([id,label]) => <button key={id} type="button"
+              {modes.filter(([id]) => !windowsProxy || ["tor","auto","subscription"].includes(id)).map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
                 <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>Experimental</small>}</span>

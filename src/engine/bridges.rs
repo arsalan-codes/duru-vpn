@@ -369,12 +369,12 @@ impl ProbeState {
     /// Avoid overlapping refreshes and stale writes by other processes.
     pub(crate) fn try_lease(cfg: &Config) -> Result<Option<std::fs::File>> {
         use std::fs::TryLockError;
-        use std::os::unix::fs::OpenOptionsExt;
+
 
         let path = Self::path(cfg).with_extension("lock");
         std::fs::create_dir_all(&cfg.paths.data_dir)?;
-        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
-            .mode(0o600).open(path)?;
+        let file = crate::private_file().read(true).write(true).create(true).truncate(false)
+            .open(path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Ok(None),
@@ -398,8 +398,8 @@ impl ProbeState {
         let raw = serde_json::to_string_pretty(self).context("failed to serialize probes")?;
         let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+
+        crate::private_file().write(true).create(true).truncate(true)
             .open(&temporary)?.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write {}", temporary.display()))?;
         std::fs::rename(&temporary, &path)

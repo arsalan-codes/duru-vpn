@@ -87,7 +87,7 @@ pub fn install_profile(cfg: &Config, raw_config: &str, server_list: String) -> R
 }
 
 pub(super) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -96,10 +96,10 @@ pub(super) fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> 
         std::process::id(),
         NEXT.fetch_add(1, Relaxed)
     ));
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = crate::private_file()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+
         .open(&temp)
         .context("could not create the private provider profile")?;
     let result = (|| -> std::io::Result<()> {
@@ -295,8 +295,11 @@ pub(super) async fn supervise(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
     let mut child = ChildProcess::new(
         command
             .spawn()

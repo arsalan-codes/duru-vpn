@@ -268,6 +268,14 @@ fn config(cfg: &Config, node: &Node) -> Result<Value> {
     })
 }
 fn binary(kind: BackendKind) -> Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        let path = std::env::current_exe()?.with_file_name(format!("{}.exe", kind.as_str()));
+        ensure!(path.is_file(), "Missing Windows proxy core");
+        return Ok(path);
+    }
+    #[cfg(not(windows))]
+    {
     let mut paths = Vec::new();
     #[cfg(target_os = "android")]
     if let Some(dir) = super::bridges::android_native_lib_dir() {
@@ -290,10 +298,13 @@ fn binary(kind: BackendKind) -> Result<PathBuf> {
         .into_iter()
         .find(|p| super::aether::is_executable(p))
         .context("Missing proxy core. Reinstall Duru VPN")
+    }
 }
 
 fn command(kind: BackendKind) -> Result<Command> {
     let mut cmd = Command::new(binary(kind)?);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
     if kind == BackendKind::Xray {
         cmd.args(["run", "-config", "stdin:"]);
     } else {

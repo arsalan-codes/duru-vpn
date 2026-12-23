@@ -464,13 +464,19 @@ pub struct StatusConfig {
 
 impl Default for StatusConfig {
     fn default() -> Self {
+        #[cfg(windows)]
+        let path = home_dir().join("DuruVPN/status.json");
+        #[cfg(unix)]
+        let path = {
         let runtime = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         // Avoid clashing between users when XDG_RUNTIME_DIR is unavailable.
         let uid = unsafe { libc::geteuid() };
+        runtime.join(format!("duru-vpn-{uid}")).join("status.json")
+        };
         Self {
-            path: runtime.join(format!("duru-vpn-{uid}")).join("status.json"),
+            path,
             interval_s: 2,
         }
     }
@@ -837,6 +843,8 @@ impl Config {
     }
 
     pub fn validate(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        anyhow::ensure!(!self.tun.enabled, "Windows preview supports local proxy mode only");
         self.validate_settings()?;
         std::fs::create_dir_all(&self.paths.data_dir)
             .with_context(|| format!("failed to create {}", self.paths.data_dir.display()))?;
@@ -1026,7 +1034,7 @@ fn overlaps(a: &IpCidr, b: &IpCidr) -> bool {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }

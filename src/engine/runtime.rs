@@ -8,6 +8,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 
 use anyhow::{Context, Result};
@@ -87,7 +88,10 @@ impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
         }
 
         if let Some(mark) = self.mark {
+            #[cfg(unix)]
             set_socket_mark(socket.as_raw_fd(), mark)?;
+            #[cfg(windows)]
+            return Err(io::Error::other("Socket routing marks require Linux"));
         }
 
         let mut stream = socket.connect(target).await?;
@@ -148,6 +152,7 @@ async fn connect_via_socks(
     Ok(())
 }
 
+#[cfg(unix)]
 fn set_socket_mark(fd: impl AsRawFd, mark: u32) -> io::Result<()> {
     let value = mark as libc::c_int;
     // SAFETY: `value` is a valid int buffer for the duration of the call and

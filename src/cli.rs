@@ -217,7 +217,7 @@ fn xdg_config_home() -> PathBuf {
             return PathBuf::from(value);
         }
     }
-    let home = std::env::var_os("HOME")
+    let home = std::env::var_os(if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     home.join(".config")
