@@ -47,7 +47,10 @@ if [[ -n "$(git -C "$source_dir" status --porcelain -- . ':(exclude)DuruClient/'
 fi
 # Materialize the adapter inside the upstream module to use its vendor tree.
 mkdir -p "$source_dir/DuruClient"
-cp "$ROOT/packaging/psiphon/main.go" "$source_dir/DuruClient/main.go"
+cp "$ROOT/packaging/psiphon/main.go" \
+  "$ROOT/packaging/psiphon/mark_linux.go" \
+  "$ROOT/packaging/psiphon/mark_other.go" \
+  "$source_dir/DuruClient/"
 
 case "${1:-host}" in
   host)

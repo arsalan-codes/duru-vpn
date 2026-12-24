@@ -17,7 +17,6 @@ import (
 	"syscall"
 
 	"github.com/Psiphon-Labs/psiphon-tunnel-core/psiphon"
-	"golang.org/x/sys/unix"
 )
 
 const maxProfileBytes = 2 << 20
@@ -27,12 +26,8 @@ type profile struct {
 	ServerList string          `json:"server_list"`
 }
 
-type markedSockets int
-
-func (m markedSockets) BindToDevice(fd int) (string, error) {
-	return "", unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_MARK, int(m))
-}
-
+// markedSockets and socketMarkSupported live in mark_linux.go (real
+// SO_MARK on Linux/Android) and mark_other.go (no-op elsewhere).
 type resolver []string
 
 func (r resolver) GetDNSServers() []string { return r }
@@ -143,7 +138,7 @@ func run() error {
 	config.InproxyEnableProxy = false
 	config.EmitDiagnosticNotices = false
 	config.UseNoticeFiles = nil
-	if *mark != 0 {
+	if *mark != 0 && socketMarkSupported {
 		servers := dnsServers()
 		if len(servers) == 0 {
 			return errors.New("Psiphon TUN needs upstream DNS servers in resolv.conf or DURU_VPN_PSIPHON_DNS")
