@@ -144,10 +144,13 @@ where
     std::fs::create_dir_all(workdir.join("tor"))
         .with_context(|| format!("failed to create {}", workdir.display()))?;
 
-    let target = cfg.socks.listen;
+    let public = cfg.socks.listen;
+    // The engine's final SOCKS listener is private; the public port is
+    // bound by the Pause front relay once Aether is ready.
+    let target = super::pause::internal_addr(public)?;
     // Fail before launching the sidecar if another proxy owns our port.
-    std::net::TcpListener::bind(target)
-        .with_context(|| format!("could not reserve the Aether SOCKS address {target}"))?;
+    std::net::TcpListener::bind(public)
+        .with_context(|| format!("could not reserve the Aether SOCKS address {public}"))?;
     let mut args: Vec<String> = Vec::new();
 
     // Listeners. `--tor` exposes the final Tor exit on --tor-bind; `--bind` is
@@ -155,7 +158,7 @@ where
     // through Tor) on --bind, so --tor-bind only needs a free local port.
     let bind_addr = match mode {
         AetherMode::AetherTor => {
-            SocketAddr::new(target.ip(), free_other_port(target.ip(), target.port())?)
+            SocketAddr::new(target.ip(), free_other_port(target.ip(), &[target.port(), public.port()])?)
         }
         AetherMode::Aether | AetherMode::TorAether => target,
     };
@@ -176,7 +179,7 @@ where
             args.push(
                 SocketAddr::new(
                     target.ip(),
-                    free_other_port(target.ip(), target.port())?,
+                    free_other_port(target.ip(), &[target.port(), public.port()])?,
                 )
                 .to_string(),
             );
@@ -265,6 +268,8 @@ where
         .env("TMPDIR", &workdir)
         .env("AETHER_LOG_LEVEL", "info")
         .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     #[cfg(unix)]
     {
         // Own process group so graceful/forced stops also reap pluggable
@@ -397,6 +402,7 @@ where
     });
 
     let mut tun_handle: Option<tun::TunHandle> = None;
+    let mut front: Option<tokio::task::JoinHandle<Result<()>>> = None;
     let mut monitor: Option<super::bridge_monitor::MonitorHandle> = None;
     let outcome = async {
         let deadline = tokio::time::sleep(Duration::from_secs(180));
@@ -426,6 +432,17 @@ where
             "Aether is ready on {}",
             target
         );
+
+        // Own the public SOCKS port with the Pause front relay before
+        // TUN forwards into it.
+        let listener = tokio::net::TcpListener::bind(public)
+            .await
+            .with_context(|| format!("the Aether SOCKS port {public} is already in use"))?;
+        front = Some(tokio::spawn(super::pause::serve_front(
+            listener,
+            target,
+            super::pause::receiver(),
+        )));
 
         if cfg.tun.enabled {
             let started = tokio::select! {
@@ -477,6 +494,12 @@ where
                 };
                 Err(anyhow!(message))
             }
+            result = async {
+                match &mut front {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => Err(anyhow!("the Aether SOCKS front relay stopped: {result:?}")),
             _ = &mut shutdown => {
                 info!(target: "duru_vpn::engine::aether", "shutdown requested");
                 Ok(())
@@ -484,6 +507,9 @@ where
         }
     }
     .await;
+    if let Some(front) = front.take() {
+        front.abort();
+    }
 
     ready.store(false, Ordering::Release);
     tun_active.store(false, Ordering::Relaxed);
@@ -503,14 +529,14 @@ where
     outcome
 }
 
-fn free_other_port(ip: IpAddr, exclude: u16) -> Result<u16> {
+fn free_other_port(ip: IpAddr, exclude: &[u16]) -> Result<u16> {
     for _ in 0..8 {
         let port = free_port(ip)?;
-        if port != exclude {
+        if !exclude.contains(&port) {
             return Ok(port);
         }
     }
-    bail!("could not reserve a local port different from {ip}:{exclude}")
+    bail!("could not reserve a local port different from {exclude:?} on {ip}")
 }
 
 fn free_port(ip: IpAddr) -> Result<u16> {
@@ -606,6 +632,7 @@ async fn status_writer(
             updated_at: unix_now(),
             bootstrap_fraction: if is_ready { 1.0 } else { 0.0 },
             bootstrap_ready: is_ready,
+            paused: super::pause::is_paused(),
             blocked: false,
             blocked_reason: None,
             mode: cfg.tor.connect_mode,
@@ -718,6 +745,8 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            // Windows bundles the sidecar next to duru-vpn.exe.
+            candidates.push(dir.join("aether.exe"));
             candidates.push(dir.join("aether"));
             candidates.push(dir.join("libaether.so"));
             candidates.push(dir.join("../lib/duru-vpn/aether"));
@@ -742,9 +771,13 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
     if let Ok(cwd) = std::env::current_dir() {
         for ancestor in cwd.ancestors() {
             for relative in [
+                "target/aether/release/aether.exe",
                 "target/aether/release/aether",
+                "target/aether/debug/aether.exe",
                 "target/aether/debug/aether",
+                "target/release/aether.exe",
                 "target/release/aether",
+                "target/debug/aether.exe",
                 "target/debug/aether",
             ] {
                 candidates.push(ancestor.join(relative));
@@ -754,6 +787,7 @@ pub fn find_binary(cfg: &Config) -> Result<PathBuf> {
 
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
+            candidates.push(dir.join("aether.exe"));
             candidates.push(dir.join("aether"));
         }
     }

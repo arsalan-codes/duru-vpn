@@ -234,6 +234,8 @@ fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(bin_dir) = exe.parent()
     {
+        // Windows bundles lyrebird.exe/conjure.exe next to duru-vpn.exe.
+        dirs.push(bin_dir.to_path_buf());
         dirs.push(bin_dir.join("pt"));
         dirs.push(bin_dir.join("../lib/duru-vpn/pt"));
     }
@@ -243,9 +245,10 @@ fn pt_search_dirs(cfg: &Config) -> Vec<PathBuf> {
 fn in_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
+        for candidate in [dir.join(format!("{name}.exe")), dir.join(name)] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -267,13 +270,14 @@ pub fn pt_for(cfg: &Config, transport: &str) -> Option<PathBuf> {
         .unwrap_or(&[]);
     for dir in pt_search_dirs(cfg) {
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            let candidate = dir.join(format!("lib{name}.so"));
-            if candidate.is_file() {
-                return Some(candidate);
+            for candidate in [
+                dir.join(format!("{name}.exe")),
+                dir.join(name),
+                dir.join(format!("lib{name}.so")),
+            ] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
         // Android ships PT executables as native libraries. Their names are

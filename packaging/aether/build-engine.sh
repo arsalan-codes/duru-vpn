@@ -2,6 +2,9 @@
 # Build the vendored Aether engine (third_party/aether) for Duru VPN.
 #
 #   packaging/aether/build-engine.sh host     -> target/aether/release/aether
+#   packaging/aether/build-engine.sh windows  -> target/aether-windows/aether.exe
+#                                                (run on a Windows host with the
+#                                                x86_64-pc-windows-msvc target)
 #   packaging/aether/build-engine.sh android  -> packaging/android/jniLibs/arm64-v8a/libaether.so
 #                                                (+ libc++_shared.so from the NDK)
 #
@@ -24,6 +27,19 @@ case "$TARGET" in
     BIN="$ROOT/target/aether/release/aether"
     [[ -x "$BIN" ]] || { echo "Aether binary was not produced at $BIN" >&2; exit 1; }
     echo "Aether engine (host): $BIN"
+    ;;
+
+  windows)
+    # Native build on the Windows runner (Git Bash): the MSVC target needs
+    # the Windows linker, so this is not a Linux cross-compile.
+    cargo build --release --bin aether --features tor \
+      --target x86_64-pc-windows-msvc \
+      --manifest-path "$SRC/Cargo.toml" \
+      --target-dir "$ROOT/target/aether-windows"
+    ARTIFACT="$ROOT/target/aether-windows/x86_64-pc-windows-msvc/release/aether.exe"
+    [[ -f "$ARTIFACT" ]] || { echo "Aether binary was not produced at $ARTIFACT" >&2; exit 1; }
+    cp "$ARTIFACT" "$ROOT/target/aether-windows/aether.exe"
+    echo "Aether engine (windows x86_64): $ROOT/target/aether-windows/aether.exe"
     ;;
 
   android)
@@ -57,7 +73,7 @@ case "$TARGET" in
     ;;
 
   *)
-    echo "usage: $0 [host|android]" >&2
+    echo "usage: $0 [host|windows|android]" >&2
     exit 2
     ;;
 esac

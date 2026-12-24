@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Busy, ExitCheck, UiState } from "../types";
 import { Icon } from "../icons";
 import { backend } from "../bridge";
+import { lossUnavailableMessage } from "../platform";
 import {
   day,
   hasStats,
@@ -306,7 +307,7 @@ export function Traffic({
     if (data.trafficPaused) return "Traffic paused · Session totals preserved";
     if (!connected) return "Connect to see live statistics";
     if (tab === "Loss") {
-      if (!udp) return "UDP testing requires an Aether or Proton exit";
+      if (!udp) return lossUnavailableMessage(exitEngine);
       if (testing === "Loss") return "Testing UDP packet loss…";
       return loss.length ? <LossChart results={loss} /> : "Run a UDP loss test below";
     }
@@ -333,7 +334,7 @@ export function Traffic({
   const bypass = data.mobile ? [
     ...data.settings.bypass_apps,
     ...(data.settings.bypass_mode === "only" ? [] : data.settings.bypass_services ?? []),
-  ] : data.settings.bypass;
+  ] : [...data.settings.bypass, ...(data.settings.bypass_processes ?? [])];
   const stats =
     range === "Session"
       ? total
@@ -362,7 +363,7 @@ export function Traffic({
                   ? data.settings.bypass_mode === "only"
                     ? "VPN-only apps"
                     : "Apps and services"
-                  : "Bypass ranges"}
+                  : "Bypass ranges and processes"}
               </strong>
               <span>
                 {data.settings.bypass_enabled === false ? "Off · selections saved" : bypass.length
@@ -370,7 +371,7 @@ export function Traffic({
                   : "None configured"}
               </span>
               <button className="manage" onClick={onBypass}>
-                {data.mobile ? "Manage bypass" : "Manage exclusions"} (
+                {"Manage bypass"} (
                 {bypass.length}) ›
               </button>
             </div>

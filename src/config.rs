@@ -46,6 +46,20 @@ pub struct Config {
 }
 
 impl Config {
+    /// Desktop Pause flag file. The UI creates it to pause (fail-closed)
+    /// and removes it to resume; see `engine::pause`. Defaults to
+    /// `pause.flag` next to the status file so the UI only needs the
+    /// status path it already knows.
+    pub fn pause_file_path(&self) -> PathBuf {
+        if let Some(path) = &self.status.pause_file {
+            return path.clone();
+        }
+        match self.status.path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.join("pause.flag"),
+            _ => PathBuf::from("pause.flag"),
+        }
+    }
+
     /// Return a copy with credentials masked for printing to a terminal or log.
     pub fn redacted(&self) -> Self {
         let mut copy = self.clone();
@@ -460,6 +474,9 @@ pub struct StatusConfig {
     pub path: PathBuf,
     /// How often the engine refreshes the status file.
     pub interval_s: u64,
+    /// Desktop Pause flag file override. When unset, `pause.flag` next to
+    /// the status file is used (see [`Config::pause_file_path`]).
+    pub pause_file: Option<PathBuf>,
 }
 
 impl Default for StatusConfig {
@@ -478,6 +495,7 @@ impl Default for StatusConfig {
         Self {
             path,
             interval_s: 2,
+            pause_file: None,
         }
     }
 }
@@ -569,6 +587,11 @@ pub struct TunConfig {
     pub bypass: Vec<String>,
     /// Android package IDs selected for per-app split tunneling.
     pub bypass_apps: Vec<String>,
+    /// Desktop process names (e.g. `firefox.exe`) selected for per-process
+    /// split tunneling in the Windows system tunnel. Combined with
+    /// `bypass_mode`: `exclude` routes them directly, `only` routes only
+    /// them through the VPN. Names only, never paths.
+    pub bypass_processes: Vec<String>,
     /// Exclude selected apps from the VPN, or route only selected apps through it.
     pub bypass_mode: AppBypassMode,
     /// Route private networks directly and allow DHCP (routers, printers, NAS).
@@ -595,6 +618,7 @@ impl Default for TunConfig {
             ip_leak_protection: true,
             bypass: Vec::new(),
             bypass_apps: Vec::new(),
+            bypass_processes: Vec::new(),
             bypass_mode: AppBypassMode::Exclude,
             bypass_lan: true,
             kill_switch: true,
@@ -791,6 +815,30 @@ impl Config {
             bail!("tun.bypass_apps may list at most 512 Android packages");
         }
         tun.bypass_apps = apps;
+        let mut processes: Vec<String> = Vec::new();
+        for raw in std::mem::take(&mut tun.bypass_processes) {
+            let name = raw.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if !valid_process_name(name) {
+                bail!(
+                    "tun.bypass_processes entry {name:?} is not a process name such as firefox.exe (names only, no paths)"
+                );
+            }
+            // Windows process names are case-insensitive; keep the first
+            // spelling the user wrote.
+            if !processes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                processes.push(name.to_owned());
+            }
+        }
+        if processes.len() > 512 {
+            bail!("tun.bypass_processes may list at most 512 process names");
+        }
+        tun.bypass_processes = processes;
         let user_bypass = tun.parsed_bypass()?;
         let pool = tun.parsed_pool()?;
         if !matches!(pool, IpCidr::V4(_)) {
@@ -843,8 +891,9 @@ impl Config {
     }
 
     pub fn validate(&mut self) -> Result<()> {
-        #[cfg(windows)]
-        anyhow::ensure!(!self.tun.enabled, "Windows preview supports local proxy mode only");
+        // Windows system tunnel is supported via the bundled sing-box
+        // front-end (see `engine::tun`); it needs an elevated process,
+        // which is checked when the tunnel actually starts.
         self.validate_settings()?;
         std::fs::create_dir_all(&self.paths.data_dir)
             .with_context(|| format!("failed to create {}", self.paths.data_dir.display()))?;
@@ -910,7 +959,7 @@ impl Config {
             if hops.windows(2).any(|p| p[1] == Proton && p[0] != Aether) {
                 bail!("Proton needs UDP. Place it first or directly after Aether");
             }
-            if self.tun.enabled && hops.as_slice() != [Aether, Proton] {
+            if self.tun.enabled && !chain_tun_supported(hops, cfg!(windows)) {
                 bail!("Linux system tunneling supports Aether → Proton. Other chains require local proxy mode");
             }
             if hops[1..].contains(&Tor) && self.bridges.enabled {
@@ -993,6 +1042,31 @@ fn clean_opt(value: Option<String>) -> Option<String> {
     value
         .map(|raw| raw.trim().to_owned())
         .filter(|raw| !raw.is_empty())
+}
+
+/// Whether a chain may run behind the system tunnel. On Linux only
+/// Aether → Proton works: the entry hop's sockets carry the bypass mark
+/// and Proton's WireGuard-over-UDP needs Aether in front of it. On
+/// Windows the sing-box front-end routes by process name, so every
+/// engine process bypasses the tunnel by name and any chain works.
+/// Pure so both platforms' rules are unit-testable anywhere.
+pub fn chain_tun_supported(hops: &[BackendKind], windows: bool) -> bool {
+    windows || hops == [BackendKind::Aether, BackendKind::Proton]
+}
+
+/// A desktop process name for per-process split tunneling: a bare file
+/// name such as `firefox.exe`, never a path. Spaces and parentheses are
+/// allowed (real Windows process names have them); path separators,
+/// drive/wildcard characters and control characters are not.
+pub fn valid_process_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
 /// Android application IDs have at least two dot-separated segments, each
@@ -1255,5 +1329,66 @@ bypass_apps = [" com.example.app ", "", "com.example.app", "org.mozilla.firefox"
         let mut cfg: Config = toml::from_str("[tor]\nexit_country = \"\"\n").unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.tor.exit_country, None);
+    }
+
+    #[test]
+    fn bypass_processes_are_normalized_and_validated() {
+        let mut cfg: Config = toml::from_str(
+            r#"
+[tun]
+enabled = true
+bypass_mode = "only"
+bypass_processes = [" firefox.exe ", "", "Firefox.EXE", "Code - Insiders.exe", "steam"]
+"#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(
+            cfg.tun.bypass_processes,
+            vec![
+                "firefox.exe".to_owned(),
+                "Code - Insiders.exe".to_owned(),
+                "steam".to_owned()
+            ]
+        );
+
+        for bad in [
+            "C:\\Program Files\\firefox.exe",
+            "bin/firefox.exe",
+            "..\\firefox.exe",
+            "fire*.exe",
+            "firefox.exe|calc",
+            ".exe",
+            "..",
+        ] {
+            let raw = format!("[tun]\nbypass_processes = [{bad:?}]\n");
+            let mut cfg: Config = toml::from_str(&raw).unwrap();
+            assert!(cfg.validate().is_err(), "{bad:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn chain_tun_rules_differ_between_windows_and_linux() {
+        use BackendKind::*;
+        // Windows process-name routing lets any chain use the tunnel.
+        assert!(chain_tun_supported(&[Tor, Aether], true));
+        assert!(chain_tun_supported(&[Psiphon, Xray, Tor], true));
+        assert!(chain_tun_supported(&[Aether, Proton], true));
+        // Linux keeps the Aether → Proton restriction.
+        assert!(chain_tun_supported(&[Aether, Proton], false));
+        assert!(!chain_tun_supported(&[Tor, Aether], false));
+        assert!(!chain_tun_supported(&[Aether, Tor], false));
+    }
+
+    #[test]
+    fn pause_file_defaults_next_to_status_and_honors_override() {
+        let mut cfg = Config::default();
+        cfg.status.path = PathBuf::from("/run/duru/status.json");
+        assert_eq!(cfg.pause_file_path(), PathBuf::from("/run/duru/pause.flag"));
+        cfg.status.pause_file = Some(PathBuf::from("/elsewhere/hold.flag"));
+        assert_eq!(cfg.pause_file_path(), PathBuf::from("/elsewhere/hold.flag"));
+        cfg.status.pause_file = None;
+        cfg.status.path = PathBuf::from("status.json");
+        assert_eq!(cfg.pause_file_path(), PathBuf::from("pause.flag"));
     }
 }

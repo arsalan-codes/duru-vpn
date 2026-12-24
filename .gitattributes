@@ -1,0 +1,5 @@
+# Patch and shell files must stay LF on every platform: the Radiance patch
+# is applied to LF sources from the upstream tarball, and a CRLF checkout on
+# Windows made `git apply` fail with "patch does not apply".
+*.patch text eol=lf
+*.sh text eol=lf

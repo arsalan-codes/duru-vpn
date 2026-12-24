@@ -17,7 +17,7 @@ async fn stopped(tasks: &mut JoinSet<Result<()>>) -> Result<()> {
 
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     if cfg.tun.enabled && !super::tun::has_net_admin() {
-        bail!("System tunnel requires CAP_NET_ADMIN");
+        bail!("{}", super::tun::admin_required_message());
     }
     if cfg.engine.chain.contains(&BackendKind::Proton) {
         super::proton::check_profile(&cfg)?;

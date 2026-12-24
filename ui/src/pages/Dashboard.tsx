@@ -204,12 +204,10 @@ export function Dashboard({
           <header><strong id="connection-options-title">Connection options</strong>
             <button aria-label="Close" onClick={() => actions.current?.close()}>×</button>
           </header>
-          {data.mobile && (
-            <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause(manual ? "resume" : "pause"))}>
-              <Icon name={manual ? "play" : "pause"} size={20} />
-              <span>{manual ? "Resume" : "Pause"}<small>{manual ? "Allow traffic through the current tunnel" : "Block VPN traffic and keep the tunnel open"}</small></span>
-            </button>
-          )}
+          <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause(manual ? "resume" : "pause"))}>
+            <Icon name={manual ? "play" : "pause"} size={20} />
+            <span>{manual ? "Resume" : "Pause"}<small>{manual ? "Send traffic through the VPN again" : "Pause the VPN and keep the engine ready to resume"}</small></span>
+          </button>
           {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
             <Icon name="refresh" size={20} /><span>Reconnect<small>Restart with your current settings</small></span>
           </button>}
@@ -245,7 +243,7 @@ export function Dashboard({
       <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
         <strong aria-live="polite">{status}</strong>
         <span>
-          {manual ? "Traffic blocked · Tap to resume" : connected
+          {manual ? "Paused · Tap to resume or disconnect" : connected
             ? (location ? flag(location.country) + " " : "") +
               route +
               " · " +

@@ -9,18 +9,20 @@ import {
   validPairCode,
   validSharePort,
 } from "../pairshare";
-import type { Settings, ShareAddress, ShareStatus } from "../types";
+import type { Platform, Settings, ShareAddress, ShareStatus } from "../types";
 import { CopyButton, Switch } from "./ui";
 import "./pairshare.css";
 
 export function PairSharePanel({
   settings,
   patch,
+  platform,
   connected,
   onCopied,
 }: {
   settings: Settings;
   patch: (patch: Partial<Settings>) => void;
+  platform: Platform;
   connected: boolean;
   onCopied: (ok: boolean) => void;
 }) {
@@ -394,6 +396,13 @@ export function PairSharePanel({
               Anyone with the QR code or pairing code can use your VPN while
               sharing is on.
             </li>
+            {platform === "windows" && (
+              <li>
+                If Windows Firewall asks, allow Duru VPN on private networks
+                so nearby devices can reach the proxy. If they still cannot
+                connect, check that the network is set to Private, not Public.
+              </li>
+            )}
           </ul>
         </>
       )}

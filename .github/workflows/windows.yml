@@ -9,7 +9,6 @@ jobs:
   build:
     runs-on: windows-2025
     env:
-      VITE_WINDOWS_PROXY: "1"
       CARGO_TARGET_DIR: ${{ github.workspace }}\target
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
@@ -17,8 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       # The runner's Go builds the bundled Lantern (Radiance) core in
-      # package.ps1; GOTOOLCHAIN in build.ps1 pins the exact toolchain.
-      - name: Check Go for Lantern core
+      # package.ps1 and the Psiphon sidecar below; GOTOOLCHAIN in
+      # build.ps1 pins the exact Lantern toolchain.
+      - name: Check Go for Lantern and Psiphon cores
         run: go version
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
         with:
@@ -41,6 +41,15 @@ jobs:
             Select-String -Path core.log -Pattern 'error[:\[]|failed to run|fatal error|unresolved external|LNK[0-9]' | Select-Object -Last 9 | ForEach-Object { Write-Output "::error::$($_.Line)" }
             exit 1
           }
+      - name: Build Aether and Psiphon sidecars
+        shell: bash
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          bash packaging/aether/build-engine.sh windows
+          bash packaging/psiphon/build-engine.sh windows
+          ls -lh target/aether-windows/aether.exe target/psiphon/duru-vpn-psiphon.exe
+      # Lyrebird (Tor bridges) is fetched and verified inside package.ps1
+      # via packaging/pt/build-windows.ps1, like Lantern and Wintun.
       - name: Package and smoke test
         run: |
           try { ./packaging/windows/package.ps1 }

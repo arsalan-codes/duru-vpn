@@ -18,7 +18,15 @@ cp "$src/LICENSE" "$cache/LICENSE.lantern"
 # core must not ask sing-box for an interface monitor: on Android that opens
 # a netlink socket Android bans for app UIDs and box creation fails fatally.
 # The patch turns auto_detect_interface off for the novpn Android build only.
-git -C "$src" apply "$PWD/packaging/lantern/radiance-novpn-android.patch"
+# Idempotent and CRLF-proof: skip when the patch is already applied (cached
+# or reused source tree), tolerate CRLF in either the patch or the sources,
+# and fail loudly on a real mismatch. .gitattributes keeps the patch LF.
+patch_file="$PWD/packaging/lantern/radiance-novpn-android.patch"
+if git -C "$src" apply --reverse --check --ignore-whitespace "$patch_file" 2>/dev/null; then
+  echo "Radiance novpn patch already applied; skipping"
+else
+  git -C "$src" apply --ignore-whitespace "$patch_file"
+fi
 mkdir "$src/cmd/duru"
 cp packaging/lantern/main.go packaging/lantern/umask_unix.go \
   packaging/lantern/umask_windows.go "$src/cmd/duru/"

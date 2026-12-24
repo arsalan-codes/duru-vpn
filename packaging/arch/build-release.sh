@@ -93,6 +93,7 @@ depend = glib2
 depend = glibc
 depend = gtk3
 depend = iproute2
+depend = libayatana-appindicator
 depend = libcap
 depend = libgcc
 depend = libsoup3

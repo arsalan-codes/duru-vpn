@@ -7,6 +7,9 @@ export type EngineState =
 
 export type ConnectMode = "optimistic" | "strict";
 
+/** Runtime platform reported by the backend; never a build-time flag. */
+export type Platform = "android" | "linux" | "windows";
+
 export type AppBypassMode = "exclude" | "only";
 
 export interface InstalledApp {
@@ -114,6 +117,8 @@ export interface Snapshot {
   bootstrap_ready: boolean;
   blocked: boolean;
   blocked_reason?: string | null;
+  /** Manual pause reported by the engine; absent on older engines. */
+  paused?: boolean | null;
   mode: ConnectMode;
   backend?: string;
   auto_route?: string | null;
@@ -144,6 +149,8 @@ export interface Settings {
   bypass_enabled: boolean;
   ip_leak_protection: boolean;
   bypass: string[];
+  /** Desktop per-process bypass (tun.bypass_processes), e.g. "firefox.exe". */
+  bypass_processes: string[];
   bypass_apps: string[];
   bypass_services: string[];
   bypass_mode: AppBypassMode;
@@ -216,6 +223,7 @@ export interface UiState {
   binary_path: string | null;
   demo: boolean;
   mobile: boolean;
+  platform: Platform;
   network?: (Counters & {interfaces?: LinkInfo[]}) | null;
   streams?: string[] | null;
 }

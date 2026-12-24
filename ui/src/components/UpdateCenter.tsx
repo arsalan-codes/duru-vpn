@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { isTauri, native, onUpdateProgress } from "../bridge";
+import { updateCopy } from "../platform";
 import { Icon } from "../icons";
 import type {
   UpdateHistoryItem,
@@ -386,11 +387,12 @@ export function UpdateCenter({ data }: { data: UiState }) {
   const currentTag = info?.current || `v${data.version}-1`;
   const stage = progress?.stage ?? "idle";
   const percent = Math.max(0, Math.min(100, Math.round(progress?.percent ?? 0)));
+  const copy = updateCopy(data.platform);
   const stageLabels: Record<string, string> = {
     downloading: "Downloading update",
     verifying: "Verifying checksum and release digest",
-    installing: data.mobile ? "Opening the Android installer" : "Installing with pacman",
-    done: data.mobile ? "Installer opened" : "Update installed",
+    installing: copy.installing,
+    done: copy.done,
   };
   const steps = [
     { key: "downloading", label: "Download" },
@@ -495,10 +497,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
           </div>
           <ReleaseNotes notes={info.notes} />
           <p className="update-hint">
-            Disconnect before installing.{" "}
-            {data.mobile
-              ? "Android will ask you to approve the APK."
-              : "Requires Arch Linux, polkit and administrator approval."}{" "}
+            Disconnect before installing. {copy.hint}{" "}
             Every download is verified against SHA256SUMS and the GitHub release
             digest before the installer opens.
           </p>
@@ -511,7 +510,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
                 disabled={installing}
               >
                 <Icon name="download" size={16} />
-                Download and install
+                {copy.action}
               </button>
             </div>
           )}
@@ -560,9 +559,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
           )}
           {done && stage === "done" && (
             <p className="update-hint">
-              {data.mobile
-                ? "Follow the Android installer to finish the update."
-                : "Installed. Restart Duru VPN to use the new version."}
+              {copy.finished}
             </p>
           )}
         </div>

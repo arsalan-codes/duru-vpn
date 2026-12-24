@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     sync::{mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep, timeout},
@@ -70,14 +70,17 @@ fn candidates(cfg: &Config) -> Vec<Route> {
             cfg: c,
         });
     };
-    if psiphon::profile_exists(cfg) {
+    // Gate every sidecar candidate on its binary actually existing, so
+    // Auto never spawns a missing core (e.g. Psiphon/Proton/Aether or a
+    // proxy core that this platform's bundle does not ship).
+    if psiphon::profile_exists(cfg) && psiphon::find_binary(cfg).is_ok() {
         add(Psiphon, "psiphon");
     }
-    if proton::check_profile(cfg).is_ok() {
+    if proton::check_profile(cfg).is_ok() && aether::find_binary(cfg).is_ok() {
         add(Proton, "proton");
     }
     for &kind in proxy::catalog_kinds(cfg) {
-        if proxy::configured(cfg, kind) {
+        if proxy::configured(cfg, kind) && proxy::binary(kind).is_ok() {
             add(kind, kind.as_str());
         }
     }
@@ -362,20 +365,9 @@ impl Race {
 }
 
 async fn relay(listener: &TcpListener, target: SocketAddr) -> Result<()> {
-    let mut streams = JoinSet::new();
-    loop {
-        tokio::select! {
-            Some(_) = streams.join_next(), if !streams.is_empty() => {}
-            pair = listener.accept(), if streams.len() < 1024 => {
-                let (mut client, _) = pair?;
-                streams.spawn(async move {
-                    if let Ok(mut server) = TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-                    }
-                });
-            }
-        }
-    }
+    // The Auto winner relay is a SOCKS entry point, so desktop Pause
+    // gates it like every other front relay.
+    super::pause::serve_front_ref(listener, target, super::pause::receiver()).await
 }
 // Request durations differ by origin and response size. Keep separate
 // baselines to avoid treating every transfer check as a latency spike.
@@ -437,6 +429,11 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
     loop {
         count += 1;
         sleep(Duration::from_secs(interval)).await;
+        // Desktop Pause refuses sessions on purpose; that is not a route
+        // failure and must not trigger re-selection.
+        if super::pause::is_paused() {
+            continue;
+        }
         let first = usize::from(count.is_multiple_of(4));
         let reading = match sample(&c, origins[first]).await {
             Ok(ms) => Some((first, ms)),
@@ -495,7 +492,7 @@ pub(super) async fn run(
 ) -> Result<()> {
     super::install_crypto_provider();
     if cfg.tun.enabled && !super::tun::has_net_admin() {
-        bail!("System tunnel requires CAP_NET_ADMIN");
+        bail!("{}", super::tun::admin_required_message());
     }
     let mut listener = None;
     let _lock = std::fs::OpenOptions::new()
@@ -604,6 +601,7 @@ pub(super) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::net::TcpStream;
     #[test]
     fn health_tracks_origins_independently_and_checks_spikes_sooner() {
         let mut h = Health::default();
@@ -631,6 +629,9 @@ mod tests {
         cfg.paths.data_dir =
             std::env::temp_dir().join(format!("duru-vpn-routes-{}", std::process::id()));
         cfg.engine.aether_binary = Some(std::env::current_exe().unwrap());
+        // Candidates are gated on their sidecar binary existing; point
+        // Psiphon at a real executable so it is included deterministically.
+        cfg.engine.psiphon_binary = Some(std::env::current_exe().unwrap());
         let names = |cfg: &Config| {
             candidates(cfg)
                 .into_iter()
@@ -652,7 +653,18 @@ mod tests {
             )
             .await
             .unwrap();
-            assert!(names(&cfg).contains(&kind.to_string()));
+            // Included only when the core binary exists on this machine;
+            // Auto must never spawn a missing core.
+            let core = if kind == "xray" {
+                BackendKind::Xray
+            } else {
+                BackendKind::SingBox
+            };
+            assert_eq!(
+                names(&cfg).contains(&kind.to_string()),
+                proxy::binary(core).is_ok(),
+                "{kind} candidate must track core binary presence"
+            );
         }
         assert!(!before.contains(&"proton".to_string()));
         let mut dirs = std::collections::BTreeSet::new();
@@ -663,6 +675,19 @@ mod tests {
             assert!(dirs.insert(r.cfg.paths.data_dir));
         }
         std::fs::remove_dir_all(cfg.paths.data_dir).unwrap();
+    }
+    #[test]
+    fn auto_never_candidates_a_missing_sidecar_binary() {
+        let mut cfg = Config::default();
+        cfg.paths.data_dir =
+            std::env::temp_dir().join(format!("duru-vpn-nobin-{}", std::process::id()));
+        cfg.engine.psiphon_binary = Some("/nonexistent/duru-vpn-psiphon.exe".into());
+        cfg.engine.aether_binary = Some("/nonexistent/aether.exe".into());
+        let names: Vec<String> = candidates(&cfg).into_iter().map(|r| r.name).collect();
+        assert!(names.contains(&"tor".to_string()));
+        assert!(!names.contains(&"psiphon".to_string()));
+        assert!(!names.iter().any(|name| name.starts_with("aether")));
+        assert!(!names.contains(&"proton".to_string()));
     }
     #[tokio::test]
     async fn sample_uses_socks_remote_dns_and_reads_payload() {

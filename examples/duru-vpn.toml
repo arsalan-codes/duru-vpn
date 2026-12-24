@@ -89,6 +89,8 @@ tcp_timeout_s = 600
 # "exclude" bypasses the selected apps; "only" routes only the selected apps.
 # bypass_mode = "exclude"
 # bypass_apps = ["com.example.app"]
+# Windows System Tunnel per-process bypass (process names, not paths).
+# bypass_processes = ["steam.exe"]
 
 [bridges]
 # Bridges hide that you are connecting to Tor and work when Tor is blocked.

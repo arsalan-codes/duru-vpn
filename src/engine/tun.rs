@@ -16,22 +16,38 @@
 //!
 //! Reserved names: routing table 202, ip rule priorities 20000-20099, nft
 //! table `inet duru_vpn`, and packet marks 0x7a01-0x7a03.
+//!
+//! On Windows there is no tun2proxy/nftables path: the bundled sing-box
+//! core runs as a TUN front-end instead (Wintun adapter, `auto_route`,
+//! fake-IP DNS, process-name split tunneling) and forwards into the same
+//! local SOCKS listener every engine exposes. Engine processes bypass by
+//! name, which is what makes Lantern and arbitrary chains work there.
+//! It requires an elevated process; routes and the strict-route firewall
+//! rules live and die with the sing-box process.
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(windows))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+#[cfg(not(windows))]
 use tokio::io::AsyncWriteExt;
-use tproxy_config::{IpCidr, TUN_IPV4, TUN_NETMASK};
+use tproxy_config::IpCidr;
+#[cfg(not(windows))]
+use tproxy_config::{TUN_IPV4, TUN_NETMASK};
 use tracing::{debug, info, warn};
-use tun2proxy::{
-    ArgDns, Args, CancellationToken, LevelFilter, ProxyParameters, ProxyType, UserKey,
-};
+use tun2proxy::CancellationToken;
+#[cfg(not(windows))]
+use tun2proxy::{ArgDns, Args, LevelFilter, ProxyParameters, ProxyType, UserKey};
 
 use super::runtime::ENGINE_MARK;
-use crate::config::{Config, LAN_BYPASS_V4, TunDns};
+use super::sidecar::ChildProcess;
+use crate::config::{AppBypassMode, Config, LAN_BYPASS_V4, TunDns};
 
 /// Routing table used for the TUN default route.
 pub const TABLE: &str = "202";
@@ -54,16 +70,37 @@ const NFT_TABLE: &str = "duru_vpn";
 const CAP_NET_ADMIN: u32 = 12;
 
 /// A running TUN forwarder together with its network configuration.
-#[derive(Debug)]
+/// Linux/Android run tun2proxy in-process (`task`); Windows owns the
+/// sing-box front-end child process and its generated config file.
 pub struct TunHandle {
     pub name: String,
     cancel: CancellationToken,
     task: Option<tokio::task::JoinHandle<std::io::Result<usize>>>,
+    child: Option<ChildProcess>,
+    config_path: Option<PathBuf>,
     network_cleaned: bool,
+}
+
+impl std::fmt::Debug for TunHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TunHandle")
+            .field("name", &self.name)
+            .field("child", &self.child.is_some())
+            .field("network_cleaned", &self.network_cleaned)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TunHandle {
     pub(crate) async fn wait_for_exit(&mut self) -> std::result::Result<usize, String> {
+        if let Some(child) = self.child.as_mut() {
+            // The sing-box front-end only exits on failure or when we stop
+            // it; either way the tunnel is gone.
+            return match child.wait().await {
+                Ok(status) => Err(format!("the sing-box TUN front-end exited ({status})")),
+                Err(err) => Err(format!("failed to wait for the sing-box TUN front-end: {err}")),
+            };
+        }
         let Some(task) = self.task.as_mut() else {
             return std::future::pending().await;
         };
@@ -75,16 +112,27 @@ impl TunHandle {
             Err(err) => Err(format!("the forwarder task failed: {err}")),
         }
     }
+
+    fn is_finished(&mut self) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            return child.is_finished();
+        }
+        self.task.as_ref().is_some_and(|task| task.is_finished())
+    }
 }
 
 impl Drop for TunHandle {
     fn drop(&mut self) {
         // Dropping the engine future must not leave the forwarder task or the
         // routing/nftables rules behind (Android aborts the engine task if it
-        // does not stop cooperatively).
+        // does not stop cooperatively). The Windows child is killed by
+        // `ChildProcess`'s own drop; its routes die with the process.
         self.cancel.cancel();
         if let Some(task) = &self.task {
             task.abort();
+        }
+        if let Some(path) = &self.config_path {
+            let _ = std::fs::remove_file(path);
         }
         if !self.network_cleaned && tokio::runtime::Handle::try_current().is_ok() {
             self.network_cleaned = true;
@@ -98,8 +146,66 @@ impl Drop for TunHandle {
 }
 
 /// Check whether the current process may reconfigure the network.
+/// On Windows that means the process token is elevated (administrator);
+/// checked directly against advapi32 so no extra dependency is needed.
+/// Any failure is treated as "not elevated" (fail closed).
 #[cfg(windows)]
-pub fn has_net_admin() -> bool { false }
+pub fn has_net_admin() -> bool {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+        fn GetTokenInformation(
+            token: Handle,
+            class: u32,
+            info: *mut c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+    }
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION: u32 = 20;
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+    unsafe {
+        let mut token: Handle = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION,
+            &mut elevation as *mut TokenElevation as *mut c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut returned,
+        );
+        CloseHandle(token);
+        ok != 0 && elevation.token_is_elevated != 0
+    }
+}
+
+/// Platform-correct explanation when TUN mode lacks the rights it needs.
+pub(crate) fn admin_required_message() -> &'static str {
+    #[cfg(windows)]
+    {
+        "System tunnel requires an elevated (administrator) process on Windows: restart Duru VPN as administrator, or disable TUN mode"
+    }
+    #[cfg(not(windows))]
+    {
+        "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`, or disable TUN mode"
+    }
+}
 
 #[cfg(unix)]
 pub fn has_net_admin() -> bool {
@@ -163,6 +269,208 @@ pub fn effective_bypass(cfg: &Config) -> Result<Vec<IpCidr>> {
         );
     }
     Ok(list)
+}
+
+/// Engine processes that must never be routed into the Windows TUN
+/// front-end: Duru itself, its UI, and every bundled sidecar core. This
+/// process-name bypass is the Windows equivalent of the Linux SO_MARK
+/// bypass, and it is what lets Lantern and arbitrary chains use the
+/// system tunnel there.
+pub const WINDOWS_ENGINE_PROCESSES: &[&str] = &[
+    "duru-vpn.exe",
+    "duru-vpn-ui.exe",
+    "lantern.exe",
+    "xray.exe",
+    "sing-box.exe",
+    "aether.exe",
+    "duru-vpn-psiphon.exe",
+    "lyrebird.exe",
+];
+
+/// Fake IPv6 range paired with `tun.virtual_dns_pool` for AAAA answers.
+const FAKEIP_V6_RANGE: &str = "fc00::/18";
+
+/// Generated sing-box configuration for the Windows system tunnel. Pure
+/// (no I/O, no cfg) so it is unit-testable on every platform; the Windows
+/// starter writes it to `data_dir/duru-tun-singbox.json` and runs the
+/// bundled `sing-box.exe` with it.
+///
+/// Routing order matters:
+/// * engine (and, in exclude mode, user-selected) processes go direct
+///   *before* DNS hijacking, so they keep using the system resolver and
+///   never receive fake IPs they would then try to dial directly;
+/// * in `only` mode only the selected processes get DNS hijacking and
+///   the proxy outbound; everything else is direct;
+/// * fake-IP destinations are pinned to the proxy before the private-IP
+///   rule, in case the fake pool overlaps a private range.
+pub fn singbox_tun_config(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+    bypass: &[IpCidr],
+) -> Value {
+    let proxy_addr = connectable_addr(socks_listen);
+    let only_selected = cfg.tun.bypass_enabled
+        && cfg.tun.bypass_mode == AppBypassMode::Only
+        && !cfg.tun.bypass_processes.is_empty();
+
+    let mut direct_processes: Vec<String> = WINDOWS_ENGINE_PROCESSES
+        .iter()
+        .map(|name| name.to_string())
+        .collect();
+    if cfg.tun.bypass_enabled && !only_selected {
+        for name in &cfg.tun.bypass_processes {
+            if !direct_processes
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                direct_processes.push(name.clone());
+            }
+        }
+    }
+
+    let (dns_servers, dns_final) = match cfg.tun.dns {
+        TunDns::Virtual => (
+            vec![
+                json!({
+                    "type": "fakeip",
+                    "tag": "fakeip",
+                    "inet4_range": cfg.tun.virtual_dns_pool,
+                    "inet6_range": FAKEIP_V6_RANGE,
+                }),
+                json!({ "type": "local", "tag": "local" }),
+            ],
+            "fakeip",
+        ),
+        TunDns::OverTcp => (
+            vec![
+                json!({
+                    "type": "tcp",
+                    "tag": "remote",
+                    "server": cfg.tun.dns_addr.to_string(),
+                    "server_port": 53,
+                    "detour": "proxy",
+                }),
+                json!({ "type": "local", "tag": "local" }),
+            ],
+            "remote",
+        ),
+        TunDns::Direct => (
+            vec![
+                json!({
+                    "type": "udp",
+                    "tag": "remote",
+                    "server": cfg.tun.dns_addr.to_string(),
+                    "server_port": 53,
+                }),
+                json!({ "type": "local", "tag": "local" }),
+            ],
+            "remote",
+        ),
+    };
+
+    let mut rules: Vec<Value> = vec![json!({ "action": "sniff" })];
+    rules.push(json!({
+        "process_name": direct_processes,
+        "outbound": "direct",
+    }));
+    if only_selected {
+        rules.push(json!({
+            "process_name": cfg.tun.bypass_processes,
+            "protocol": "dns",
+            "action": "hijack-dns",
+        }));
+        // Non-selected processes keep their normal (direct) DNS.
+        rules.push(json!({
+            "protocol": "dns",
+            "outbound": "direct",
+        }));
+    } else {
+        rules.push(json!({
+            "protocol": "dns",
+            "action": "hijack-dns",
+        }));
+    }
+    if cfg.tun.dns == TunDns::Virtual {
+        rules.push(json!({
+            "ip_cidr": [cfg.tun.virtual_dns_pool, FAKEIP_V6_RANGE],
+            "outbound": "proxy",
+        }));
+    }
+    if cfg.tun.bypass_enabled && cfg.tun.bypass_lan {
+        rules.push(json!({
+            "ip_is_private": true,
+            "outbound": "direct",
+        }));
+    }
+    if only_selected {
+        rules.push(json!({
+            "process_name": cfg.tun.bypass_processes,
+            "outbound": "proxy",
+        }));
+    }
+
+    let mut socks_outbound = json!({
+        "type": "socks",
+        "tag": "proxy",
+        "server": proxy_addr.ip().to_string(),
+        "server_port": proxy_addr.port(),
+        "version": "5",
+    });
+    if let Some(password) = socks_password {
+        socks_outbound["username"] = json!(cfg.socks.username);
+        socks_outbound["password"] = json!(password);
+    }
+
+    let mut tun_inbound = json!({
+        "type": "tun",
+        "tag": "tun-in",
+        "interface_name": cfg.tun.name,
+        "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+        "mtu": cfg.tun.mtu,
+        "auto_route": true,
+        "strict_route": cfg.tun.kill_switch,
+        "stack": "system",
+    });
+    if !bypass.is_empty() {
+        tun_inbound["route_exclude_address"] = json!(
+            bypass.iter().map(ToString::to_string).collect::<Vec<_>>()
+        );
+    }
+
+    let log = if cfg.log.level == "off" {
+        json!({ "disabled": true })
+    } else {
+        let level = match cfg.log.level.as_str() {
+            "trace" | "debug" | "info" | "warn" | "error" => cfg.log.level.as_str(),
+            _ => "info",
+        };
+        json!({ "level": level, "timestamp": true })
+    };
+
+    json!({
+        "log": log,
+        "dns": {
+            "servers": dns_servers,
+            "rules": [
+                { "query_type": ["A", "AAAA"], "server": dns_final },
+            ],
+            // sing-box rejects a fakeip default/final server; A/AAAA still
+            // go to fakeip via the rule above, everything else uses local.
+            "final": if dns_final == "fakeip" { "local" } else { dns_final },
+        },
+        "inbounds": [tun_inbound],
+        "outbounds": [
+            socks_outbound,
+            { "type": "direct", "tag": "direct" },
+        ],
+        "route": {
+            "rules": rules,
+            "final": if only_selected { "direct" } else { "proxy" },
+            "auto_detect_interface": true,
+            "default_domain_resolver": "local",
+        },
+    })
 }
 
 /// Policy rules as `(family, priority, match-and-action)`.
@@ -344,6 +652,7 @@ pub(crate) fn inherit_net_admin(cmd: &mut tokio::process::Command) {
     let _ = cmd;
 }
 
+#[cfg(not(windows))]
 async fn run_cmd(program: &str, args: &[&str]) -> Result<String> {
     let mut command = tokio::process::Command::new(program);
     command
@@ -378,6 +687,7 @@ async fn run_cmd(program: &str, args: &[&str]) -> Result<String> {
 
 /// Flush a routing table, tolerating the kernel's "table does not exist"
 /// reply for tables that have never been used.
+#[cfg(not(windows))]
 async fn flush_table(family: &str) -> Result<()> {
     match run_cmd("ip", &[family, "route", "flush", "table", TABLE]).await {
         Ok(_) => Ok(()),
@@ -393,6 +703,7 @@ async fn flush_table(family: &str) -> Result<()> {
 }
 
 /// True when the kernel knows an interface with this name.
+#[cfg(not(windows))]
 async fn interface_exists(name: &str) -> bool {
     run_cmd("ip", &["link", "show", "dev", name]).await.is_ok()
 }
@@ -400,6 +711,7 @@ async fn interface_exists(name: &str) -> bool {
 /// tun2proxy is started with `setup = false` (we install our own routes), so
 /// the interface is created without an address and stays down until we
 /// configure it here. The addressing matches tun2proxy's userspace stack.
+#[cfg(not(windows))]
 async fn configure_interface(cfg: &Config) -> Result<()> {
     let tun = cfg.tun.name.as_str();
     let prefix = match TUN_NETMASK {
@@ -427,6 +739,7 @@ async fn configure_interface(cfg: &Config) -> Result<()> {
     Err(last_error.unwrap_or_else(|| anyhow!("could not configure `{tun}`")))
 }
 
+#[cfg(not(windows))]
 async fn nft_run(script: &str) -> Result<()> {
     let mut command = tokio::process::Command::new("nft");
     command
@@ -463,9 +776,22 @@ async fn nft_run(script: &str) -> Result<()> {
     Ok(())
 }
 
+/// Windows keeps no persistent TUN state of ours: the Wintun adapter,
+/// auto routes and strict-route firewall rules belong to the sing-box
+/// front-end process and disappear when it exits. Deliberately do not
+/// kill `sing-box.exe` by image name here — the subscription proxy core
+/// uses the same binary name and must not be collateral damage. The
+/// generated config file is removed by the owning [`TunHandle`].
+#[cfg(windows)]
+pub async fn cleanup() -> Result<()> {
+    debug!("Windows TUN state is owned by the sing-box front-end process; nothing to clean up");
+    Ok(())
+}
+
 /// Remove every piece of network state Duru VPN may have installed: the nft
 /// table, ip rules in the reserved priority band, and the routing table.
 /// Safe to call at any time; leftovers from a crashed engine are cleared too.
+#[cfg(not(windows))]
 pub async fn cleanup() -> Result<()> {
     let mut errors = Vec::new();
 
@@ -520,8 +846,28 @@ pub async fn cleanup() -> Result<()> {
     }
 }
 
+/// `duru-vpn recover` on Windows: there is no persistent state to remove
+/// (see [`cleanup`]). If a crashed engine left the adapter behind, a
+/// leftover sing-box front-end is still running; say so plainly instead
+/// of killing processes by name.
+#[cfg(windows)]
+pub async fn recover() -> Result<()> {
+    if !has_net_admin() {
+        bail!("{}", admin_required_message());
+    }
+    cleanup().await?;
+    println!(
+        "No persistent Duru VPN network state exists on Windows: the TUN adapter, routes \
+         and firewall rules belong to the sing-box front-end process and are removed when \
+         it exits. If the adapter is still present, end the leftover sing-box.exe process \
+         that was started with duru-tun-singbox.json (Task Manager), or restart Windows."
+    );
+    Ok(())
+}
+
 /// `duru-vpn recover`: remove leftover TUN state, e.g. after the engine was
 /// killed with SIGKILL and the kill switch is still blocking the network.
+#[cfg(not(windows))]
 pub async fn recover() -> Result<()> {
     if !has_net_admin() {
         bail!(
@@ -535,13 +881,19 @@ pub async fn recover() -> Result<()> {
     Ok(())
 }
 
+/// On Windows the sing-box front-end installs routes itself; there is no
+/// separate apply step.
+#[cfg(windows)]
+pub async fn apply(_cfg: &Config, _bypass: &[IpCidr]) -> Result<()> {
+    bail!("Windows TUN routing is installed by the sing-box front-end, not apply()")
+}
+
 /// Install routing, policy rules and the nftables script for an existing TUN
 /// device. Rolls back on any failure.
+#[cfg(not(windows))]
 pub async fn apply(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
     if !has_net_admin() {
-        bail!(
-            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
-        );
+        bail!("{}", admin_required_message());
     }
     if bypass.len() > RULE_BYPASS_LIMIT {
         bail!("too many bypass ranges (max {RULE_BYPASS_LIMIT})");
@@ -561,6 +913,7 @@ pub async fn apply(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
     }
 }
 
+#[cfg(not(windows))]
 async fn apply_inner(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
     let tun = cfg.tun.name.as_str();
 
@@ -595,8 +948,10 @@ async fn apply_inner(cfg: &Config, bypass: &[IpCidr]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 struct ForwarderTask(Option<tokio::task::JoinHandle<std::io::Result<usize>>>);
 
+#[cfg(not(windows))]
 impl ForwarderTask {
     fn new(handle: tokio::task::JoinHandle<std::io::Result<usize>>) -> Self {
         Self(Some(handle))
@@ -611,6 +966,7 @@ impl ForwarderTask {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for ForwarderTask {
     fn drop(&mut self) {
         if let Some(handle) = self.0.take() {
@@ -621,11 +977,13 @@ impl Drop for ForwarderTask {
 
 /// Rolls back any partially installed network state if the `start` future is
 /// dropped before it returns a handle.
+#[cfg(not(windows))]
 struct StartCleanupGuard {
     cancel: CancellationToken,
     armed: bool,
 }
 
+#[cfg(not(windows))]
 impl Drop for StartCleanupGuard {
     fn drop(&mut self) {
         if !self.armed {
@@ -667,17 +1025,196 @@ pub async fn start(
     socks_password: Option<&str>,
 ) -> Result<TunHandle> {
     if !has_net_admin() {
-        bail!(
-            "TUN mode requires CAP_NET_ADMIN; run as root or allow it with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`"
-        );
+        bail!("{}", admin_required_message());
     }
-    if let Some(handle) = take_parked(cfg) {
-        if handle.task.as_ref().is_some_and(|task| !task.is_finished()) {
+    if let Some(mut handle) = take_parked(cfg) {
+        if !handle.is_finished() {
             return Ok(handle);
         }
         stop(handle).await;
         bail!("The paused TUN forwarder stopped");
     }
+    #[cfg(windows)]
+    {
+        start_windows(cfg, socks_listen, socks_password).await
+    }
+    #[cfg(not(windows))]
+    {
+        start_linux(cfg, socks_listen, socks_password).await
+    }
+}
+
+/// Windows system tunnel: run the bundled sing-box core as a TUN
+/// front-end forwarding into the engine's SOCKS listener. The child is
+/// owned by the returned handle; stopping it removes the adapter,
+/// routes and strict-route firewall rules with the process.
+#[cfg(windows)]
+async fn start_windows(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+) -> Result<TunHandle> {
+    use std::sync::{Arc, Mutex};
+
+    let binary = super::proxy::binary(crate::config::BackendKind::SingBox)
+        .context("sing-box.exe is missing next to duru-vpn.exe; reinstall Duru VPN to use the Windows system tunnel")?;
+    let bypass = effective_bypass(cfg)?;
+    let config = singbox_tun_config(cfg, socks_listen, socks_password, &bypass);
+    std::fs::create_dir_all(&cfg.paths.data_dir)
+        .with_context(|| format!("failed to create {}", cfg.paths.data_dir.display()))?;
+    let config_path = cfg.paths.data_dir.join("duru-tun-singbox.json");
+    // The generated config can contain the SOCKS password; keep it private.
+    super::psiphon::write_private(&config_path, &serde_json::to_vec_pretty(&config)?)
+        .context("failed to write the sing-box TUN configuration")?;
+
+    // Validate before touching the network so a generated-config problem
+    // surfaces as a clear error instead of a half-installed tunnel.
+    let check = tokio::process::Command::new(&binary)
+        .args(["check", "-c"])
+        .arg(&config_path)
+        .current_dir(&cfg.paths.data_dir)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output();
+    match tokio::time::timeout(Duration::from_secs(10), check).await {
+        Ok(Ok(output)) if output.status.success() => {}
+        Ok(Ok(output)) => {
+            let _ = std::fs::remove_file(&config_path);
+            bail!(
+                "sing-box rejected the TUN configuration: {}",
+                String::from_utf8_lossy(&output.stderr)
+                    .trim()
+                    .chars()
+                    .take(500)
+                    .collect::<String>()
+            );
+        }
+        Ok(Err(err)) => {
+            let _ = std::fs::remove_file(&config_path);
+            return Err(err).context("failed to run sing-box.exe to check the TUN configuration");
+        }
+        Err(_) => {
+            let _ = std::fs::remove_file(&config_path);
+            bail!("timed out checking the sing-box TUN configuration");
+        }
+    }
+
+    if windows_interface_exists(&cfg.tun.name).await {
+        warn!(
+            tun = %cfg.tun.name,
+            "a TUN adapter with this name already exists (leftover front-end?); sing-box may fail to start"
+        );
+    }
+
+    info!(
+        tun = %cfg.tun.name,
+        proxy = %connectable_addr(socks_listen),
+        dns = cfg.tun.dns.as_str(),
+        kill_switch = cfg.tun.kill_switch,
+        bypass_ranges = bypass.len(),
+        "starting Windows system tunnel (sing-box front-end)"
+    );
+    let mut command = tokio::process::Command::new(&binary);
+    command
+        .args(["run", "-c"])
+        .arg(&config_path)
+        .current_dir(&cfg.paths.data_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = ChildProcess::new(
+        command
+            .spawn()
+            .with_context(|| format!("failed to start {}", binary.display()))?,
+    );
+    // Capture sing-box output into our log, bounded and redacted like
+    // every other core; keep the last line for startup errors.
+    let last_line = Arc::new(Mutex::new(None));
+    if let Some(stdout) = child.take_stdout() {
+        tokio::spawn(super::psiphon::capture_core_output(
+            stdout,
+            "sing-box-tun",
+            last_line.clone(),
+        ));
+    }
+    if let Some(stderr) = child.take_stderr() {
+        tokio::spawn(super::psiphon::capture_core_output(
+            stderr,
+            "sing-box-tun",
+            last_line.clone(),
+        ));
+    }
+
+    // Wait for the Wintun adapter to appear (or the child to die trying).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if child.is_finished() {
+            // Give the capture tasks a moment to record the final line.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let detail = super::psiphon::core_detail(&last_line);
+            let _ = std::fs::remove_file(&config_path);
+            bail!(
+                "the sing-box TUN front-end exited during startup{detail}. \
+                 System tunnel needs an elevated (administrator) process"
+            );
+        }
+        if windows_interface_exists(&cfg.tun.name).await {
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.stop().await;
+            let _ = std::fs::remove_file(&config_path);
+            bail!(
+                "timed out waiting for TUN adapter `{}`{}",
+                cfg.tun.name,
+                super::psiphon::core_detail(&last_line)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    info!(
+        tun = %cfg.tun.name,
+        "Windows system tunnel active: system traffic now goes through the engine"
+    );
+    Ok(TunHandle {
+        name: cfg.tun.name.clone(),
+        cancel: CancellationToken::new(),
+        task: None,
+        child: Some(child),
+        config_path: Some(config_path),
+        network_cleaned: false,
+    })
+}
+
+/// True when Windows knows an adapter with this name (`netsh` listing;
+/// the adapter name itself is not localized).
+#[cfg(windows)]
+async fn windows_interface_exists(name: &str) -> bool {
+    let output = tokio::process::Command::new("netsh")
+        .args(["interface", "show", "interface"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output()
+        .await;
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|line| line.trim_end().ends_with(name)),
+        Err(_) => false,
+    }
+}
+
+#[cfg(not(windows))]
+async fn start_linux(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+) -> Result<TunHandle> {
     let bypass = effective_bypass(cfg)?;
     let proxy_addr = connectable_addr(socks_listen);
 
@@ -779,14 +1316,25 @@ pub async fn start(
         name: cfg.tun.name.clone(),
         cancel,
         task: Some(task.take()),
+        child: None,
+        config_path: None,
         network_cleaned: false,
     })
 }
 
-/// Stop the forwarder and remove every routing/nftables change.
+/// Stop the forwarder and remove every routing/nftables change. On
+/// Windows, stopping the sing-box child removes the adapter, routes and
+/// firewall rules with the process.
 pub async fn stop(mut handle: TunHandle) {
     let name = handle.name.clone();
     handle.cancel.cancel();
+    if let Some(mut child) = handle.child.take() {
+        child.stop().await;
+        debug!(tun = %name, "sing-box TUN front-end stopped");
+    }
+    if let Some(path) = handle.config_path.take() {
+        let _ = std::fs::remove_file(path);
+    }
     if let Some(task) = handle.task.as_mut() {
         match tokio::time::timeout(Duration::from_secs(4), &mut *task).await {
             Ok(Ok(Ok(sessions))) => debug!(sessions, "TUN forwarder stopped"),
@@ -826,6 +1374,8 @@ mod tests {
             name: "test".to_owned(),
             cancel: CancellationToken::new(),
             task: Some(tokio::spawn(async { Ok(3) })),
+            child: None,
+            config_path: None,
             network_cleaned: true,
         };
         assert_eq!(handle.wait_for_exit().await, Ok(3));
@@ -938,6 +1488,128 @@ mod tests {
             .collect();
         assert!(!texts.iter().any(|t| t == "192.168.0.0/16"));
         assert!(texts.contains(&"203.0.113.0/24".to_owned()));
+    }
+
+    #[test]
+    fn singbox_tun_config_exclude_mode_routes_system_through_socks() {
+        let mut cfg = tun_cfg();
+        cfg.tun.name = "duru0".to_owned();
+        cfg.tun.mtu = 1400;
+        cfg.tun.bypass_processes = vec!["firefox.exe".to_owned()];
+        cfg.tun.bypass = vec!["203.0.113.0/24".into()];
+        let bypass = effective_bypass(&cfg).unwrap();
+        let config = singbox_tun_config(
+            &cfg,
+            "127.0.0.1:19050".parse().unwrap(),
+            Some("secret"),
+            &bypass,
+        );
+
+        let inbound = &config["inbounds"][0];
+        assert_eq!(inbound["type"], "tun");
+        assert_eq!(inbound["interface_name"], "duru0");
+        assert_eq!(inbound["address"][0], "172.19.0.1/30");
+        assert_eq!(inbound["address"][1], "fdfe:dcba:9876::1/126");
+        assert_eq!(inbound["mtu"], 1400);
+        assert_eq!(inbound["auto_route"], true);
+        assert_eq!(inbound["strict_route"], true);
+        let excluded = inbound["route_exclude_address"].as_array().unwrap();
+        assert!(excluded.iter().any(|v| v == "192.168.0.0/16"));
+        assert!(excluded.iter().any(|v| v == "203.0.113.0/24"));
+
+        assert_eq!(config["dns"]["servers"][0]["type"], "fakeip");
+        assert_eq!(config["dns"]["servers"][0]["inet4_range"], "198.18.0.0/15");
+        assert_eq!(config["dns"]["rules"][0]["query_type"][0], "A");
+        assert_eq!(config["dns"]["rules"][0]["query_type"][1], "AAAA");
+        assert_eq!(config["dns"]["rules"][0]["server"], "fakeip");
+
+        let rules = config["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["action"], "sniff");
+        // Engine + excluded processes direct, before DNS hijacking.
+        let direct = rules[1]["process_name"].as_array().unwrap();
+        for name in WINDOWS_ENGINE_PROCESSES {
+            assert!(direct.iter().any(|v| v == name), "{name} must bypass");
+        }
+        assert!(direct.iter().any(|v| v == "firefox.exe"));
+        assert_eq!(rules[1]["outbound"], "direct");
+        assert_eq!(rules[2]["protocol"], "dns");
+        assert_eq!(rules[2]["action"], "hijack-dns");
+        assert!(rules.iter().any(|r| r["ip_is_private"] == true && r["outbound"] == "direct"));
+        assert_eq!(config["route"]["final"], "proxy");
+
+        let socks = &config["outbounds"][0];
+        assert_eq!(socks["type"], "socks");
+        assert_eq!(socks["server"], "127.0.0.1");
+        assert_eq!(socks["server_port"], 19050);
+        assert_eq!(socks["username"], cfg.socks.username);
+        assert_eq!(socks["password"], "secret");
+    }
+
+    #[test]
+    fn singbox_tun_config_only_mode_proxies_selected_processes() {
+        let mut cfg = tun_cfg();
+        cfg.tun.bypass_mode = AppBypassMode::Only;
+        cfg.tun.bypass_processes = vec!["firefox.exe".to_owned(), "steam.exe".to_owned()];
+        cfg.tun.kill_switch = false;
+        let bypass = effective_bypass(&cfg).unwrap();
+        let config = singbox_tun_config(&cfg, "0.0.0.0:19050".parse().unwrap(), None, &bypass);
+
+        assert_eq!(config["inbounds"][0]["strict_route"], false);
+        assert_eq!(config["route"]["final"], "direct");
+        let rules = config["route"]["rules"].as_array().unwrap();
+        // Engine processes still direct; selected ones are not in that list.
+        let direct = rules[1]["process_name"].as_array().unwrap();
+        assert!(direct.iter().any(|v| v == "lantern.exe"));
+        assert!(!direct.iter().any(|v| v == "firefox.exe"));
+        // Selected processes get DNS hijacking and the proxy; other DNS
+        // stays direct so non-selected apps keep working.
+        assert!(rules.iter().any(|r| {
+            r["protocol"] == "dns"
+                && r["action"] == "hijack-dns"
+                && r["process_name"].as_array().is_some_and(|names| {
+                    names.iter().any(|v| v == "firefox.exe")
+                })
+        }));
+        assert!(rules.iter().any(|r| {
+            r["protocol"] == "dns" && r["outbound"] == "direct" && r.get("process_name").is_none()
+        }));
+        assert!(rules.iter().any(|r| {
+            r["outbound"] == "proxy"
+                && r["process_name"].as_array().is_some_and(|names| {
+                    names.iter().any(|v| v == "steam.exe")
+                })
+        }));
+        // Wildcard SOCKS listen is reached through loopback, no auth fields.
+        assert_eq!(config["outbounds"][0]["server"], "127.0.0.1");
+        assert!(config["outbounds"][0].get("username").is_none());
+        assert!(config["outbounds"][0].get("password").is_none());
+
+        // Disabled split routing or an empty selection means full tunnel,
+        // never an accidental direct-everything only mode.
+        cfg.tun.bypass_enabled = false;
+        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &bypass);
+        assert_eq!(config["route"]["final"], "proxy");
+        cfg.tun.bypass_enabled = true;
+        cfg.tun.bypass_processes.clear();
+        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &bypass);
+        assert_eq!(config["route"]["final"], "proxy");
+    }
+
+    #[test]
+    fn singbox_tun_config_dns_modes() {
+        let mut cfg = tun_cfg();
+        cfg.tun.dns = TunDns::OverTcp;
+        cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
+        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &[]);
+        assert_eq!(config["dns"]["servers"][0]["type"], "tcp");
+        assert_eq!(config["dns"]["servers"][0]["server"], "9.9.9.9");
+        assert_eq!(config["dns"]["servers"][0]["detour"], "proxy");
+        assert!(config["inbounds"][0].get("route_exclude_address").is_none());
+
+        cfg.tun.dns = TunDns::Direct;
+        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &[]);
+        assert_eq!(config["dns"]["servers"][0]["type"], "udp");
+        assert!(config["dns"]["servers"][0].get("detour").is_none());
     }
 
     #[test]

@@ -227,11 +227,10 @@ pub async fn manage(
     )
 }
 
-fn config(cfg: &Config, node: &Node) -> Result<Value> {
+fn config(cfg: &Config, node: &Node, listen: u16) -> Result<Value> {
     let x = core(node) == BackendKind::Xray;
     let mut out = node.out.clone();
     out["tag"] = json!("selected");
-    let listen = cfg.socks.listen.port();
     let mut carrier = None;
     if let Some(addr) = cfg.upstream {
         ensure!(
@@ -267,7 +266,7 @@ fn config(cfg: &Config, node: &Node) -> Result<Value> {
         json!({"log":{"disabled":true},"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":listen}],"outbounds":outbound,"route":{"final":"selected"}})
     })
 }
-fn binary(kind: BackendKind) -> Result<PathBuf> {
+pub(super) fn binary(kind: BackendKind) -> Result<PathBuf> {
     #[cfg(windows)]
     {
         let path = std::env::current_exe()?.with_file_name(format!("{}.exe", kind.as_str()));
@@ -389,6 +388,11 @@ impl Attempt {
         let mut failed = 0;
         while failed < 3 {
             tokio::time::sleep(Duration::from_secs(if failed == 0 { 60 } else { 15 })).await;
+            // Desktop Pause refuses sessions on purpose; that is not a
+            // server failure and must not trigger fallback.
+            if super::pause::is_paused() {
+                continue;
+            }
             if check_tunnel(addr).await.is_ok() {
                 failed = 0;
             } else {
@@ -398,22 +402,32 @@ impl Attempt {
     }
 }
 
+/// Whether Lantern may run behind the system tunnel. On Linux it cannot:
+/// Radiance opens its own sockets with no bypass mark, so the kill switch
+/// would strangle it. On Windows the sing-box front-end bypasses
+/// `lantern.exe` by process name, so TUN mode works. Pure for testing.
+pub(super) fn lantern_tun_supported(tun_enabled: bool, windows: bool) -> bool {
+    !tun_enabled || windows
+}
+
 pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    ensure!(cfg.upstream.is_none(), "Lantern cannot be a chain hop");
     ensure!(
-        cfg.upstream.is_none() && !cfg.tun.enabled,
-        "Experimental Lantern requires local proxy mode on Linux"
+        lantern_tun_supported(cfg.tun.enabled, cfg!(windows)),
+        "Experimental Lantern requires local proxy mode on Linux (its sockets cannot bypass the kill switch); on Windows the system tunnel bypasses lantern.exe by name"
     );
     std::net::TcpListener::bind(cfg.socks.listen).context("Lantern proxy port already in use")?;
+    let internal = super::pause::internal_addr(cfg.socks.listen)?;
     let dir = cfg.paths.data_dir.join("lantern");
     std::fs::create_dir_all(&dir)?;
     let mut cmd =
         Command::new(binary(BackendKind::Lantern).context("Radiance is missing from this build")?);
     cmd.arg(dir)
-        .env("RADIANCE_SOCKS_ADDRESS", cfg.socks.listen.to_string())
+        .env("RADIANCE_SOCKS_ADDRESS", internal.to_string())
         // Radiance reports this version to Lantern's servers; without it
         // the core identifies as upstream's default "dev" build.
         .env("RADIANCE_VERSION", env!("CARGO_PKG_VERSION"));
-    super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None).await
+    super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None, internal).await
 }
 
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
@@ -460,7 +474,16 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
         if cfg.tun.enabled || super::tun::parked(&cfg) {
             super::tun::inherit_net_admin(&mut cmd);
         }
-        let conf = match config(&cfg, &c.feeds[i].nodes[index]) {
+        // The core listens on a private port; supervise() binds the
+        // public SOCKS port with the Pause-aware front relay.
+        let internal = match super::pause::internal_addr(cfg.socks.listen) {
+            Ok(addr) => addr,
+            Err(e) => {
+                last = Some(e);
+                continue;
+            }
+        };
+        let conf = match config(&cfg, &c.feeds[i].nodes[index], internal.port()) {
             Ok(v) => v,
             Err(e) => {
                 last = Some(e);
@@ -478,6 +501,7 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
             serde_json::to_vec(&conf)?,
             shutdown.as_mut(),
             attempt.map(super::psiphon::Monitor::Proxy),
+            internal,
         )
         .await
         {
@@ -499,6 +523,13 @@ mod tests {
     use super::*;
     use base64::{Engine, engine::general_purpose::STANDARD};
     const VLESS: &str = "vless://c772aeb1-2dbb-41fd-9854-08045cee5d14@node.example:443?security=tls&type=ws&path=%2Fa&sni=node.example#West%201";
+    #[test]
+    fn lantern_tun_is_windows_only() {
+        assert!(lantern_tun_supported(false, false));
+        assert!(lantern_tun_supported(false, true));
+        assert!(lantern_tun_supported(true, true));
+        assert!(!lantern_tun_supported(true, false));
+    }
     #[tokio::test]
     async fn second_origin_only_runs_when_needed() {
         check_either(async { Ok(()) }, async { panic!("unexpected backup") })
@@ -607,11 +638,11 @@ mod tests {
         let catalog = load(&cfg).unwrap();
         let nodes = &catalog.feeds[0].nodes;
         assert_eq!(
-            config(&cfg, &nodes[0]).unwrap()["outbounds"][0]["protocol"],
+            config(&cfg, &nodes[0], cfg.socks.listen.port()).unwrap()["outbounds"][0]["protocol"],
             "vless"
         );
         assert_eq!(
-            config(&cfg, &nodes[1]).unwrap()["outbounds"][0]["type"],
+            config(&cfg, &nodes[1], cfg.socks.listen.port()).unwrap()["outbounds"][0]["type"],
             "hysteria2"
         );
         std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
@@ -675,7 +706,7 @@ mod tests {
                     let mut child = cmd.stdin(std::process::Stdio::piped()).spawn().unwrap();
                     serde_json::to_writer(
                         child.stdin.take().unwrap(),
-                        &config(&cfg, &feed.nodes[0]).unwrap(),
+                        &config(&cfg, &feed.nodes[0], cfg.socks.listen.port()).unwrap(),
                     )
                     .unwrap();
                     assert!(child.wait().unwrap().success());

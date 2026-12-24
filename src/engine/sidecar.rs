@@ -31,6 +31,20 @@ impl ChildProcess {
         self.child.stderr.take()
     }
 
+    pub(super) fn is_finished(&mut self) -> bool {
+        if self.pid.is_none() {
+            return true;
+        }
+        match self.child.try_wait() {
+            Ok(Some(_)) => {
+                self.pid = None;
+                true
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
     pub(super) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         let status = self.child.wait().await;
         if status.is_ok() {

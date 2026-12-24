@@ -128,7 +128,9 @@ export function PrivacyPanel({ panel, draft, patch, data, rotation }: {
       </>}
       {panel === 15 && (data.mobile ? <AndroidLockdown data={data}/> : <>
         <Options enabled={draft.tun_kill_switch} recommended change={tun_kill_switch => patch({tun_kill_switch})}/>
-        <p className="privacy-note">Block traffic outside the System Tunnel with nftables while its rules are installed, including during route failures. Engine traffic, DHCP and configured exclusions remain allowed. Disconnect removes the rules.</p>
+        <p className="privacy-note">{data.platform === "windows"
+          ? "Block traffic outside the Windows System Tunnel while it is up, including during route failures. Engine traffic, DHCP and configured bypass ranges and processes remain allowed. Disconnect removes the rules. System Tunnel requires administrator."
+          : "Block traffic outside the System Tunnel with nftables while its rules are installed, including during route failures. Engine traffic, DHCP and configured exclusions remain allowed. Disconnect removes the rules."}</p>
       </>)}
     </>}
   </section>;

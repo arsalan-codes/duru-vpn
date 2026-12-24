@@ -8,6 +8,8 @@ packaging/psiphon/build-engine.sh host
 
 The build pins the official Psiphon Labs v2.0.44 source and compiles against its vendored Go dependencies. To build the CluvexStudio fork set `DURU_VPN_PSIPHON_VARIANT=cluvex`. That variant is pinned separately and keeps the same adapter interface. The script records the source revision and copies the upstream GPLv3 license beside its output. The fork contains changes to tunnel transports and QUIC behavior. The official release is the default.
 
+For Windows use `packaging/psiphon/build-engine.sh windows`; it produces `target/psiphon/duru-vpn-psiphon.exe` (pure Go, `CGO_ENABLED=0`) for the portable ZIP.
+
 For Android use `packaging/psiphon/build-engine.sh android` with `NDK_HOME` set to the Android NDK. It builds an arm64 PIE with 16 KiB page alignment and puts it in the packaged native library directory.
 
 The sidecar exposes only a loopback SOCKS5 listener. It reads a trusted provider profile through stdin and writes only tunnel counts to stdout. Duru VPN stores the imported profile privately and the sidecar keeps separate server databases for different profiles. Linux TUN uses the existing Duru VPN routing mark on Psiphon sockets. Upstream DNS servers come from the system resolver configuration or the space-separated `DURU_VPN_PSIPHON_DNS` override when using TUN.

@@ -40,6 +40,11 @@ pub struct Snapshot {
     pub updated_at: u64,
     pub bootstrap_fraction: f32,
     pub bootstrap_ready: bool,
+    /// Desktop Pause is engaged: engine stays warm, SOCKS sessions are
+    /// refused fail-closed (see `engine::pause`). `state` stays "ready"
+    /// while paused; this flag is the pause signal for the UI.
+    #[serde(default)]
+    pub paused: bool,
     pub blocked: bool,
     #[serde(default)]
     pub blocked_reason: Option<String>,
@@ -213,6 +218,7 @@ pub(super) async fn writer(
             updated_at: super::unix_now(),
             bootstrap_fraction: bootstrap.as_ref().map_or(0.0, |progress| progress.as_frac()),
             bootstrap_ready: is_ready,
+            paused: super::pause::is_paused(),
             blocked,
             blocked_reason,
             mode: cfg.tor.connect_mode,
@@ -272,6 +278,9 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
 
     println!("Duru VPN {}", snapshot.version);
     println!("state:      {}", snapshot.state);
+    if snapshot.paused {
+        println!("paused:     yes (desktop Pause, fail-closed)");
+    }
     if let Some(reason) = &snapshot.blocked_reason {
         println!("blockage:   {reason}");
     }

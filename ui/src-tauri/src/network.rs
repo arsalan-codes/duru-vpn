@@ -1,7 +1,7 @@
 //! Passive socket sampling. Only local stream identifiers reach the webview.
 use std::net::SocketAddr;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(windows)))]
 pub fn streams(port: u16) -> Option<Vec<String>> {
     let mut list = Vec::new();
     let mut available = false;
@@ -58,7 +58,7 @@ pub fn streams(port: u16) -> Option<Vec<String>> {
     Some(list)
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(windows)))]
 pub fn interfaces() -> Option<serde_json::Value> {
     let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
     let primary = routes
@@ -102,6 +102,151 @@ pub fn interfaces() -> Option<serde_json::Value> {
     let mut active = choices.first()?.clone();
     active["interfaces"] = serde_json::Value::Array(choices);
     Some(active)
+}
+
+// ---------------------------------------------------------------------------
+// Windows: netstat for streams, Get-NetAdapterStatistics for counters.
+// Both are spawned at most a few times per second (cached); parsing is pure
+// and unit-tested on every platform.
+// ---------------------------------------------------------------------------
+
+#[cfg(any(windows, test))]
+fn parse_netstat(raw: &str, port: u16) -> Vec<String> {
+    let mut list = Vec::new();
+    for line in raw.lines() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        // Proto  Local Address  Foreign Address  State  PID
+        if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("tcp") {
+            continue;
+        }
+        if !fields[3].eq_ignore_ascii_case("established") {
+            continue;
+        }
+        let local_port = fields[1]
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok());
+        if local_port == Some(port) {
+            list.push(format!("{}->{}#{}", fields[1], fields[2], fields[4]));
+        }
+    }
+    list
+}
+
+#[cfg(any(windows, test))]
+fn parse_windows_interfaces(raw: &str) -> Option<serde_json::Value> {
+    let root: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let primary = root.get("primary").and_then(|v| v.as_str());
+    let stats = root.get("stats")?.as_array()?;
+    let number = |item: &serde_json::Value, key: &str| -> u64 {
+        item.get(key)
+            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+            .unwrap_or(0)
+    };
+    let mut choices = Vec::new();
+    for item in stats {
+        let Some(name) = item.get("Name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if name.to_ascii_lowercase().contains("loopback") {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        let label = if lower.contains("wi-fi") || lower.contains("wireless") || lower.contains("wlan") {
+            "Wi-Fi"
+        } else if lower.contains("ethernet") {
+            "Ethernet"
+        } else {
+            name
+        };
+        let packets = number(item, "ReceivedUnicastPackets")
+            + number(item, "ReceivedMulticastPackets")
+            + number(item, "SentUnicastPackets")
+            + number(item, "SentMulticastPackets");
+        choices.push(serde_json::json!({
+            "name": name,
+            "label": label,
+            "primary": Some(name) == primary,
+            "rx": number(item, "ReceivedBytes"),
+            "tx": number(item, "SentBytes"),
+            "packets": packets,
+            "dropped": number(item, "ReceivedDiscardedPackets") + number(item, "OutboundDiscardedPackets"),
+        }));
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    // Primary first; otherwise keep the adapter with the most traffic first
+    // so Usage still works before a default route exists.
+    choices.sort_by(|a, b| {
+        let primary_rank = |item: &serde_json::Value| item["primary"] != true;
+        primary_rank(a).cmp(&primary_rank(b)).then_with(|| {
+            let total = |item: &serde_json::Value| {
+                item["rx"].as_u64().unwrap_or(0) + item["tx"].as_u64().unwrap_or(0)
+            };
+            total(b).cmp(&total(a))
+        })
+    });
+    let mut active = choices.first()?.clone();
+    active["interfaces"] = serde_json::Value::Array(choices);
+    Some(active)
+}
+
+#[cfg(windows)]
+fn run_hidden(program: &str, args: &[&str]) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new(program)
+        .args(args)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(windows)]
+pub fn streams(port: u16) -> Option<Vec<String>> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, u16, Vec<String>)>> = Mutex::new(None);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, cached_port, list)) = cache.as_ref() {
+            if *cached_port == port && at.elapsed() < Duration::from_millis(500) {
+                return Some(list.clone());
+            }
+        }
+    }
+    let raw = run_hidden("netstat", &["-ano", "-p", "TCP"])?;
+    let list = parse_netstat(&raw, port);
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((Instant::now(), port, list.clone()));
+    }
+    Some(list)
+}
+
+#[cfg(windows)]
+pub fn interfaces() -> Option<serde_json::Value> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::new(None);
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, value)) = cache.as_ref() {
+            if at.elapsed() < Duration::from_millis(700) {
+                return Some(value.clone());
+            }
+        }
+    }
+    const SCRIPT: &str = "$stats=@(Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes,ReceivedUnicastPackets,ReceivedMulticastPackets,SentUnicastPackets,SentMulticastPackets,ReceivedDiscardedPackets,OutboundDiscardedPackets); $primary=(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric,InterfaceMetric | Select-Object -First 1).InterfaceAlias; [pscustomobject]@{primary=$primary;stats=$stats} | ConvertTo-Json -Compress -Depth 3";
+    let raw = run_hidden(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
+    )?;
+    let value = parse_windows_interfaces(&raw)?;
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((Instant::now(), value.clone()));
+    }
+    Some(value)
 }
 
 // DNS echoes from Cloudflare via the configured SOCKS UDP relay. No direct fallback.
@@ -213,5 +358,44 @@ mod tests {
         fixture.join().unwrap();
         assert!(!result[4]);
         assert_eq!(result.iter().filter(|ok| **ok).count(), 9);
+    }
+}
+
+#[cfg(test)]
+mod windows_parse_tests {
+    use super::*;
+
+    #[test]
+    fn netstat_counts_only_established_local_proxy_streams() {
+        let raw = "\
+Active Connections\n\
+  Proto  Local Address          Foreign Address        State           PID\n\
+  TCP    127.0.0.1:19050        127.0.0.1:51001        ESTABLISHED     4242\n\
+  TCP    127.0.0.1:19050        127.0.0.1:51002        TIME_WAIT       4242\n\
+  TCP    [::1]:19050            [::1]:51003            ESTABLISHED     4242\n\
+  TCP    192.168.1.5:51004      1.2.3.4:443            ESTABLISHED     99\n\
+  UDP    127.0.0.1:19050        *:*                                    4242\n";
+        let streams = parse_netstat(raw, 19050);
+        assert_eq!(streams.len(), 2);
+        assert!(streams[0].contains("51001"));
+        assert!(parse_netstat(raw, 9050).is_empty());
+    }
+
+    #[test]
+    fn adapter_statistics_pick_primary_and_sum_packets() {
+        let raw = r#"{"primary":"Wi-Fi","stats":[
+          {"Name":"Ethernet","ReceivedBytes":100,"SentBytes":50,"ReceivedUnicastPackets":1,"SentUnicastPackets":2},
+          {"Name":"Wi-Fi","ReceivedBytes":1000,"SentBytes":500,"ReceivedUnicastPackets":10,"ReceivedMulticastPackets":3,"SentUnicastPackets":7,"SentMulticastPackets":1,"ReceivedDiscardedPackets":2,"OutboundDiscardedPackets":1},
+          {"Name":"Loopback Pseudo-Interface 1","ReceivedBytes":99999,"SentBytes":99999}
+        ]}"#;
+        let value = parse_windows_interfaces(raw).unwrap();
+        assert_eq!(value["name"], "Wi-Fi");
+        assert_eq!(value["label"], "Wi-Fi");
+        assert_eq!(value["rx"], 1000);
+        assert_eq!(value["packets"], 21);
+        assert_eq!(value["dropped"], 3);
+        assert_eq!(value["interfaces"].as_array().unwrap().len(), 2);
+        assert!(parse_windows_interfaces("not json").is_none());
+        assert!(parse_windows_interfaces(r#"{"primary":null,"stats":[]}"#).is_none());
     }
 }

@@ -77,7 +77,7 @@ impl ShareManager {
         }
     }
 
-    async fn stop(&self) -> bool {
+    pub(crate) async fn stop(&self) -> bool {
         let mut runtime = self.inner.lock().await;
         let was_active = runtime.active;
         runtime.stop().await;

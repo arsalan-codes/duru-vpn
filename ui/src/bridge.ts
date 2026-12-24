@@ -1,4 +1,5 @@
 import { desktopCounters } from "./traffic";
+import { normalizePlatform, trafficPausedFrom } from "./platform";
 import { version as appVersion } from "../package.json";
 import type {
   BridgeEntry,
@@ -35,6 +36,8 @@ export interface Backend {
   bridgesProbe(): Promise<BridgeReport>;
   bridgesUpdate(): Promise<BridgeReport>;
   installedApps(): Promise<InstalledAppsResponse>;
+  pauseVpn(): Promise<void>;
+  resumeVpn(): Promise<void>;
   shareStatus(): Promise<ShareStatus>;
 }
 
@@ -55,7 +58,7 @@ export async function native<T>(
   args: Record<string, unknown> = {},
 ): Promise<T> {
   if (!isTauri)
-    throw Error("Open Duru VPN on Android or Linux to use this feature.");
+    throw Error("Open Duru VPN on Android, Linux or Windows to use this feature.");
   return call<T>(command, args);
 }
 
@@ -110,8 +113,12 @@ const tauriBackend: Backend = {
   async getState(includeLogs = false) {
     const epoch = attachEpoch;
     const state = await call<UiState>("get_state", { includeLogs });
+    state.platform = normalizePlatform(state.platform, state.mobile);
+    state.mobile = state.platform === "android";
+    state.settings = { ...state.settings, bypass_processes: state.settings.bypass_processes ?? [] };
     mobileKnown = state.mobile;
     if (!state.mobile) {
+      state.trafficPaused = trafficPausedFrom(state.snapshot, state.trafficPaused);
       state.network = desktopCounters(state.network, state.snapshot?.tun, performance.now());
       return state;
     }
@@ -210,6 +217,10 @@ const tauriBackend: Backend = {
   bridgesProbe: () => call<BridgeReport>("bridges_probe"),
   bridgesUpdate: () => call<BridgeReport>("bridges_update"),
   installedApps: () => call<InstalledAppsResponse>("list_installed_apps"),
+  // Desktop pause/resume goes through the same vpn_control command; the
+  // backend writes/removes the pause flag the engine polls.
+  pauseVpn: async () => { await call("vpn_control", { action: "pause" }); },
+  resumeVpn: async () => { await call("vpn_control", { action: "resume" }); },
   shareStatus: () => call<ShareStatus>("share_status"),
 };
 
@@ -360,6 +371,7 @@ const defaultSettings: Settings = {
   bypass_enabled: true,
   bypass_lan: true,
   bypass: [],
+  bypass_processes: [],
   bypass_apps: [],
   bypass_services: [],
   bypass_mode: "exclude",
@@ -410,6 +422,7 @@ const iso = (epoch: number) => new Date(epoch * 1000).toISOString();
 
 let mockSettings: Settings = { ...defaultSettings };
 let mockRunning = false;
+let mockPaused = false;
 let mockBooting = false;
 let mockBootAt: number | null = null;
 let mockStartedAt = 0;
@@ -509,6 +522,7 @@ function mockSnapshot(): Snapshot | null {
     bootstrap_ready: !mockBooting,
     blocked: false,
     blocked_reason: null,
+    paused: mockPaused,
     mode: mockSettings.connect_mode,
     backend: mockSettings.backend === "auto" ? "tor" : mockSettings.backend,
     aether_mode: mockSettings.backend === "aether" ? mockSettings.aether_mode : mockSettings.backend === "chain" ? mockSettings.chain.join(" → ") : null,
@@ -578,6 +592,8 @@ function mockState(): UiState {
     binary_path: "target/debug/duru-vpn",
     demo: true,
     mobile: false,
+    platform: "linux",
+    trafficPaused: mockRunning && mockPaused,
   };
 }
 
@@ -615,6 +631,7 @@ const mockBackend: Backend = {
   async stopEngine() {
     if (!mockRunning) return;
     mockRunning = false;
+    mockPaused = false;
     mockBooting = false;
     mockBootAt = null;
     pushLog("duru-vpn-ui: engine stopped");
@@ -685,6 +702,8 @@ const mockBackend: Backend = {
       ],
     };
   },
+  async pauseVpn() { if (mockRunning) mockPaused = true; },
+  async resumeVpn() { mockPaused = false; },
   async shareStatus() {
     return {
       active: Boolean(mockSettings.share_enabled && mockRunning && !mockBooting),

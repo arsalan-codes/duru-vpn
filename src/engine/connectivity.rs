@@ -88,6 +88,10 @@ pub(super) async fn run_with_link(
     if cfg.tun.enabled {
         cfg.parked_tun = Some(Arc::default());
     }
+    // Desktop Pause flag-file watcher for the whole session (all
+    // engines, chains and Auto candidates share the published state).
+    // The initial state is read synchronously inside watch().
+    let _pause_guard = super::pause::watch(cfg.pause_file_path());
     let result = supervise(&cfg, link, shutdown, |attempt, stop| {
         super::attempt(attempt, async move {
             let _ = stop.await;
@@ -123,6 +127,7 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
         updated_at: unix_now(),
         bootstrap_fraction: 0.,
         bootstrap_ready: false,
+        paused: super::pause::is_paused(),
         blocked: false,
         blocked_reason: None,
         mode: cfg.tor.connect_mode,

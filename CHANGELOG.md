@@ -1,5 +1,20 @@
 # Duru VPN changelog
 
+## [0.9.7-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.7-1) · 2026-12-25
+
+### Windows desktop parity
+
+- Windows is no longer a local-proxy preview: the portable ZIP bundles every engine — Tor with lyrebird bridges (obfs4/WebTunnel/Snowflake), Aether, Psiphon, Proton VPN, Xray/sing-box subscriptions, experimental Lantern and custom chains — plus `wintun.dll` and a license file for each bundled component.
+- **System Tunnel** routes the whole device through a Wintun adapter via sing-box. Windows asks for administrator approval when the tunnel starts; declining keeps local proxy mode. The first connection may also show a Windows Firewall prompt for the bundled engines.
+- **Pause/Resume** blocks tunneled traffic while keeping the session and engine warm, the app lives in the **system tray** when the window closes, and **per-process bypass** excludes chosen processes from the System Tunnel.
+
+### Downloads
+
+- Android 8+ arm64-v8a APK, version code 24.
+- Arch Linux x86_64 package.
+- Windows 10/11 x64 portable ZIP (unsigned) with its own SHA256 file.
+- Verify the Android and Linux downloads with SHA256SUMS.
+
 ## [0.9.6-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.6-1) · 2026-12-24
 
 ### Lantern on Android

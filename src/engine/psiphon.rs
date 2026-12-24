@@ -73,7 +73,7 @@ fn sanitize_core_line(line: &str) -> Option<String> {
 
 /// Drain a core output stream into the Duru log (bounded) and remember the
 /// last meaningful line so startup errors can quote the real cause.
-async fn capture_core_output(
+pub(super) async fn capture_core_output(
     stream: impl tokio::io::AsyncRead + Unpin,
     name: &'static str,
     last_line: Arc<std::sync::Mutex<Option<String>>>,
@@ -98,7 +98,7 @@ async fn capture_core_output(
     }
 }
 
-fn core_detail(last_line: &std::sync::Mutex<Option<String>>) -> String {
+pub(super) fn core_detail(last_line: &std::sync::Mutex<Option<String>>) -> String {
     match last_line.lock().unwrap().as_deref() {
         Some(line) => format!(" — core said: {line}"),
         None => String::new(),
@@ -282,7 +282,7 @@ fn load_profile(cfg: &Config) -> Result<Profile> {
     Profile::new(&config.to_string(), server_list)
 }
 
-fn find_binary(cfg: &Config) -> Result<PathBuf> {
+pub(super) fn find_binary(cfg: &Config) -> Result<PathBuf> {
     let explicit = cfg
         .engine
         .psiphon_binary
@@ -304,13 +304,17 @@ fn find_binary(cfg: &Config) -> Result<PathBuf> {
     }
     if let Ok(executable) = std::env::current_exe() {
         if let Some(dir) = executable.parent() {
+            // Windows bundles the sidecar next to duru-vpn.exe.
+            candidates.push(dir.join("duru-vpn-psiphon.exe"));
+            candidates.push(dir.join("duru-vpn-psiphon"));
             candidates.push(dir.join("../lib/duru-vpn/duru-vpn-psiphon"));
         }
-        candidates.extend(
-            executable
-                .ancestors()
-                .map(|dir| dir.join("target/psiphon/duru-vpn-psiphon")),
-        );
+        candidates.extend(executable.ancestors().flat_map(|dir| {
+            [
+                dir.join("target/psiphon/duru-vpn-psiphon.exe"),
+                dir.join("target/psiphon/duru-vpn-psiphon"),
+            ]
+        }));
     }
     for path in [
         "/usr/lib/duru-vpn/duru-vpn-psiphon",
@@ -340,10 +344,12 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     let executable = find_binary(&cfg)?;
     let listen = cfg.socks.listen;
     std::net::TcpListener::bind(listen).context("the Psiphon SOCKS port is already in use")?;
+    // Sidecar on a private port; the public port is the Pause front relay.
+    let internal = super::pause::internal_addr(listen)?;
     let mut command = Command::new(executable);
     command
         .arg("-port")
-        .arg(listen.port().to_string())
+        .arg(internal.port().to_string())
         .arg("-data")
         .arg(cfg.paths.data_dir.join("psiphon"));
     if let Some(proxy) = cfg.upstream {
@@ -355,7 +361,7 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
         tun::inherit_net_admin(&mut command);
     }
 
-    supervise(cfg, command, profile, shutdown, None).await
+    supervise(cfg, command, profile, shutdown, None, internal).await
 }
 
 pub(super) enum Monitor {
@@ -363,12 +369,18 @@ pub(super) enum Monitor {
     Proton(String),
 }
 
+/// Supervise a sidecar core. The core itself listens on `internal`
+/// (private loopback); once it is verified, this binds the public SOCKS
+/// port with the Pause-aware front relay ([`super::pause::serve_front`])
+/// so desktop Pause can gate every sidecar engine, and the TUN
+/// front-ends forward into that same gated port.
 pub(super) async fn supervise(
     cfg: Config,
     mut command: Command,
     profile: Vec<u8>,
     shutdown: impl Future<Output = ()>,
     monitor: Option<Monitor>,
+    internal: std::net::SocketAddr,
 ) -> Result<()> {
     let started = std::time::Instant::now();
     let name = cfg.engine.backend.as_str();
@@ -430,6 +442,7 @@ pub(super) async fn supervise(
 
     tokio::pin!(shutdown);
     let mut tunnel = None;
+    let mut front: Option<tokio::task::JoinHandle<Result<()>>> = None;
     let outcome = async {
         // Keep profile transfer and the readiness wait covered by shutdown,
         // including a sidecar that exits before reading stdin.
@@ -439,21 +452,21 @@ pub(super) async fn supervise(
                 .await
                 .context("could not send the provider profile to provider")?;
             drop(stdin);
-            wait_for_socks(listen, &online).await;
+            wait_for_socks(internal, &online).await;
             if name == "lantern" {
                 // SOCKS is open but Smart Location may need a while to
                 // carry traffic; retry the probe instead of discarding a
                 // healthy core. The outer startup deadline still applies.
                 let deadline = tokio::time::Instant::now() + LANTERN_TUNNEL_CHECK_TIMEOUT;
                 loop {
-                    match super::proxy::check_tunnel(listen).await {
+                    match super::proxy::check_tunnel(internal).await {
                         Ok(()) => break,
                         Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
                         Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
                     }
                 }
             } else if proxy {
-                super::proxy::check_tunnel(listen).await?;
+                super::proxy::check_tunnel(internal).await?;
             }
             Ok::<_, anyhow::Error>(())
         };
@@ -484,6 +497,16 @@ pub(super) async fn supervise(
                 }
             }
         }
+        // Core verified on its private port; now own the public SOCKS
+        // port with the Pause front relay, before TUN forwards into it.
+        let listener = tokio::net::TcpListener::bind(listen)
+            .await
+            .with_context(|| format!("the {name} SOCKS port {listen} is already in use"))?;
+        front = Some(tokio::spawn(super::pause::serve_front(
+            listener,
+            internal,
+            super::pause::receiver(),
+        )));
         if cfg.tun.enabled {
             let handle = tokio::select! {
                 biased;
@@ -519,9 +542,18 @@ pub(super) async fn supervise(
                 }
             } => bail!("Repeated server health checks failed"),
             exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
+            result = async {
+                match &mut front {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            } => bail!("{name} SOCKS front relay stopped: {result:?}"),
         }
     }
     .await;
+    if let Some(front) = front.take() {
+        front.abort();
+    }
 
     if outcome.is_err() && !cfg.tun.enabled {
         if let Some(Monitor::Proton(peer)) = &monitor {
@@ -574,6 +606,7 @@ async fn publish(
                 0.0
             },
             bootstrap_ready: ready,
+            paused: super::pause::is_paused(),
             blocked: false,
             blocked_reason: None,
             mode: cfg.tor.connect_mode,

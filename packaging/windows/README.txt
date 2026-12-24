@@ -1,23 +1,56 @@
-Duru VPN 0.9.6 for Windows 10/11 x64 - portable preview
+Duru VPN 0.9.7 for Windows 10/11 x64 - portable
 
-Extract the entire ZIP into a private folder. Launch duru-vpn-ui.exe.
-Microsoft Edge WebView2 Runtime is required. This preview is unsigned.
+Extract the entire ZIP into a private folder and keep all files together;
+the engines (aether.exe, duru-vpn-psiphon.exe, lantern.exe, xray.exe,
+sing-box.exe), the lyrebird.exe bridge helper and wintun.dll must stay next
+to duru-vpn.exe. Launch duru-vpn-ui.exe. Microsoft Edge WebView2 Runtime is
+required. This build is unsigned, so SmartScreen may ask before first run.
 
-Choose Subscriptions in Settings > Connection Mode to paste an HTTPS
-subscription or import a file. Xray, sing-box and experimental Lantern
-are bundled. Direct Tor is also available. Connect and wait for Ready.
-Lantern's first connection can take several minutes while it fetches
-its configuration; later connections reuse the cached configuration.
+Windows now has the same engines and features as Linux and Android:
+Auto route selection, Tor (with obfs4/WebTunnel/Snowflake bridges via the
+bundled lyrebird), Aether (Cloudflare WARP), Psiphon, Proton VPN,
+Subscriptions (Xray/sing-box), experimental Lantern, and custom chains.
+Lantern's first connection can take several minutes while it fetches its
+configuration; later connections reuse the cached configuration.
 
-Configure your browser or application to use SOCKS5 at 127.0.0.1:19050.
-For Firefox, use Network Settings > Manual proxy configuration > SOCKS v5
-and enable Proxy DNS when using SOCKS v5. Restore your previous settings
-when finished. Only applications configured for this proxy use the tunnel.
-This preview does not install a VPN driver, change system routing or offer
-a system kill switch. Other engines and bridge helpers are not bundled.
+System Tunnel (device-wide routing)
+-----------------------------------
+Enable System Tunnel in Settings to route all applications through the
+VPN, not just proxy-aware ones. Duru VPN creates a Wintun network adapter
+through sing-box, so Windows asks for administrator approval (UAC) when
+the tunnel starts; approve it to continue. The adapter and routes are
+removed when you disconnect. If you decline the prompt, Duru VPN stays in
+local proxy mode instead.
+
+The first connection may also trigger a Windows Defender Firewall prompt
+for duru-vpn.exe or one of the bundled engines. Allow access on private
+(and, if you use untrusted networks, public) networks, otherwise engines
+cannot reach their servers.
+
+Pause, tray and per-process bypass
+----------------------------------
+Pause blocks tunneled traffic while keeping the session and engine warm;
+Resume reconnects quickly on the same route. Closing the window keeps
+Duru VPN running in the system tray; use the tray icon to pause, resume,
+disconnect or quit. In Settings > Bypass you can exclude individual
+processes (for example a game or a work app) from the System Tunnel;
+excluded processes use your normal connection and can reveal your IP.
+
+Local proxy mode
+----------------
+Without System Tunnel, configure your browser or application to use
+SOCKS5 at 127.0.0.1:19050. For Firefox, use Network Settings > Manual
+proxy configuration > SOCKS v5 and enable Proxy DNS when using SOCKS v5.
+Only applications configured for this proxy use the tunnel; other traffic
+stays direct.
 
 Source and license information
 https://github.com/arsalan-codes/duru-vpn
 https://github.com/XTLS/Xray-core/tree/v26.11.9
 https://github.com/SagerNet/sing-box/tree/v1.14.10
 https://github.com/getlantern/radiance
+https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.44
+https://dist.torproject.org/torbrowser/16.0.4/ (lyrebird, Tor expert bundle)
+https://www.wintun.net/ (Wintun 0.14.1)
+License texts for every bundled component are in the LICENSE.* files in
+this folder.

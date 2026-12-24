@@ -1,7 +1,7 @@
 import { readPreference, savePreference } from "./privacy";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConnectionSounds } from "./sounds";
-import { native, backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
+import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
 
 import { useAutomaticFeedback } from "./components/Services";
 import { Titlebar } from "./components/Titlebar";
@@ -178,7 +178,8 @@ export default function App() {
   async function controlVpn(action: "pause" | "resume") {
     stateEpoch.current++;
     try {
-      await native("vpn_control", { action });
+      if (action === "pause") await backend.pauseVpn();
+      else await backend.resumeVpn();
     } catch (error) {
       showToast("error", errorText(error));
     } finally {

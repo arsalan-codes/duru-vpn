@@ -1,0 +1,130 @@
+import type { Platform, Snapshot } from "./types";
+
+/**
+ * Runtime platform handling. The backend reports `platform`; older backends
+ * only sent the `mobile` boolean, so fall back to android/linux from that.
+ * Windows must never be inferred from a build-time flag again.
+ */
+export function normalizePlatform(
+  raw: unknown,
+  mobile: boolean | undefined,
+): Platform {
+  if (raw === "android" || raw === "linux" || raw === "windows") return raw;
+  return mobile ? "android" : "linux";
+}
+
+export function isDesktop(platform: Platform): boolean {
+  return platform !== "android";
+}
+
+export function platformLabel(platform: Platform): string {
+  return platform === "android"
+    ? "Android"
+    : platform === "windows"
+      ? "Windows"
+      : "Linux";
+}
+
+/**
+ * Manual pause as the UI should show it. The engine snapshot's `paused`
+ * field wins when present; older engines omit it, so fall back to the
+ * pause flag the desktop backend reports through `trafficPaused`.
+ */
+export function trafficPausedFrom(
+  snapshot: Pick<Snapshot, "paused" | "state"> | null | undefined,
+  backendPaused: boolean | undefined,
+): boolean {
+  if (typeof snapshot?.paused === "boolean") return snapshot.paused;
+  return Boolean(backendPaused);
+}
+
+/** Normalize one per-process bypass entry: basename only, no paths. */
+export function normalizeProcessName(raw: string): string {
+  const trimmed = raw.trim().replace(/^"+|"+$/g, "");
+  const base = trimmed.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return base.trim();
+}
+
+export function validProcessName(raw: string): boolean {
+  const name = normalizeProcessName(raw);
+  return (
+    name.length > 0 &&
+    name.length <= 128 &&
+    !/[\s\x00-\x1f\x7f]/.test(name) &&
+    name !== "." &&
+    name !== ".."
+  );
+}
+
+/** Dedupe (case-insensitively, Windows-style) keeping the first spelling. */
+export function normalizeProcesses(list: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of list) {
+    const name = normalizeProcessName(item);
+    const key = name.toLowerCase();
+    if (!validProcessName(name) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+export function addProcess(list: readonly string[], raw: string): string[] {
+  return normalizeProcesses([...list, raw]);
+}
+
+export function removeProcess(list: readonly string[], raw: string): string[] {
+  const key = normalizeProcessName(raw).toLowerCase();
+  return normalizeProcesses(list).filter(
+    (name) => name.toLowerCase() !== key,
+  );
+}
+
+/** Copy for the updater, per platform. Windows updates are a portable ZIP. */
+export function updateCopy(platform: Platform): {
+  installing: string;
+  done: string;
+  hint: string;
+  action: string;
+  finished: string;
+} {
+  if (platform === "android") {
+    return {
+      installing: "Opening the Android installer",
+      done: "Installer opened",
+      hint: "Android will ask you to approve the APK.",
+      action: "Download and install",
+      finished: "Follow the Android installer to finish the update.",
+    };
+  }
+  if (platform === "windows") {
+    return {
+      installing: "Preparing the portable ZIP",
+      done: "Update downloaded",
+      hint: "Windows updates ship as a portable ZIP: download it, disconnect, then extract it over your current Duru VPN folder.",
+      action: "Download portable ZIP",
+      finished:
+        "Extract the downloaded ZIP over your current Duru VPN folder, then restart Duru VPN.",
+    };
+  }
+  return {
+    installing: "Installing with pacman",
+    done: "Update installed",
+    hint: "In-app install requires Arch Linux, polkit and administrator approval. On other distributions, download the package or archive from the Releases page instead.",
+    action: "Download and install",
+    finished: "Installed. Restart Duru VPN to use the new version.",
+  };
+}
+
+/** Loss tab explanation when the current exit cannot carry UDP probes. */
+export function lossUnavailableMessage(exitEngine: string | undefined): string {
+  if (!exitEngine || exitEngine === "auto") {
+    return "UDP loss testing needs an Aether or Proton exit. Auto is not on one right now — connect, or choose Aether or Proton VPN in Connection Mode.";
+  }
+  const label =
+    exitEngine === "proton"
+      ? "Proton VPN"
+      : exitEngine.charAt(0).toUpperCase() + exitEngine.slice(1);
+  return `UDP loss testing needs an Aether or Proton exit; ${label} does not carry the UDP probes. Choose Aether or Proton VPN in Connection Mode to run it.`;
+}

@@ -105,6 +105,8 @@ kill_switch = true
 # just the selected apps. The App Bypass picker edits these automatically.
 # bypass_mode = "exclude"
 # bypass_apps = ["com.example.app"]
+# Desktop per-process bypass (Windows System Tunnel):
+# bypass_processes = ["firefox.exe"]
 
 [bridges]
 # Route through obfs4 / WebTunnel / Snowflake bridges when Tor is blocked.
@@ -152,6 +154,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Runtime platform for the webview: "android" | "linux" | "windows".
+fn platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Types shared with the web view
 // ---------------------------------------------------------------------------
@@ -171,6 +184,9 @@ struct Snapshot {
     blocked: bool,
     #[serde(default)]
     blocked_reason: Option<String>,
+    /// Manual pause reported by the engine; absent on older engines.
+    #[serde(default)]
+    paused: Option<bool>,
     mode: String,
     #[serde(default)]
     backend: String,
@@ -257,6 +273,8 @@ struct Settings {
     tun_dns_addr: String,
     #[serde(default)]
     bypass: Vec<String>,
+    #[serde(default)]
+    bypass_processes: Vec<String>,
     #[serde(default)]
     bypass_services: Vec<String>,
     #[serde(default)]
@@ -399,6 +417,7 @@ impl Default for Settings {
             tun_dns: "virtual".into(),
             tun_dns_addr: "8.8.8.8".into(),
             bypass: Vec::new(),
+            bypass_processes: Vec::new(),
             bypass_apps: Vec::new(),
             bypass_services: Vec::new(),
             bypass_mode: default_bypass_mode(),
@@ -460,6 +479,9 @@ struct UiState {
     binary_path: Option<String>,
     demo: bool,
     mobile: bool,
+    platform: &'static str,
+    #[serde(rename = "trafficPaused")]
+    traffic_paused: bool,
     network: Option<serde_json::Value>,
     streams: Option<Vec<String>>,
 }
@@ -632,6 +654,31 @@ fn load_config_info() -> ConfigInfo {
     }
 }
 
+/// Basename-only, deduped (case-insensitively) process names.
+fn normalize_processes(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in list {
+        let name = raw
+            .trim()
+            .trim_matches('"')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        if name.is_empty()
+            || name.len() > 128
+            || name.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            continue;
+        }
+        out.push(name);
+    }
+    out
+}
+
 fn settings_from(value: Option<&toml::Value>) -> Settings {
     let mut settings = Settings::default();
     let Some(root) = value else {
@@ -775,6 +822,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
         let list = |key: &str| tun.get(key).and_then(toml::Value::as_array).into_iter().flatten()
             .filter_map(toml::Value::as_str).map(str::to_owned).collect::<Vec<_>>();
         settings.bypass = list("bypass");
+        settings.bypass_processes = normalize_processes(list("bypass_processes"));
         settings.bypass_services = list("bypass_services");
         settings.ip_leak_protection = tun.get("ip_leak_protection").and_then(toml::Value::as_bool).unwrap_or(true);
         settings.bypass_enabled = tun.get("bypass_enabled").and_then(toml::Value::as_bool).unwrap_or(true);
@@ -926,6 +974,78 @@ fn current_status_path() -> PathBuf {
         .and_then(|path| fs::read_to_string(path).ok())
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
     status_path_from(value.as_ref())
+}
+
+// ---------------------------------------------------------------------------
+// Desktop pause (pause.flag polled by the engine)
+// ---------------------------------------------------------------------------
+
+/// Pause flag locations, in priority order. The engine polls
+/// `<data_dir>/pause.flag`; the status file's directory is written too so
+/// both stay in sync whichever the running engine watches. Writing is
+/// best-effort per location and only fails if none could be written.
+#[cfg(not(target_os = "android"))]
+fn pause_flag_paths() -> Vec<PathBuf> {
+    let data_dir = load_engine_config()
+        .map(|cfg| cfg.paths.data_dir)
+        .unwrap_or_else(|_| duru_vpn::config::Paths::default().data_dir);
+    let mut paths = vec![data_dir.join("pause.flag")];
+    if let Some(dir) = current_status_path().parent() {
+        let status_flag = dir.join("pause.flag");
+        if !paths.contains(&status_flag) {
+            paths.push(status_flag);
+        }
+    }
+    paths
+}
+
+#[cfg(not(target_os = "android"))]
+fn pause_flag_present() -> bool {
+    pause_flag_paths().iter().any(|path| path.is_file())
+}
+
+#[cfg(not(target_os = "android"))]
+fn set_paused(paused: bool) -> Result<(), String> {
+    let paths = pause_flag_paths();
+    if paused {
+        let mut last_error = None;
+        let mut written = 0;
+        for path in &paths {
+            let result = path
+                .parent()
+                .map(|dir| fs::create_dir_all(dir))
+                .transpose()
+                .and_then(|_| fs::write(path, b"paused\n"));
+            match result {
+                Ok(()) => written += 1,
+                Err(err) => last_error = Some(format!("{}: {err}", path.display())),
+            }
+        }
+        if written == 0 {
+            return Err(format!(
+                "could not write the pause flag ({})",
+                last_error.unwrap_or_else(|| "no location available".to_owned())
+            ));
+        }
+        Ok(())
+    } else {
+        for path in &paths {
+            match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(format!("could not remove {}: {err}", path.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A fresh start/stop must never inherit a stale pause.
+#[cfg(not(target_os = "android"))]
+fn clear_pause_flag() {
+    let _ = set_paused(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1089,6 +1209,7 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         "cannot find the duru-vpn binary; build it with `cargo build --release`".to_owned()
     })?;
 
+    clear_pause_flag();
     let mut command = Command::new(&binary);
     #[cfg(windows)]
     {
@@ -1143,6 +1264,7 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         child.wait().map_err(|e| e.to_string())?;
         let _ = fs::remove_file(current_status_path());
     }
+    clear_pause_flag();
     Ok(())
 }
 
@@ -1181,6 +1303,9 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         Ok(())
     })();
     lock(inner).stopping = false;
+    if result.is_ok() {
+        clear_pause_flag();
+    }
     result
 }
 
@@ -1345,6 +1470,13 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         Vec::new()
     };
 
+    // Engine-reported pause wins; the flag covers older engines and the
+    // moment before the engine's next status publish.
+    let traffic_paused = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.paused.unwrap_or_else(pause_flag_present))
+        .unwrap_or(false);
+
     Ok(UiState {
         engine: engine.to_owned(),
         managed,
@@ -1357,7 +1489,9 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         version: env!("CARGO_PKG_VERSION").to_owned(),
         binary_path: find_binary().map(|path| path.display().to_string()),
         demo: false,
-        mobile: cfg!(target_os = "android"),
+        mobile: false,
+        platform: platform(),
+        traffic_paused,
         network: network::interfaces(),
     })
 }
@@ -1543,6 +1677,12 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
         tun["bypass_enabled"] = value(settings.bypass_enabled);
         tun["bypass_lan"] = value(settings.bypass_lan);
         tun["bypass"] = value(settings.bypass.iter().map(String::as_str).collect::<toml_edit::Array>());
+        // Only write the key when used (or already present), so saving
+        // unrelated settings never depends on engine support for it.
+        let bypass_processes = normalize_processes(settings.bypass_processes.clone());
+        if !bypass_processes.is_empty() || tun.contains_key("bypass_processes") {
+            tun["bypass_processes"] = value(bypass_processes.iter().map(String::as_str).collect::<toml_edit::Array>());
+        }
         let bypass_apps: Vec<&str> = settings
             .bypass_apps
             .iter()
@@ -2011,8 +2151,18 @@ async fn vpn_control(app: tauri::AppHandle, action: String) -> Result<serde_json
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, action);
-        Err("the Android VPN is not available on this platform".to_owned())
+        let _ = app;
+        // Desktop pause/resume: write/remove the pause flag the engine
+        // polls, keeping the engine warm for a fast resume.
+        tauri::async_runtime::spawn_blocking(move || match action.as_str() {
+            "pause" => set_paused(true).map(|()| serde_json::json!({"paused": true})),
+            "resume" => set_paused(false).map(|()| serde_json::json!({"paused": false})),
+            // Sound preferences are stored by the webview on desktop.
+            "mute" | "unmute" => Ok(serde_json::json!({"paused": pause_flag_present()})),
+            other => Err(format!("unknown VPN control action: {other}")),
+        })
+        .await
+        .map_err(|err| format!("vpn control task failed: {err}"))?
     }
 }
 
@@ -2064,6 +2214,63 @@ async fn paste_subscription(app: tauri::AppHandle) -> Result<serde_json::Value, 
     }
 }
 
+/// Parse `tasklist /FO CSV /NH` output into process names.
+#[cfg(any(windows, test))]
+fn parse_tasklist_csv(raw: &str) -> Vec<String> {
+    raw.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let rest = line.strip_prefix('"')?;
+            let end = rest.find('"')?;
+            Some(rest[..end].to_owned())
+        })
+        .collect()
+}
+
+/// Running process names for the desktop bypass picker.
+#[cfg(not(target_os = "android"))]
+fn running_processes() -> Vec<String> {
+    #[cfg(windows)]
+    let names = {
+        use std::os::windows::process::CommandExt;
+        Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+            .output()
+            .map(|output| parse_tasklist_csv(&String::from_utf8_lossy(&output.stdout)))
+            .unwrap_or_default()
+    };
+    #[cfg(unix)]
+    let names = {
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                if !file_name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(comm) = fs::read_to_string(entry.path().join("comm")) {
+                    names.push(comm.trim().to_owned());
+                }
+            }
+        }
+        if names.is_empty() {
+            // Non-Linux unix fallback.
+            if let Ok(output) = Command::new("ps").args(["-eo", "comm="]).output() {
+                names = String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(|line| line.trim().to_owned())
+                    .collect();
+            }
+        }
+        names
+    };
+    let mut names = normalize_processes(names);
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names.truncate(1024);
+    names
+}
+
 #[tauri::command]
 async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
@@ -2073,7 +2280,15 @@ async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value,
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Ok(serde_json::json!({"apps": [], "supported": false}))
+        let apps = tauri::async_runtime::spawn_blocking(running_processes)
+            .await
+            .map_err(|err| format!("process list task failed: {err}"))?
+            .into_iter()
+            .map(|name| {
+                serde_json::json!({"package": name, "label": name, "system": false, "icon": ""})
+            })
+            .collect::<Vec<_>>();
+        Ok(serde_json::json!({"apps": apps, "supported": true}))
     }
 }
 
@@ -2168,6 +2383,89 @@ async fn maintain_bridge_cache() {
 }
 
 // ---------------------------------------------------------------------------
+// Desktop tray (Linux + Windows): close hides to tray, Quit stops the engine
+// ---------------------------------------------------------------------------
+
+#[cfg(not(target_os = "android"))]
+static TRAY_AVAILABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(target_os = "android"))]
+fn show_main_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn tray_stop_engine(app: tauri::AppHandle, quit: bool) {
+    use tauri::Manager;
+    tauri::async_runtime::spawn(async move {
+        let (inner, lifecycle) = {
+            let state = app.state::<AppState>();
+            (state.inner.clone(), state.lifecycle.clone())
+        };
+        share::manager().stop().await;
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _operation = lock(&lifecycle);
+            stop_impl(&inner)
+        })
+        .await;
+        if quit {
+            app.exit(0);
+        }
+    });
+}
+
+#[cfg(not(target_os = "android"))]
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id(app, "show", "Show Duru VPN", true, None::<&str>)?;
+    let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
+    let resume = MenuItem::with_id(app, "resume", "Resume", true, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &pause, &resume, &disconnect, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("Duru VPN")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "pause" => {
+                let _ = set_paused(true);
+            }
+            "resume" => {
+                let _ = set_paused(false);
+            }
+            "disconnect" => tray_stop_engine(app.clone(), false),
+            "quit" => tray_stop_engine(app.clone(), true),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    TRAY_AVAILABLE.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -2203,9 +2501,28 @@ pub fn run() {
             #[cfg(target_os = "android")]
             mobile::setup(app, setup_inner.clone())?;
             #[cfg(not(target_os = "android"))]
-            let _ = (app, &setup_inner);
+            {
+                let _ = &setup_inner;
+                if let Err(err) = setup_tray(app) {
+                    eprintln!("tray unavailable, close will exit normally: {err}");
+                }
+            }
             tauri::async_runtime::spawn(maintain_bridge_cache());
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(not(target_os = "android"))]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Only hide when a tray icon exists to bring the window
+                // back; otherwise closing exits as before. Quit (tray)
+                // stops the engine and exits.
+                if TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            #[cfg(target_os = "android")]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -2249,6 +2566,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasklist_csv_names_are_parsed() {
+        let raw = "\"firefox.exe\",\"1234\",\"Console\",\"1\",\"10,000 K\"\r\n\"Telegram.exe\",\"99\",\"Console\",\"1\",\"5,000 K\"\r\n";
+        assert_eq!(parse_tasklist_csv(raw), vec!["firefox.exe", "Telegram.exe"]);
+        assert!(parse_tasklist_csv("").is_empty());
+    }
 
     #[test]
     fn civil_dates_are_correct() {
@@ -2322,6 +2646,7 @@ mod tests {
             tun_dns: "over-tcp".into(),
             tun_dns_addr: "9.9.9.9".into(),
             bypass: Vec::new(),
+            bypass_processes: vec!["firefox.exe".to_owned(), "C:\\Apps\\Telegram.exe".to_owned(), "FIREFOX.EXE".to_owned()],
             bypass_apps: vec!["com.example.app".to_owned()],
             bypass_services: vec!["ChatGPT".to_owned()],
             bypass_mode: "only".to_owned(),
@@ -2375,6 +2700,8 @@ mod tests {
         assert_eq!(read.exit_country.as_deref(), Some("NL"));
         assert_eq!(parsed["tor"]["exit_country"].as_str(), Some("NL"));
         assert_eq!(read.bypass_apps, vec!["com.example.app".to_owned()]);
+        assert_eq!(read.bypass_processes, vec!["firefox.exe".to_owned(), "Telegram.exe".to_owned()]);
+        assert_eq!(parsed["tun"]["bypass_processes"].as_array().map(|a| a.len()), Some(2));
         assert_eq!(read.bypass_mode, "only");
         assert_eq!(parsed["tun"]["bypass_mode"].as_str(), Some("only"));
         assert_eq!(read.socks_listen, "127.0.0.1:19050");

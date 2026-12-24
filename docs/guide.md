@@ -43,14 +43,14 @@ A standalone release binary can also be built with plain cargo. The `custom-prot
 (cd ui/src-tauri && cargo build --release --features custom-protocol)
 ```
 
-- **Connection** lets you connect or cancel from the dashboard. While connected, tap the switch or status banner for **Reconnect**, **Disconnect** or **New connection**. Android also offers **Pause** and **Resume**. Reconnect restarts the current settings. New connection opens the route picker and keeps the previous route running until you apply a valid choice.
+- **Connection** lets you connect or cancel from the dashboard. While connected, tap the switch or status banner for **Reconnect**, **Disconnect** or **New connection**. Android, Linux and Windows offer **Pause** and **Resume**; on Windows they are also in the system-tray menu. Reconnect restarts the current settings. New connection opens the route picker and keeps the previous route running until you apply a valid choice.
 - **Settings → Service Access** checks the public pages for Google, Gemini, YouTube, ChatGPT and Claude in parallel through the active proxy. Each request has a 12-second deadline and uses no browser cookies. An HTTP response describes public web access only. Regional restrictions and account permissions still apply.
 - **Settings:** connection mode (Auto, Tor/Arti, Aether, Psiphon, Subscriptions, experimental Lantern, Proton VPN or Chain), lanes, exit country, connect mode, timeouts, attempts, prewarm, listen address, log privacy, TUN and bridges. Settings save automatically and restart a connection managed by the app. Text fields apply after you leave them. TOML comments are preserved.
 - **Appearance:** light, dark or follow-system theme with a Speedify-inspired palette, applied live and remembered on the device.
 - **Logs:** live engine output with level filters, search, follow mode and copy.
 - **Keyboard shortcuts:** Use `1`/`2`/`3` for Connection, Settings, and Logs.
 
-The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, a live dashboard, touch-sized controls and a settings menu with diagnostic logs. Platform-specific features stay different: Linux uses TUN mode, Android uses `VpnService`. `DURU_VPN_CONFIG` and `DURU_VPN_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
+The desktop window uses the same compact, phone-style shell as the Android build: a 430×860 portrait window by default (resizable between 360 and 520 px wide) with a slim frameless titlebar, a live dashboard, touch-sized controls and a settings menu with diagnostic logs. Platform-specific features stay different: Linux uses TUN mode, Windows uses a Wintun System Tunnel via sing-box, Android uses `VpnService`. `DURU_VPN_CONFIG` and `DURU_VPN_BIN` override the auto-detected configuration and engine binary. If you close the window while the engine is running, the process keeps running (useful for keeping the tunnel alive); the next launch detects it as an external engine and can still stop it from the dashboard.
 
 The app shows a slow-connection message when Arti reports a persistent blockage. The Logs tab shows the connection attempts.
 
@@ -102,7 +102,7 @@ startup_probe_limit = 0     # 0 = rank in background; no blocking probes at star
 
 **Candidates.** Duru VPN gathers bridge lines from `tor.bridges` (your own, e.g. from bridges.torproject.org or the Telegram bridge bot), from Tor Browser's built-in obfs4 and Snowflake lines (`include_builtin`), and from a **fresh online feed**: Tor Project's Moat/BridgeDB (`/moat/circumvention/settings` + `/builtin`) and, optionally, working plain relays from Onionoo. Fresh lines are validated, deduplicated, marked `fresh` in the list, capped by `max_fresh` and persisted in `data_dir/bridge-probes.json`. Moat chooses the distribution unless `bridges.fetch_country` is set. If the feed is unavailable, the working local cache remains available.
 
-**Pluggable transports.** Arti's PT manager launches external binaries: Duru VPN's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$DURU_VPN_PT_DIR`, `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`, a `pt/` directory next to the `duru-vpn` binary, then `PATH`. The Arch package ships Lyrebird at `/usr/lib/duru-vpn/pt/lyrebird`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
+**Pluggable transports.** Arti's PT manager launches external binaries: Duru VPN's bundled `lyrebird` (covers obfs4, WebTunnel, Snowflake, meek_lite in one binary) or system `obfs4proxy`, `snowflake-client` or `webtunnel-client`. Binary lookup order: `[bridges.pt_paths] <transport> = "/path"`, `$DURU_VPN_PT_DIR`, `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`, a `pt/` directory next to the `duru-vpn` binary, the binary's own directory (the Windows ZIP layout, `lyrebird.exe`), then `PATH`. The Arch package ships Lyrebird at `/usr/lib/duru-vpn/pt/lyrebird` and the Windows ZIP ships `lyrebird.exe` next to `duru-vpn.exe`, so obfs4/WebTunnel/Snowflake work out of the box without extra packages.
 
 **How ranking works.** Duru VPN starts an isolated Arti client for each bridge. Up to three tests run concurrently. Bootstrap has a configurable timeout of 15 to 300 seconds, with a default of 90 seconds. After bootstrap the client opens streams to `example.com`, `speed.cloudflare.com` and `www.torproject.org` on port 443 in parallel. Two must open within eight seconds.
 
@@ -209,6 +209,7 @@ Build the engine sidecar/toolchain binaries:
 
 ```sh
 packaging/aether/build-engine.sh host     # Linux: target/aether/release/aether (arch package installs it to /usr/lib/duru-vpn/aether)
+packaging/aether/build-engine.sh windows  # Windows host: target/aether-windows/aether.exe (x86_64-pc-windows-msvc)
 packaging/aether/build-engine.sh android  # cross-compile arm64-v8a: packaging/android/jniLibs/arm64-v8a/libaether.so (+ libc++_shared.so)
 ```
 
@@ -258,16 +259,16 @@ How it works:
 
 Security notes: the local proxy protocol itself is not encrypted between the sharing phone and nearby devices, and HTTP Basic / SOCKS5 credentials cross the local network inside the proxy handshake. Use Pair & Share only on trusted Wi-Fi or a hotspot you control, and rotate the pairing code when someone should lose access. Anyone with the QR code or pairing code can use your VPN while sharing is on. The proxied client can see the destination it requests; the sharing device does not inspect or log destinations (hostnames are forwarded to the VPN exit and target logging stays off unless `log.log_targets` is enabled).
 
-Pause on Android gates traffic through the TUN device; an explicit local proxy client such as Pair & Share stays outside that packet gate, just like the loopback SOCKS listener. Disconnect the VPN or turn Pair & Share off to stop sharing immediately.
+Pause gates tunneled traffic (Android TUN, desktop System Tunnel) while the engine stays warm; on Android, an explicit local proxy client such as Pair & Share stays outside that packet gate, just like the loopback SOCKS listener. Disconnect the VPN or turn Pair & Share off to stop sharing immediately.
 
 ## Android
 
-The Android build produces `duru-vpn-0.9.6-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android build produces `duru-vpn-0.9.7-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/duru-vpn-0.9.6-arm64-v8a.apk
+adb install -r release/duru-vpn-0.9.7-arm64-v8a.apk
 ```
 
 Open Duru VPN and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). The compact Android notification shows the route, connection status, elapsed time and VPN traffic rates. Expand it for **Pause**, **Pause 5 min** and **Disconnect**. During a pause, use **Resume** to continue early. The chart and notification measure IP packets at the VPN interface, excluding bypassed traffic, packets discarded during pause and outer tunnel overhead. Their sampling intervals can differ. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -308,12 +309,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/duru-vpn-0.9.6-1-x86_64.pkg.tar.zst
+sudo pacman -U release/duru-vpn-0.9.7-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/duru-vpn` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.6-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.7-1`).
 
 It installs `duru-vpn-ui` with a desktop launcher (search for *Duru VPN*), hicolor icons, documentation, the `duru-vpn` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/duru-vpn/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/duru-vpn/config.toml`, so the app itself runs as your user without root.
 
@@ -325,6 +326,25 @@ The package's install script grants `/usr/bin/duru-vpn` the `cap_net_admin` file
 | `release/SHA256SUMS` | checksums |
 
 The binaries are built for the current Arch `x86_64` package set and link against `gtk3`, `webkit2gtk-4.1`, `libsoup3`, `glib2`, `cairo`, `gdk-pixbuf2`, `dbus`, `openssl`, `sqlite`, `xz`, `glibc` and `libgcc`.
+
+## Windows
+
+The portable ZIP (`duru-vpn-0.9.7-1-windows-x64.zip`, unsigned, with its own `.sha256` file) has full desktop parity with Linux: every engine is bundled next to `duru-vpn.exe` — Aether (`aether.exe`), Psiphon (`duru-vpn-psiphon.exe`), Lantern (`lantern.exe`), Xray and sing-box for subscriptions, `lyrebird.exe` for Tor bridges (obfs4/WebTunnel/Snowflake/meek_lite, unmodified from the Tor Browser 16.0.4 expert bundle) and `wintun.dll` (Wintun 0.14.1) for the System Tunnel — each with its `LICENSE.*` file. Keep the extracted files together and launch `duru-vpn-ui.exe` (WebView2 required).
+
+| Engine | Windows | Linux | Android |
+| --- | --- | --- | --- |
+| Tor (Arti) + bridges | yes (lyrebird.exe) | yes (lyrebird) | yes (libLyrebird.so) |
+| Aether / Psiphon / Proton VPN | yes | yes | yes |
+| Subscriptions (Xray/sing-box) | yes | yes | yes |
+| Lantern (experimental) | yes | yes | yes |
+| Custom chains | yes | yes | yes |
+| System Tunnel | Wintun via sing-box | TUN + nftables | VpnService |
+| Pause / tray / bypass | Pause, tray, per-process | Pause, LAN/CIDR | Pause, per-app |
+
+- **System Tunnel.** Enable it in Settings for device-wide routing. Duru VPN starts sing-box with a TUN inbound on a Wintun adapter, so Windows shows a UAC administrator prompt when the tunnel starts; declining keeps local proxy mode (SOCKS5 at `127.0.0.1:19050`). The adapter and routes are removed on disconnect. The first connection may also trigger a Windows Defender Firewall prompt for `duru-vpn.exe` or a bundled engine — allow it, or engines cannot reach their servers.
+- **Pause and tray.** Pause blocks tunneled traffic while the session and engine stay warm; Resume reconnects quickly on the same route. Closing the window keeps Duru VPN in the system tray, where Pause/Resume, Disconnect and Quit live.
+- **Per-process bypass.** Settings → Bypass excludes chosen processes from the System Tunnel; excluded processes use the normal connection and can reveal your IP.
+- **Building the ZIP.** `.github/workflows/windows.yml` builds the core and UI, the Aether and Psiphon sidecars (`packaging/aether/build-engine.sh windows`, `packaging/psiphon/build-engine.sh windows`), then `packaging/windows/package.ps1` fetches Xray, sing-box, Wintun and lyrebird (`packaging/pt/build-windows.ps1`), builds Lantern, smoke-tests every bundled binary plus a sing-box TUN `check`, and writes the ZIP. `publish-windows.yml` verifies the expected entries before attaching it to a release.
 
 ## How it works
 
@@ -415,12 +435,12 @@ The dashboard samples established TCP connections on the local proxy. Short stre
 
 The optional download test retrieves 1 MB from speed.cloudflare.com through SOCKS. The UDP loss check sends ten DNS queries for example.com through the local UDP relay to 1.1.1.1. Missing replies can also reflect DNS filtering. Both tests run on request.
 
-Settings → Bypass accepts one Android package ID per line on Android or IP addresses and CIDRs for the Linux system tunnel. Excluded connections use the regular network. Run the statistics tests with Node 24 using `node --test ui/tests/*.mjs`.
+Settings → Bypass accepts one Android package ID per line on Android, IP addresses and CIDRs for the Linux system tunnel, or process names for the Windows System Tunnel. Excluded connections use the regular network. Run the statistics tests with Node 24 using `node --test ui/tests/*.mjs`.
 
 
 ## Experimental Lantern
 
-Build the [Radiance](https://github.com/getlantern/radiance/tree/ea33a3b5de1f) adapter with `packaging/lantern/build.sh host` (Go 1.26.12); `packaging/lantern/build.sh windows` cross-compiles `lantern.exe`, and Android packaging builds the same pinned revision with the NDK. Release packages bundle the core on Android, Linux and Windows. The `novpn` build exposes a loopback proxy to Duru. Select **Lantern** explicitly in Connection Mode. Use local proxy mode on Linux and Windows. Auto and chains do not start Lantern. The adapter requests Smart Location without an account and disables optional telemetry. Lantern receives your IP and a persistent installation identifier. Service availability and quotas are provider-controlled.
+Build the [Radiance](https://github.com/getlantern/radiance/tree/ea33a3b5de1f) adapter with `packaging/lantern/build.sh host` (Go 1.26.12); `packaging/lantern/build.sh windows` cross-compiles `lantern.exe`, and Android packaging builds the same pinned revision with the NDK. Release packages bundle the core on Android, Linux and Windows. The `novpn` build exposes a loopback proxy to Duru. Select **Lantern** explicitly in Connection Mode. It works in local proxy mode and behind the Linux/Windows System Tunnel. Auto and chains do not start Lantern. The adapter requests Smart Location without an account and disables optional telemetry. Lantern receives your IP and a persistent installation identifier. Service availability and quotas are provider-controlled.
 
 The first Lantern connection creates an anonymous user and fetches its configuration through Lantern's transports before the proxy opens; on a filtered network that can take several minutes, so Duru waits up to 15 minutes (Disconnect cancels immediately) and shows bootstrap progress. Later connections reuse the cached configuration and start in seconds. Core log lines appear in the Duru log, and a startup failure quotes the core's last message.
 

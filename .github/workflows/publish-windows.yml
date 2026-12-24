@@ -41,7 +41,7 @@ jobs:
         run: |
           file="duru-vpn-${TAG#v}-windows-x64.zip"
           unzip -tq "$file"
-          for name in duru-vpn-ui.exe duru-vpn.exe xray.exe sing-box.exe lantern.exe libcronet.dll README.txt; do
+          for name in duru-vpn-ui.exe duru-vpn.exe xray.exe sing-box.exe lantern.exe aether.exe duru-vpn-psiphon.exe lyrebird.exe wintun.dll libcronet.dll README.txt LICENSE LICENSE.xray LICENSE.sing-box LICENSE.lantern LICENSE.aether LICENSE.psiphon LICENSE.lyrebird LICENSE.wintun; do
             unzip -Z1 "$file" | grep -Fx "DuruVPN/$name"
           done
           sha256sum "$file" > "$file.sha256"

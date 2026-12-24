@@ -73,7 +73,7 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64)> {
     ensure!(cfg.socks.listen != addr, "Port busy");
     cfg.socks.listen = addr;
     cfg.tun.enabled = false;
-    let bytes = serde_json::to_vec(&config(&cfg, &node)?)?;
+    let bytes = serde_json::to_vec(&config(&cfg, &node, addr.port())?)?;
     let mut cmd = command(core(&node))?;
     #[cfg(target_os = "linux")]
     if crate::engine::tun::parked(&cfg) {

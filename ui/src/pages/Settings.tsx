@@ -13,6 +13,7 @@ import type { ThemeMode } from "../theme";
 import { themeLabel } from "../theme";
 import { AppearancePanel } from "../components/Appearance";
 import { AppBypassPanel } from "../components/AppBypass";
+import { ProcessBypassPanel } from "../components/ProcessBypass";
 import { PairSharePanel } from "../components/PairShare";
 import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
 import {
@@ -25,7 +26,6 @@ import {
   Switch,
 } from "../components/ui";
 
-const windowsProxy = import.meta.env.VITE_WINDOWS_PROXY === "1";
 const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share"];
 const modes = [
   ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
@@ -87,6 +87,7 @@ export function SettingsPage({
     document.querySelector(".page-body")?.scrollTo(0,0);
     onEditText(false);
   },[panel,onEditText]);
+  const windows = data.platform === "windows";
   const listen = parseListen(draft.socks_listen);
   const timeoutFill = Math.min(
     100,
@@ -94,7 +95,11 @@ export function SettingsPage({
   );
   const tunCapError = Boolean(
     data.error?.includes("CAP_NET_ADMIN") ||
-      data.logs.some((line) => line.includes("CAP_NET_ADMIN")),
+      data.logs.some((line) => line.includes("CAP_NET_ADMIN")) ||
+      (data.platform === "windows" &&
+        /administrator|wintun|sing-box/i.test(
+          [data.error ?? "", ...data.logs.slice(-40)].join("\n"),
+        )),
   );
 
   const [bridgeReport, setBridgeReport] = useState<BridgeReport | null>(null);
@@ -284,12 +289,12 @@ export function SettingsPage({
       </header>
       {panel < 0 && <nav className="preferences">
         <h3>Connection</h3>
-        {[0,1,2,6,3,5,4].map(i => (data.mobile || windowsProxy) && i === 5 ? null :
+        {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
             {panels[i]}<span>{i===0 ? modes.find(([id]) => id === mode)?.[1] : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
-        {windowsProxy ? <p className="hint">Windows preview · Set your browser or app to SOCKS5 at {draft.socks_listen}. Enable proxy DNS in your browser. Other traffic stays direct.</p> : <>
+        {windows && <p className="hint">Windows System Tunnel routes every app and requires running Duru VPN as administrator. Without it, only apps using the local proxy at {draft.socks_listen} are covered and other traffic stays direct.</p>}
         <h3>Privacy</h3>
         {[
           { id: 13, value: dnsName(draft) },
@@ -297,19 +302,18 @@ export function SettingsPage({
           { id: 15, value: killState(data, draft) },
           { id: 7, value: !draft.bypass_enabled ? "Off" : data.mobile
             ? draft.bypass_mode === "only" ? draft.bypass_apps.length + " VPN only" : (draft.bypass_apps.length + (draft.bypass_services?.length ?? 0)) + " selected"
-            : draft.bypass.length + (draft.bypass_lan ? " + LAN" : " ranges") },
+            : (draft.bypass.length + (draft.bypass_processes?.length ?? 0)) + (draft.bypass_lan ? " + LAN" : " configured") },
         ].map(({id, value}) =>
           <button key={id} className="line" onClick={() => setPanel(id)}>
             {panels[id]}<span>{value}</span><Icon name="chevronRight" size={17}/>
           </button>)}
-        </>}
         <h3>Sharing</h3>
         <button className="line" onClick={()=>setPanel(17)}>Pair &amp; Share<span>{draft.share_enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Personalization</h3>
         <button className="line" onClick={()=>setPanel(12)}>Graph Rotation<span>{rotation.enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
         <h3>Diagnostics and support</h3>
-        {(windowsProxy ? [10,9] : [10,9,8]).map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
+        {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
         <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={() => setPanel(16)}>
           {panels[16]}<span>{data.version}</span><Icon name="chevronRight" size={17}/>
@@ -334,7 +338,7 @@ export function SettingsPage({
               <h2>Duru VPN</h2>
               <Badge>{data.version}{data.demo && " · Browser preview"}</Badge>
             </div>
-            <p>Open-source VPN client for Android and Linux. Auto compares available routes using speed, latency and recent failures.</p>
+            <p>Open-source VPN client for Android, Linux and Windows. Auto races Tor, Aether and the Psiphon, Proton VPN and subscription engines you have configured, using speed, latency and recent failures; Lantern and chains are manual only.</p>
             <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.</p>
             <div className="path-row">
               <div>
@@ -358,7 +362,7 @@ export function SettingsPage({
           {data.lockdown && <p className="privacy-note">Android is blocking connections outside the VPN. Excluded apps may have no internet access.</p>}
         </div>}
         {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme}/>}
-        {panel === 17 && <PairSharePanel settings={draft} patch={onPatch} connected={data.engine === "running" || data.engine === "external"} onCopied={onCopied} />}
+        {panel === 17 && <PairSharePanel settings={draft} patch={onPatch} platform={data.platform} connected={data.engine === "running" || data.engine === "external"} onCopied={onCopied} />}
         {panel === 0 && (
         <section className="card form-card engine-card">
           <div className="card-head">
@@ -374,7 +378,7 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <div className="route-picker" role="group" aria-label="Connection mode">
-              {modes.filter(([id]) => !windowsProxy || ["tor","auto","subscription","lantern"].includes(id)).map(([id,label]) => <button key={id} type="button"
+              {modes.map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
                 <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>Experimental</small>}</span>
@@ -383,10 +387,10 @@ export function SettingsPage({
             <p className="hint">
               {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
-                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration. Android VPN or local proxy mode only."
+                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration."
                 : mode === "subscription" ? "Duru chooses Xray or sing-box for each server in a mixed list."
                 : selected === "auto"
-                ? "Compares Tor, bridges, Aether, Psiphon and configured personal engines. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
+                ? "Races Tor (direct and bridges), Aether, and the Psiphon, Proton VPN and subscription engines you have configured; Lantern and chains are manual only. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
                 : selected === "psiphon"
                   ? "Uses the signed built-in Psiphon list by default. Allow up to three minutes."
                   : t(selected === "aether"
@@ -402,15 +406,16 @@ export function SettingsPage({
               onChange={e=>selectRoute("chain",e.target.value.split(", "))}>
               <option value="" disabled>Choose a route</option>
               {routes.map(hops => <option key={hops.join()} value={hops.join(", ")}
-                disabled={(!data.mobile && draft.tun_enabled && hops.join() !== "aether,proton") || (draft.bridges_enabled && hops.indexOf("tor") > 0)}>
+                disabled={(data.platform === "linux" && draft.tun_enabled && hops.join() !== "aether,proton") || (draft.bridges_enabled && hops.indexOf("tor") > 0)}>
                 {hops.map(name=>name === "proton" ? "Proton VPN" : name[0].toUpperCase()+name.slice(1)).join(" → ")}
               </option>)}
             </select>
             <p className="hint">Place subscriptions with TUIC or Hysteria2 first. Proton VPN needs UDP. Place it first or directly after Aether. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
             {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
-            {!data.mobile && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
+            {data.platform === "linux" && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
+            {windows && <p className="hint">Windows System Tunnel requires administrator. With it off, chains use the local proxy at {draft.socks_listen}.</p>}
           </div>}
-          {selected === "lantern" && !data.mobile && draft.tun_enabled &&
+          {selected === "lantern" && data.platform === "linux" && draft.tun_enabled &&
             <p role="alert" className="field-error">Turn off System Tunnel to test Lantern in local proxy mode.</p>}
           {proxyKinds.map(kind=>(selected === "chain" ? includes(kind) : kind === mode) && <Servers key={kind} kind={kind} changed={ok=>{
             available(old=>({...old,[kind]:ok}));
@@ -923,7 +928,7 @@ export function SettingsPage({
           <div className="card-head">
             <div>
               <h2>{t("tun.title")}</h2>
-              <p>{t("tun.subtitle")}</p>
+              <p>{windows ? "Route every app on this PC through the VPN (sing-box / Wintun), not only proxy-aware ones." : t("tun.subtitle")}</p>
             </div>
             <span className="card-icon">
               <Icon name="route" size={17} />
@@ -934,7 +939,7 @@ export function SettingsPage({
             <div className="form-row">
               <div className="form-label">
                 <span>{t("tun.enable")}</span>
-                <p>{t("tun.enable.desc")}</p>
+                <p>{windows ? "Requires running Duru VPN as administrator. Without System Tunnel, only apps using the local proxy are covered." : t("tun.enable.desc")}</p>
               </div>
               <Switch
                 checked={draft.tun_enabled}
@@ -946,7 +951,7 @@ export function SettingsPage({
             <div className="form-row">
               <div className="form-label">
                 <span>{t("tun.killSwitch")}</span>
-                <p>{t("tun.killSwitch.desc")}</p>
+                <p>{windows ? "Block traffic outside the System Tunnel while it is up, including during route failures." : t("tun.killSwitch.desc")}</p>
               </div>
               <Switch
                 checked={draft.tun_kill_switch}
@@ -957,10 +962,13 @@ export function SettingsPage({
             </div>
           </div>
 
+          {windows && !draft.tun_enabled && (
+            <p className="hint">Local proxy mode: set your browser or app to SOCKS5 at {draft.socks_listen} and enable proxy DNS in the browser. Other traffic stays direct.</p>
+          )}
           {draft.tun_enabled && tunCapError && (
             <p className="field-error">
               <Icon name="alert" size={13} />
-              {t("tun.failed")}
+              {windows ? "System Tunnel did not start. Run Duru VPN as administrator, then reconnect." : t("tun.failed")}
             </p>
           )}
         </section>
@@ -974,7 +982,7 @@ export function SettingsPage({
             onApps={(bypass_apps) => onPatch({ bypass_apps })}
             onMode={(bypass_mode) => onPatch({ bypass_mode })}
           />
-        ) : (
+        ) : (<>
           <section className="card form-card bypass-card">
             <div className="card-head">
               <div>
@@ -1027,7 +1035,12 @@ export function SettingsPage({
               </p>
             </div>
           </section>
-        ))}
+          <ProcessBypassPanel
+            processes={draft.bypass_processes ?? []}
+            platform={data.platform}
+            onProcesses={(bypass_processes) => onPatch({ bypass_processes })}
+          />
+        </>))}
         {panel === 6 && (
         <section className="card form-card bridges-card">
           <div className="card-head">

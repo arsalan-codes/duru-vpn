@@ -21,6 +21,7 @@ mod chain;
 pub mod runtime;
 mod sidecar;
 pub mod share;
+pub mod pause;
 pub mod socks;
 pub mod status;
 pub mod tun;
@@ -70,9 +71,7 @@ where F: Future<Output = ()> + Send + 'static,
 {
     install_crypto_provider();
     if cfg.tun.enabled && !tun::has_net_admin() {
-        anyhow::bail!(
-            "TUN mode is enabled, but the engine lacks CAP_NET_ADMIN: run it as root, grant the capability with `sudo setcap cap_net_admin=ep $(command -v duru-vpn)`, or disable TUN mode (`--no-tun` or [tun] enabled = false)"
-        );
+        anyhow::bail!("{}", tun::admin_required_message());
     }
     let mut shutdown = Box::pin(shutdown);
     match cfg.engine.backend {

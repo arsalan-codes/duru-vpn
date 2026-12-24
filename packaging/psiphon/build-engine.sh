@@ -3,7 +3,11 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-python3 "$ROOT/packaging/psiphon/verify-servers.py"
+if command -v python3 >/dev/null; then
+  python3 "$ROOT/packaging/psiphon/verify-servers.py"
+else
+  python "$ROOT/packaging/psiphon/verify-servers.py"
+fi
 variant=${DURU_VPN_PSIPHON_VARIANT:-official}
 case "$variant" in
   official)
@@ -50,6 +54,11 @@ case "${1:-host}" in
     output="$build_root/duru-vpn-psiphon"
     (cd "$source_dir" && CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./DuruClient)
     ;;
+  windows)
+    # Pure-Go build (CGO off), native on the Windows runner or cross-compiled.
+    output="$build_root/duru-vpn-psiphon.exe"
+    (cd "$source_dir" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./DuruClient)
+    ;;
   android)
     : "${NDK_HOME:?Set NDK_HOME to the Android NDK directory}"
     toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -61,7 +70,7 @@ case "${1:-host}" in
       go build -mod=vendor -trimpath -buildmode=pie \
         -ldflags '-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -o "$output" ./DuruClient)
     ;;
-  *) echo "usage: $0 [host|android]" >&2; exit 1 ;;
+  *) echo "usage: $0 [host|windows|android]" >&2; exit 1 ;;
 esac
 
 cp "$source_dir/LICENSE" "$build_root/LICENSE"

@@ -85,6 +85,12 @@ impl Server {
                     match accepted {
                         Ok((socket, _peer)) => {
                             while sessions.try_join_next().is_some() {}
+                            if super::pause::is_paused() {
+                                // Desktop Pause is fail-closed for shared
+                                // clients too; never relay around it.
+                                drop(socket);
+                                continue;
+                            }
                             if sessions.len() >= MAX_SESSIONS {
                                 drop(socket);
                                 debug!(limit = MAX_SESSIONS, "Pair & Share session limit reached");

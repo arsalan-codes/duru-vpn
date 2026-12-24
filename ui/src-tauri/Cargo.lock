@@ -1599,6 +1599,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "duru-vpn"
+version = "0.9.7"
+dependencies = [
+ "anyhow",
+ "arti-client",
+ "async-trait",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "libc",
+ "percent-encoding",
+ "psl",
+ "reqwest 0.12.28",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+ "tor-dirmgr",
+ "tor-rtcompat",
+ "tproxy-config",
+ "tracing",
+ "tracing-subscriber",
+ "tun2proxy",
+ "url",
+]
+
+[[package]]
+name = "duru-vpn-ui"
+version = "0.9.7"
+dependencies = [
+ "clap",
+ "duru-vpn",
+ "jni 0.21.1",
+ "libc",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "toml 0.8.23",
+ "toml_edit 0.22.27",
+ "tracing",
+ "tracing-subscriber",
+ "tun",
+ "tun2proxy",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7522,59 +7575,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tor-memquota",
-]
-
-[[package]]
-name = "duru-vpn"
-version = "0.9.6"
-dependencies = [
- "anyhow",
- "arti-client",
- "async-trait",
- "base64 0.22.1",
- "clap",
- "flate2",
- "libc",
- "percent-encoding",
- "psl",
- "reqwest 0.12.28",
- "ring",
- "rustls",
- "semver",
- "serde",
- "serde_json",
- "tokio",
- "toml 0.8.23",
- "tor-dirmgr",
- "tor-rtcompat",
- "tproxy-config",
- "tracing",
- "tracing-subscriber",
- "tun2proxy",
- "url",
-]
-
-[[package]]
-name = "duru-vpn-ui"
-version = "0.9.6"
-dependencies = [
- "clap",
- "jni 0.21.1",
- "libc",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "toml 0.8.23",
- "toml_edit 0.22.27",
- "duru-vpn",
- "tracing",
- "tracing-subscriber",
- "tun",
- "tun2proxy",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -22,8 +22,16 @@ try {
     Copy-Item (Join-Path $src 'LICENSE') (Join-Path $cache 'LICENSE.lantern')
     # Same novpn Android interface-monitor patch as build.sh; it is a no-op
     # for the Windows build but keeps both builds on identical Radiance source.
-    git -C $src apply (Join-Path $PSScriptRoot 'radiance-novpn-android.patch')
-    if ($LASTEXITCODE) { throw 'Could not apply Radiance novpn patch' }
+    # Idempotent and CRLF-proof: skip when already applied, tolerate CRLF
+    # from a Windows checkout (the original failure: the patch was checked
+    # out CRLF while the Radiance tarball is LF, so git apply rejected it).
+    $patchFile = Join-Path $PSScriptRoot 'radiance-novpn-android.patch'
+    git -C $src apply --reverse --check --ignore-whitespace $patchFile 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        git -C $src apply --ignore-whitespace $patchFile
+        if ($LASTEXITCODE) { throw 'Could not apply Radiance novpn patch' }
+    }
+    $global:LASTEXITCODE = 0
     $cmdDir = Join-Path $src 'cmd\duru'
     New-Item -ItemType Directory $cmdDir | Out-Null
     Copy-Item (Join-Path $PSScriptRoot 'main.go'), (Join-Path $PSScriptRoot 'umask_unix.go'), (Join-Path $PSScriptRoot 'umask_windows.go') $cmdDir

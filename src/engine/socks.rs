@@ -103,6 +103,11 @@ impl Server {
 
     async fn handle(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
         let _ = socket.set_nodelay(true);
+        // Desktop Pause: refuse promptly, fail-closed. The engine and
+        // its circuits stay warm for Resume.
+        if super::pause::is_paused() {
+            bail!("desktop Pause is engaged");
+        }
 
         let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.negotiate(&mut socket))
             .await
@@ -143,12 +148,17 @@ impl Server {
 
         let mut stream = Box::pin(stream);
         // Larger relay buffers keep throughput up over high-latency Tor
-        // circuits (tokio's default is 8 KiB per direction).
-        let (up, down) =
-            copy_bidirectional_with_sizes(&mut socket, &mut stream, 64 * 1024, 64 * 1024)
-                .await
-                .context("relaying data through Tor failed")?;
-        debug!(lane, up, down, "SOCKS session finished");
+        // circuits (tokio's default is 8 KiB per direction). Pause cuts
+        // established sessions too, matching the Android packet gate.
+        tokio::select! {
+            result = copy_bidirectional_with_sizes(&mut socket, &mut stream, 64 * 1024, 64 * 1024) => {
+                let (up, down) = result.context("relaying data through Tor failed")?;
+                debug!(lane, up, down, "SOCKS session finished");
+            }
+            _ = super::pause::wait_paused(super::pause::receiver()) => {
+                debug!(lane, "SOCKS session cut by desktop Pause");
+            }
+        }
         Ok(())
     }
 

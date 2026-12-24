@@ -13,12 +13,22 @@ Tor Browser release so bridges work out of the box:
 - License: same as Tor Browser / Tor Project (see the Tor Browser license
   files and the tor-browser-build repository).
 
+On Windows the portable ZIP ships `lyrebird.exe` next to `duru-vpn.exe`,
+extracted unmodified by `packaging/pt/build-windows.ps1` from the Windows
+expert bundle of the same Tor Browser 16.0.4 release
+(`tor-expert-bundle-windows-x86_64-16.0.4.tar.gz`, path in bundle
+`tor/pluggable_transports/lyrebird.exe`). The script verifies the bundle
+against Tor's `sha256sums-signed-build.txt` from the same release directory
+and prints the verified hash so it can be pinned in the script. Upstream
+publishes no standalone lyrebird Windows release asset, so the expert bundle
+is the pinned source, exactly as on Linux and Android.
+
 Duru VPN looks for PT binaries in this order:
 
 1. `[bridges.pt_paths] <transport> = "/path/to/binary"` in the config
 2. `$DURU_VPN_PT_DIR`
 3. `/usr/lib/duru-vpn/pt`, `/usr/libexec/duru-vpn/pt`, `/usr/local/lib/duru-vpn/pt`
-4. a `pt` directory next to the `duru-vpn` executable or `../lib/duru-vpn/pt`
+4. a `pt` directory next to the `duru-vpn` executable, `../lib/duru-vpn/pt`, or the executable's own directory (the Windows ZIP layout)
 5. `PATH` (`lyrebird`, `obfs4proxy`, `snowflake-client`, `webtunnel-client`)
 
 System `obfs4proxy` or `snowflake-client` packages also work without this
