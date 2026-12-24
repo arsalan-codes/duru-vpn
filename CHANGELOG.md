@@ -1,5 +1,21 @@
 # Duru VPN changelog
 
+## [0.9.5-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.5-1) · 2026-12-24
+
+### Lantern startup fix
+
+- Bundle the Lantern core (`lantern.exe`) in the Windows portable ZIP and enable Lantern in the Windows UI; it previously failed immediately because the core was missing from the package.
+- Give Lantern a 15-minute first-run startup budget so creating its anonymous user and fetching its configuration on filtered networks is not cut off mid-bootstrap. Disconnect still cancels immediately and bootstrap progress is shown.
+- Surface core stdout/stderr in the Duru log (capped and redacted) and include the core's last meaningful line in startup errors, instead of discarding the real cause.
+- Report the real app version to Lantern instead of `dev`.
+
+### Downloads
+
+- Android 8+ arm64-v8a APK, version code 22.
+- Arch Linux x86_64 package.
+- Windows 10/11 x64 portable ZIP (unsigned) with its own SHA256 file.
+- Verify the Android and Linux downloads with SHA256SUMS.
+
 ## 0.9.4-1
 
 ### Subscriptions and Lantern

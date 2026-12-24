@@ -10,11 +10,11 @@ Duru VPN is an open-source VPN client for **Android and Linux**, with a portable
 
 | Platform | Install |
 | --- | --- |
-| Windows 10/11 · x64 preview | [Download the unsigned ZIP](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-windows-x64.zip) · [SHA256](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-windows-x64.zip.sha256). Extract all files and launch `duru-vpn-ui.exe` with WebView2 installed. |
-| Android 8+ · ARM64 | [Download the signed APK](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-arm64-v8a.apk), open it and approve the VPN request on first connection. |
-| Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/duru-vpn-0.9.4-1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.4-1-x86_64.pkg.tar.zst`. |
+| Windows 10/11 · x64 preview | [Download the unsigned ZIP](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.5-1/duru-vpn-0.9.5-1-windows-x64.zip) · [SHA256](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.5-1/duru-vpn-0.9.5-1-windows-x64.zip.sha256). Extract all files and launch `duru-vpn-ui.exe` with WebView2 installed. |
+| Android 8+ · ARM64 | [Download the signed APK](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.5-1/duru-vpn-0.9.5-arm64-v8a.apk), open it and approve the VPN request on first connection. |
+| Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.5-1/duru-vpn-0.9.5-1-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.5-1-x86_64.pkg.tar.zst`. |
 
-[Verify the Android and Linux downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.4-1/SHA256SUMS).
+[Verify the Android and Linux downloads with SHA256SUMS](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.5-1/SHA256SUMS).
 
 Open **Settings → Connection Mode**, choose **Auto**, then tap the connection switch. Auto weighs startup time, latency, throughput and recent failures. **Choose Tor explicitly if you need a Tor exit.** Auto can use any eligible engine.
 
@@ -31,7 +31,7 @@ On Linux, enable **System Tunnel** for device-wide routing. In local proxy mode,
 | Psiphon | Use the bundled bootstrap list and select a region or transport. |
 | Proton VPN | Import a WireGuard profile or try experimental guest access and device sign-in. |
 | Subscriptions | Paste an HTTPS link from the clipboard or import a file. Duru chooses Xray or sing-box per server. Compare latency or pin a server. |
-| Lantern (experimental) | Try Radiance Smart Location on Android or in Linux local proxy mode. Provider limits apply. |
+| Lantern (experimental) | Try Radiance Smart Location on Android or in local proxy mode (Linux/Windows). First connection can take several minutes while Lantern fetches its configuration. Provider limits apply. |
 
 For a multi-hop route, select **Chain** and choose engines from entry to exit, such as **Aether → Proton VPN**. [Supported combinations](docs/guide.md#custom-chains-and-proton-vpn) depend on the platform and transport.
 

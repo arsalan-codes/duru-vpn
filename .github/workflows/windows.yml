@@ -16,6 +16,10 @@ jobs:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # The runner's Go builds the bundled Lantern (Radiance) core in
+      # package.ps1; GOTOOLCHAIN in build.ps1 pins the exact toolchain.
+      - name: Check Go for Lantern core
+        run: go version
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
         with:
           cache-on-failure: true

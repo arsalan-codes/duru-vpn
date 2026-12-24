@@ -409,7 +409,10 @@ pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> 
     let mut cmd =
         Command::new(binary(BackendKind::Lantern).context("Radiance is missing from this build")?);
     cmd.arg(dir)
-        .env("RADIANCE_SOCKS_ADDRESS", cfg.socks.listen.to_string());
+        .env("RADIANCE_SOCKS_ADDRESS", cfg.socks.listen.to_string())
+        // Radiance reports this version to Lantern's servers; without it
+        // the core identifies as upstream's default "dev" build.
+        .env("RADIANCE_VERSION", env!("CARGO_PKG_VERSION"));
     super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None).await
 }
 

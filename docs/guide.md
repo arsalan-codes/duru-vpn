@@ -262,12 +262,12 @@ Pause on Android gates traffic through the TUN device; an explicit local proxy c
 
 ## Android
 
-The Android build produces `duru-vpn-0.9.4-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
+The Android build produces `duru-vpn-0.9.5-arm64-v8a.apk` (Android 8.0 / API 26 or newer, arm64 devices). Verify the APK with the `SHA256SUMS` file from the same GitHub release.
 
 Install it over ADB or by opening the APK on the phone and allowing installs from the file manager:
 
 ```sh
-adb install -r release/duru-vpn-0.9.4-arm64-v8a.apk
+adb install -r release/duru-vpn-0.9.5-arm64-v8a.apk
 ```
 
 Open Duru VPN and press **Connect**. Android asks for VPN permission (and notification permission on Android 13+). The compact Android notification shows the route, connection status, elapsed time and VPN traffic rates. Expand it for **Pause**, **Pause 5 min** and **Disconnect**. During a pause, use **Resume** to continue early. The chart and notification measure IP packets at the VPN interface, excluding bypassed traffic, packets discarded during pause and outer tunnel overhead. Their sampling intervals can differ. Pressing **Disconnect** tears the VPN down before stopping the engine, and the service begins teardown immediately instead of waiting for a lifecycle callback. If the engine dies or is stopped, the app removes the VPN, and while Tor is not ready the tunnel has no working route, so traffic fails closed rather than leaking.
@@ -308,12 +308,12 @@ Android limitations at this stage: arm64-v8a only; TCP only (UDP other than DNS 
 ```sh
 packaging/psiphon/build-engine.sh host    # Go 1.26.10
 packaging/arch/build-release.sh
-sudo pacman -U release/duru-vpn-0.9.4-1-x86_64.pkg.tar.zst
+sudo pacman -U release/duru-vpn-0.9.5-1-x86_64.pkg.tar.zst
 ```
 
 The package includes the Aether and Psiphon sidecars in `/usr/lib/duru-vpn` with their license texts. Increment `PKGREL` when shipping another package for the same application version.
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.4-1`).
+Releases are built by GitHub Actions (`.github/workflows/release.yml`): the `linux` job builds the core, the host Aether and Psiphon engines, the desktop app and the Arch package on Ubuntu 24.04; the `android` job sets up JDK 17, the Android SDK/NDK and `cargo-ndk`, rebuilds the Aether and Psiphon sidecars, builds and signs the arm64-v8a APK using the `DURU_VPN_KEYSTORE_BASE64`, `DURU_VPN_KEYSTORE_PASSWORD`, `DURU_VPN_KEY_ALIAS` and `DURU_VPN_KEY_PASSWORD` repository secrets; and the `release` job attaches both artifacts plus `SHA256SUMS` to the GitHub Release. Run it from the Actions tab (or push a `v*` tag); a manual run publishes `v<version>-<PKGREL>` (currently `v0.9.5-1`).
 
 It installs `duru-vpn-ui` with a desktop launcher (search for *Duru VPN*), hicolor icons, documentation, the `duru-vpn` CLI and the `lyrebird` pluggable-transport client under `/usr/lib/duru-vpn/pt/` so bridge support works without extra packages. No system configuration is shipped: on first launch the app creates `~/.config/duru-vpn/config.toml`, so the app itself runs as your user without root.
 
@@ -420,7 +420,9 @@ Settings → Bypass accepts one Android package ID per line on Android or IP add
 
 ## Experimental Lantern
 
-Build the [Radiance](https://github.com/getlantern/radiance/tree/ea33a3b5de1f) adapter with `packaging/lantern/build.sh host` (Go 1.26.12). Android packaging builds the same pinned revision with the NDK. The `novpn` build exposes a loopback proxy to Duru. Select **Lantern** explicitly in Connection Mode. Use local proxy mode on Linux. Auto and chains do not start Lantern. The adapter requests Smart Location without an account and disables optional telemetry. Lantern receives your IP and a persistent installation identifier. Service availability and quotas are provider-controlled.
+Build the [Radiance](https://github.com/getlantern/radiance/tree/ea33a3b5de1f) adapter with `packaging/lantern/build.sh host` (Go 1.26.12); `packaging/lantern/build.sh windows` cross-compiles `lantern.exe`, and Android packaging builds the same pinned revision with the NDK. Release packages bundle the core on Android, Linux and Windows. The `novpn` build exposes a loopback proxy to Duru. Select **Lantern** explicitly in Connection Mode. Use local proxy mode on Linux and Windows. Auto and chains do not start Lantern. The adapter requests Smart Location without an account and disables optional telemetry. Lantern receives your IP and a persistent installation identifier. Service availability and quotas are provider-controlled.
+
+The first Lantern connection creates an anonymous user and fetches its configuration through Lantern's transports before the proxy opens; on a filtered network that can take several minutes, so Duru waits up to 15 minutes (Disconnect cancels immediately) and shows bootstrap progress. Later connections reuse the cached configuration and start in seconds. Core log lines appear in the Duru log, and a startup failure quotes the core's last message.
 
 ## Personal servers
 

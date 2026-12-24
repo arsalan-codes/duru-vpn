@@ -22,6 +22,88 @@ use super::{AbortOnDrop, runtime, tun, unix_now, wait_tun_exit};
 
 const MAX_PROFILE_BYTES: usize = 2 << 20;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(200);
+/// Lantern's first run creates an anonymous user and fetches its Smart
+/// Location config through kindling transports before opening SOCKS.
+/// Upstream allows a single request up to 360s and retries the fetch with
+/// backoff, so the generic 200s deadline killed the core mid-bootstrap on
+/// filtered networks and looked like a startup crash. Fifteen minutes
+/// covers several upstream attempts; shutdown still cancels immediately,
+/// and later runs reuse the cached config and connect in seconds.
+const LANTERN_STARTUP_TIMEOUT: Duration = Duration::from_secs(900);
+/// Once Lantern's SOCKS port is open, Smart Location can still be slow to
+/// carry traffic; keep probing instead of failing a healthy startup.
+const LANTERN_TUNNEL_CHECK_TIMEOUT: Duration = Duration::from_secs(180);
+/// Cap captured core output so a chatty or hostile sidecar cannot flood
+/// the log or memory. Only the last meaningful line is retained.
+const MAX_CORE_LOG_LINES: usize = 200;
+const MAX_CORE_LINE_CHARS: usize = 300;
+
+fn startup_timeout(name: &str) -> Duration {
+    match name {
+        "lantern" => LANTERN_STARTUP_TIMEOUT,
+        "xray" | "sing-box" | "subscription" => Duration::from_secs(20),
+        _ => STARTUP_TIMEOUT,
+    }
+}
+
+/// Make one line of core output safe to log and show: strip control
+/// characters, cap the length, and redact anything that looks like a
+/// credential. Returns None for empty lines.
+fn sanitize_core_line(line: &str) -> Option<String> {
+    let cleaned: String = line
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_CORE_LINE_CHARS)
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if ["token", "password", "secret", "authorization", "cookie"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return Some("[redacted core log line]".to_owned());
+    }
+    Some(cleaned)
+}
+
+/// Drain a core output stream into the Duru log (bounded) and remember the
+/// last meaningful line so startup errors can quote the real cause.
+async fn capture_core_output(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    name: &'static str,
+    last_line: Arc<std::sync::Mutex<Option<String>>>,
+) {
+    let mut lines = BufReader::new(stream).lines();
+    let mut logged = 0usize;
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Some(line) = sanitize_core_line(&line) else {
+            continue;
+        };
+        if logged < MAX_CORE_LOG_LINES {
+            tracing::warn!(target: "duru_vpn::engine::provider", "{name}: {line}");
+            logged += 1;
+            if logged == MAX_CORE_LOG_LINES {
+                tracing::warn!(
+                    target: "duru_vpn::engine::provider",
+                    "{name}: further core output suppressed"
+                );
+            }
+        }
+        *last_line.lock().unwrap() = Some(line);
+    }
+}
+
+fn core_detail(last_line: &std::sync::Mutex<Option<String>>) -> String {
+    match last_line.lock().unwrap().as_deref() {
+        Some(line) => format!(" — core said: {line}"),
+        None => String::new(),
+    }
+}
 
 #[derive(Serialize)]
 struct Profile {
@@ -318,26 +400,22 @@ pub(super) async fn supervise(
     let online = Arc::new(AtomicBool::new(proxy));
     let ready = Arc::new(AtomicBool::new(false));
     let tun_active = Arc::new(AtomicBool::new(false));
+    // Core stdout/stderr used to be discarded for proxy cores, so a Lantern
+    // bootstrap failure surfaced as a bare exit code. Capture it (bounded
+    // and redacted) and keep the last line for the final error message.
+    let last_core_line = Arc::new(std::sync::Mutex::new(None));
     let reader_online = online.clone();
+    let stdout_line = last_core_line.clone();
     let _reader = AbortOnDrop(tokio::spawn(async move {
         if proxy {
-            let _ = tokio::io::copy(&mut {stdout}, &mut tokio::io::sink()).await;
+            capture_core_output(stdout, name, stdout_line).await;
         } else {
             read_tunnels(stdout, reader_online).await;
         }
     }));
+    let stderr_line = last_core_line.clone();
     let _errors = AbortOnDrop(tokio::spawn(async move {
-        if proxy {
-            let _ = tokio::io::copy(&mut {stderr}, &mut tokio::io::sink()).await;
-            return;
-        }
-        // The adapter writes only fixed, credential-free messages.
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.len() <= 160 && line.chars().all(|c| !c.is_control()) {
-                tracing::warn!(target: "duru_vpn::engine::provider", "{name}: {line}");
-            }
-        }
+        capture_core_output(stderr, name, stderr_line).await;
     }));
     let _status = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
         publish(
@@ -346,6 +424,7 @@ pub(super) async fn supervise(
             online.clone(),
             ready.clone(),
             tun_active.clone(),
+            started,
         )
     });
 
@@ -361,22 +440,59 @@ pub(super) async fn supervise(
                 .context("could not send the provider profile to provider")?;
             drop(stdin);
             wait_for_socks(listen, &online).await;
-            if proxy { super::proxy::check_tunnel(listen).await?; }
+            if name == "lantern" {
+                // SOCKS is open but Smart Location may need a while to
+                // carry traffic; retry the probe instead of discarding a
+                // healthy core. The outer startup deadline still applies.
+                let deadline = tokio::time::Instant::now() + LANTERN_TUNNEL_CHECK_TIMEOUT;
+                loop {
+                    match super::proxy::check_tunnel(listen).await {
+                        Ok(()) => break,
+                        Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
+                        Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+                    }
+                }
+            } else if proxy {
+                super::proxy::check_tunnel(listen).await?;
+            }
             Ok::<_, anyhow::Error>(())
         };
         tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
-            status = child.wait() => bail!("{name} stopped during startup ({})", status?),
-            result = tokio::time::timeout(if proxy && name != "lantern" {Duration::from_secs(20)} else {STARTUP_TIMEOUT}, startup) => {
-                result.with_context(|| format!("{name} did not establish a tunnel before the startup deadline"))??;
+            status = child.wait() => bail!(
+                "{name} stopped during startup ({}){}",
+                status?,
+                core_detail(&last_core_line)
+            ),
+            result = tokio::time::timeout(startup_timeout(name), startup) => {
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        return Err(err.context(format!(
+                            "{name} startup failed{}",
+                            core_detail(&last_core_line)
+                        )));
+                    }
+                    Err(_) => bail!(
+                        "{name} did not establish a tunnel before the startup deadline ({}s){}. \
+                         On a filtered network Lantern's first run can take several minutes; \
+                         check the core log lines above or try again",
+                        startup_timeout(name).as_secs(),
+                        core_detail(&last_core_line)
+                    ),
+                }
             }
         }
         if cfg.tun.enabled {
             let handle = tokio::select! {
                 biased;
                 _ = &mut shutdown => return Ok(()),
-                status = child.wait() => bail!("{name} stopped during TUN setup ({})", status?),
+                status = child.wait() => bail!(
+                    "{name} stopped during TUN setup ({}){}",
+                    status?,
+                    core_detail(&last_core_line)
+                ),
                 handle = tun::start(&cfg, listen, None) => handle?,
             };
             tunnel = Some(handle);
@@ -390,7 +506,11 @@ pub(super) async fn supervise(
         tokio::select! {
             biased;
             _ = &mut shutdown => Ok(()),
-            status = child.wait() => bail!("{name} stopped unexpectedly ({})", status?),
+            status = child.wait() => bail!(
+                "{name} stopped unexpectedly ({}){}",
+                status?,
+                core_detail(&last_core_line)
+            ),
             _ = async {
                 match &monitor {
                     Some(Monitor::Proxy(attempt)) => attempt.monitor(listen).await,
@@ -423,6 +543,7 @@ async fn publish(
     online: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
     tun_active: Arc<AtomicBool>,
+    started: std::time::Instant,
 ) {
     let started_at = unix_now();
     let mut ticker = tokio::time::interval(Duration::from_secs(cfg.status.interval_s.clamp(1, 60)));
@@ -439,7 +560,19 @@ async fn publish(
             state: if ready { "ready" } else { "bootstrapping" }.to_owned(),
             started_at,
             updated_at: unix_now(),
-            bootstrap_fraction: if connected { 1.0 } else { 0.0 },
+            // Lantern's first run can bootstrap for minutes with no SOCKS
+            // port yet; show elapsed progress against its startup budget
+            // (capped below ready) instead of a frozen 0%.
+            bootstrap_fraction: if ready {
+                1.0
+            } else if cfg.engine.backend.as_str() == "lantern" {
+                (started.elapsed().as_secs_f32() / LANTERN_STARTUP_TIMEOUT.as_secs_f32())
+                    .clamp(0.0, 0.95)
+            } else if connected {
+                1.0
+            } else {
+                0.0
+            },
             bootstrap_ready: ready,
             blocked: false,
             blocked_reason: None,
@@ -475,6 +608,52 @@ async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lantern_gets_a_first_run_startup_budget() {
+        // Upstream allows one kindling request up to 360s plus retries;
+        // the Lantern budget must exceed that, others stay tight.
+        assert!(startup_timeout("lantern") > Duration::from_secs(360));
+        assert_eq!(startup_timeout("lantern"), LANTERN_STARTUP_TIMEOUT);
+        assert_eq!(startup_timeout("xray"), Duration::from_secs(20));
+        assert_eq!(startup_timeout("sing-box"), Duration::from_secs(20));
+        assert_eq!(startup_timeout("psiphon"), STARTUP_TIMEOUT);
+    }
+
+    #[test]
+    fn core_lines_are_sanitized_capped_and_redacted() {
+        assert_eq!(
+            sanitize_core_line("  \u{1b}[31mhello\u{7}  ").as_deref(),
+            Some("[31mhello")
+        );
+        assert_eq!(sanitize_core_line("   "), None);
+        assert_eq!(
+            sanitize_core_line("auth token=abc123").as_deref(),
+            Some("[redacted core log line]")
+        );
+        let long = "x".repeat(1000);
+        assert_eq!(
+            sanitize_core_line(&long).unwrap().chars().count(),
+            MAX_CORE_LINE_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn capture_keeps_the_last_meaningful_core_line() {
+        let (mut writer, reader) = tokio::io::duplex(256);
+        let last = Arc::new(std::sync::Mutex::new(None));
+        let consumer = tokio::spawn(capture_core_output(reader, "lantern", last.clone()));
+        writer
+            .write_all(b"lantern: connecting\n\nlantern: connect failed: all transports failed\n")
+            .await
+            .unwrap();
+        drop(writer);
+        consumer.await.unwrap();
+        assert_eq!(
+            core_detail(&last),
+            " — core said: lantern: connect failed: all transports failed"
+        );
+    }
 
     #[test]
     fn rejects_unsigned_or_missing_discovery_configuration() {

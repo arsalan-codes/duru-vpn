@@ -374,7 +374,7 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <div className="route-picker" role="group" aria-label="Connection mode">
-              {modes.filter(([id]) => !windowsProxy || ["tor","auto","subscription"].includes(id)).map(([id,label]) => <button key={id} type="button"
+              {modes.filter(([id]) => !windowsProxy || ["tor","auto","subscription","lantern"].includes(id)).map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
                 <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>Experimental</small>}</span>
@@ -383,7 +383,7 @@ export function SettingsPage({
             <p className="hint">
               {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
                 : selected === "proton" ? "Use a WireGuard profile from your Proton account."
-                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. Android VPN or Linux local proxy only."
+                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration. Android VPN or local proxy mode only."
                 : mode === "subscription" ? "Duru chooses Xray or sing-box for each server in a mixed list."
                 : selected === "auto"
                 ? "Compares Tor, bridges, Aether, Psiphon and configured personal engines. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."

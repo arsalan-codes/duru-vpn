@@ -7526,7 +7526,7 @@ dependencies = [
 
 [[package]]
 name = "duru-vpn"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "anyhow",
  "arti-client",
@@ -7556,7 +7556,7 @@ dependencies = [
 
 [[package]]
 name = "duru-vpn-ui"
-version = "0.9.4"
+version = "0.9.5"
 dependencies = [
  "clap",
  "jni 0.21.1",
