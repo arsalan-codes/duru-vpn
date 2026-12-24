@@ -14,6 +14,11 @@ src=$(mktemp -d "$cache/radiance.XXXXXXXX")
 trap 'rm -rf "$src"' EXIT
 tar xzf "$archive" -C "$src" --strip-components=1
 cp "$src/LICENSE" "$cache/LICENSE.lantern"
+# Duru owns the TUN and excludes its own package from the VPN, so the novpn
+# core must not ask sing-box for an interface monitor: on Android that opens
+# a netlink socket Android bans for app UIDs and box creation fails fatally.
+# The patch turns auto_detect_interface off for the novpn Android build only.
+git -C "$src" apply "$PWD/packaging/lantern/radiance-novpn-android.patch"
 mkdir "$src/cmd/duru"
 cp packaging/lantern/main.go packaging/lantern/umask_unix.go \
   packaging/lantern/umask_windows.go "$src/cmd/duru/"

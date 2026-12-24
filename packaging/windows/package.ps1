@@ -33,4 +33,4 @@ try {
 } finally {
     if (!$gui.HasExited) { $gui.Kill($true) }
 }
-Compress-Archive -Path $stage.FullName -DestinationPath duru-vpn-0.9.5-1-windows-x64.zip
+Compress-Archive -Path $stage.FullName -DestinationPath duru-vpn-0.9.6-1-windows-x64.zip

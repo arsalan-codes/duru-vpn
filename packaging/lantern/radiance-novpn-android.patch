@@ -1,0 +1,51 @@
+--- a/vpn/boxoptions.go
++++ b/vpn/boxoptions.go
+@@ -166,7 +166,7 @@
+ 			},
+ 		},
+ 		Route: &O.RouteOptions{
+-			AutoDetectInterface: true,
++			AutoDetectInterface: autoDetectInterface(),
+ 			Rules:               baseRoutingRules(),
+ 			RuleSet:             splitTunnelRuleSet(basePath),
+ 			DefaultDomainResolver: &O.DomainResolveOptions{
+--- a/vpn/boxoptions_novpn.go
++++ b/vpn/boxoptions_novpn.go
+@@ -10,6 +10,7 @@
+ 	O "github.com/sagernet/sing-box/option"
+ 	"github.com/sagernet/sing/common/json/badoption"
+ 
++	"github.com/getlantern/radiance/common"
+ 	"github.com/getlantern/radiance/common/env"
+ )
+ 
+@@ -66,3 +67,15 @@
+ func localNameDNSRules() []O.DNSRule { return nil }
+ 
+ func systemDNSServers() []O.DNSServerOptions { return nil }
++
++// autoDetectInterface reports whether sing-box should bind outbound dials to
++// the physical default interface. The novpn build has no TUN of its own: the
++// host app owns the VPN and excludes its own package from it, so outbound
++// dials already leave on the physical network. On Android the interface
++// monitor sing-box would need for this opens a netlink socket, which Android
++// bans for app UIDs; with auto_detect_interface on, that ban is fatal at box
++// creation ("netlink socket in Android is banned by Google"). Turning it off
++// lets sing-box run without an interface monitor instead.
++func autoDetectInterface() bool {
++	return common.Platform != "android"
++}
+--- a/vpn/boxoptions_default.go
++++ b/vpn/boxoptions_default.go
+@@ -371,3 +371,11 @@
+ 	}
+ 	return vMaj < mMaj || (vMaj == mMaj && vMin < mMin)
+ }
++
++// autoDetectInterface reports whether sing-box should bind outbound dials to
++// the physical default interface, keeping them out of the TUN this build
++// creates. On Android the platform interface supplies the monitor, so no
++// netlink socket is opened.
++func autoDetectInterface() bool {
++	return true
++}

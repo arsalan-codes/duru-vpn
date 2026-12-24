@@ -1,5 +1,18 @@
 # Duru VPN changelog
 
+## [0.9.6-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.6-1) · 2026-12-24
+
+### Lantern on Android
+
+- Fix Lantern failing at startup on Android with "netlink socket in Android is banned by Google". The Lantern core runs without its own TUN (Duru owns the VPN and excludes its own package), so it no longer asks sing-box for an interface monitor on Android; that monitor opened a netlink socket Android bans for app UIDs and made box creation fail before the SOCKS inbound opened. Linux and Windows keep interface detection unchanged.
+
+### Downloads
+
+- Android 8+ arm64-v8a APK, version code 23.
+- Arch Linux x86_64 package.
+- Windows 10/11 x64 portable ZIP (unsigned) with its own SHA256 file.
+- Verify the Android and Linux downloads with SHA256SUMS.
+
 ## [0.9.5-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.5-1) · 2026-12-24
 
 ### Lantern startup fix

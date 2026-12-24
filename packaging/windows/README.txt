@@ -1,4 +1,4 @@
-Duru VPN 0.9.5 for Windows 10/11 x64 - portable preview
+Duru VPN 0.9.6 for Windows 10/11 x64 - portable preview
 
 Extract the entire ZIP into a private folder. Launch duru-vpn-ui.exe.
 Microsoft Edge WebView2 Runtime is required. This preview is unsigned.

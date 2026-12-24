@@ -20,6 +20,10 @@ try {
     tar -xzf $archive -C $src --strip-components=1
     if ($LASTEXITCODE) { throw 'Could not extract Radiance archive' }
     Copy-Item (Join-Path $src 'LICENSE') (Join-Path $cache 'LICENSE.lantern')
+    # Same novpn Android interface-monitor patch as build.sh; it is a no-op
+    # for the Windows build but keeps both builds on identical Radiance source.
+    git -C $src apply (Join-Path $PSScriptRoot 'radiance-novpn-android.patch')
+    if ($LASTEXITCODE) { throw 'Could not apply Radiance novpn patch' }
     $cmdDir = Join-Path $src 'cmd\duru'
     New-Item -ItemType Directory $cmdDir | Out-Null
     Copy-Item (Join-Path $PSScriptRoot 'main.go'), (Join-Path $PSScriptRoot 'umask_unix.go'), (Join-Path $PSScriptRoot 'umask_windows.go') $cmdDir
