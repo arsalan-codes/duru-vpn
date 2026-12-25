@@ -1,10 +1,23 @@
-Duru VPN 0.9.7 for Windows 10/11 x64 - portable
+Duru VPN for Windows 10/11 x64
 
-Extract the entire ZIP into a private folder and keep all files together;
-the engines (aether.exe, duru-vpn-psiphon.exe, lantern.exe, xray.exe,
-sing-box.exe), the lyrebird.exe bridge helper and wintun.dll must stay next
-to duru-vpn.exe. Launch duru-vpn-ui.exe. Microsoft Edge WebView2 Runtime is
-required. This build is unsigned, so SmartScreen may ask before first run.
+Recommended: run DuruVPN-<version>-Setup.exe from the GitHub release. It
+installs into Program Files with Desktop and Start Menu shortcuts (or, if
+you choose "Install for me only" on the first page, into your user profile
+with no administrator prompt), upgrades in place keeping your settings,
+and uninstalls cleanly from Windows Settings. The installer is not
+code-signed yet, so SmartScreen may ask before first run; verify its
+SHA256 against the published checksum first.
+
+Portable ZIP: extract the entire ZIP into a private folder and keep all
+files together; the engines (aether.exe, duru-vpn-psiphon.exe, lantern.exe,
+xray.exe, sing-box.exe), the lyrebird.exe bridge helper and wintun.dll must
+stay next to duru-vpn.exe. Launch duru-vpn-ui.exe. Microsoft Edge WebView2
+Runtime is required either way.
+
+No console window opens with the app. Engine logs are in the in-app Logs
+page and in <data_dir>\logs\engine.log. Developers can set
+DURU_VPN_CONSOLE=1 to keep a visible console, and the duru-vpn.exe CLI
+subcommands (check, status, bridges) print into their launching terminal.
 
 Windows now has the same engines and features as Linux and Android:
 Auto route selection, Tor (with obfs4/WebTunnel/Snowflake bridges via the
@@ -29,8 +42,8 @@ cannot reach their servers.
 
 Pause, tray and per-process bypass
 ----------------------------------
-Pause blocks tunneled traffic while keeping the session and engine warm;
-Resume reconnects quickly on the same route. Closing the window keeps
+Pause takes the tunnel down and traffic goes direct and unprotected while
+the engine stays warm; Resume reconnects quickly on the same route. Closing the window keeps
 Duru VPN running in the system tray; use the tray icon to pause, resume,
 disconnect or quit. In Settings > Bypass you can exclude individual
 processes (for example a game or a work app) from the System Tunnel;

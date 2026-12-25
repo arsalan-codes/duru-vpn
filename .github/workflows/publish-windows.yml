@@ -37,26 +37,46 @@ jobs:
           name: windows
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
-      - name: Attach the tested portable ZIP without replacing existing binaries
+      - name: Attach the tested installer and portable ZIP without replacing existing binaries
         run: |
-          # package.ps1 hardcodes the ZIP name (currently ...-0.9.7-1-...),
-          # so the artifact name can lag the tag revision (e.g. tag
-          # v0.9.7-2 vs artifact ...-0.9.7-1-...). Take the one ZIP the
-          # Windows build actually produced and rename it to the tag name
-          # instead of assuming the two already match.
+          # The artifact names carry the package version, which can lag
+          # the tag revision (e.g. tag v0.9.7-2 vs artifact
+          # ...-0.9.7-1-...). Take the one ZIP and the one installer the
+          # Windows build actually produced and rename them to the tag
+          # names instead of assuming the two already match.
           shopt -s nullglob
           zips=(duru-vpn-*-windows-x64.zip)
-          if [[ ${#zips[@]} -ne 1 ]]; then
-            echo "::error::Expected exactly one Windows ZIP artifact, found ${#zips[@]}: ${zips[*]}"
+          setups=(DuruVPN-*-Setup.exe)
+          if [[ ${#zips[@]} -ne 1 || ${#setups[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one Windows ZIP and one installer artifact, found zips=${zips[*]} setups=${setups[*]}"
             exit 1
           fi
+          version="${TAG#v}"
+          version="${version%-*}"
           file="duru-vpn-${TAG#v}-windows-x64.zip"
+          setup="DuruVPN-${version}-Setup.exe"
           if [[ "${zips[0]}" != "$file" ]]; then
             mv "${zips[0]}" "$file"
+          fi
+          if [[ "${setups[0]}" != "$setup" ]]; then
+            mv "${setups[0]}" "$setup"
           fi
           unzip -tq "$file"
           for name in duru-vpn-ui.exe duru-vpn.exe xray.exe sing-box.exe lantern.exe aether.exe duru-vpn-psiphon.exe lyrebird.exe wintun.dll libcronet.dll README.txt LICENSE LICENSE.xray LICENSE.sing-box LICENSE.lantern LICENSE.aether LICENSE.psiphon LICENSE.lyrebird LICENSE.wintun; do
             unzip -Z1 "$file" | grep -Fx "DuruVPN/$name"
           done
+          # The installer must be a real PE executable, not a stub error.
+          [[ "$(head -c 2 "$setup")" == "MZ" ]]
           sha256sum "$file" > "$file.sha256"
-          gh release upload "$TAG" "$file" "$file.sha256"
+          sha256sum "$setup" > "$setup.sha256"
+          gh release upload "$TAG" "$setup" "$setup.sha256" "$file" "$file.sha256"
+          # Keep the release-wide SHA256SUMS complete: append the two
+          # Windows entries when the release workflow did not add them.
+          if gh release download "$TAG" --pattern SHA256SUMS --output SHA256SUMS --clobber 2>/dev/null; then
+            for asset in "$setup" "$file"; do
+              if ! grep -q "  $asset\$" SHA256SUMS; then
+                sha256sum "$asset" >> SHA256SUMS
+              fi
+            done
+            gh release upload "$TAG" SHA256SUMS --clobber
+          fi

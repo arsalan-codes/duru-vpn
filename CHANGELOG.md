@@ -1,5 +1,19 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.10
+
+### Windows TUN and Tor fixes, fixed desktop window
+
+- Windows system tunnel starts again: `route_exclude_address` entries now always carry an explicit CIDR prefix (`255.255.255.255/32`, host entries `/32` or `/128`). sing-box decodes that list with `netip.ParsePrefix` and rejected the bare broadcast address, which killed the TUN front-end while proxy mode kept working.
+- Tor connects on Windows again: the Linux `SO_MARK` socket mark is now a no-op where it does not exist (Windows bypasses engine processes by name instead), instead of failing every Arti connection with "Socket routing marks require Linux". Linux and Android marking is unchanged.
+- The desktop window is fixed at a phone-like 420x760 logical size on Windows and Linux: not resizable, not maximizable, no maximize button or double-click maximize. Content scrolls inside the window, and the logical size scales with display DPI.
+- Android version code 27. Android code is unchanged in this release; the APK is rebuilt only to keep version numbers aligned.
+
+### Windows installer, no console window
+
+- Windows now ships a simple Inno Setup installer (`DuruVPN-<version>-Setup.exe`) next to the portable ZIP: welcome and finish pages, Program Files install with Desktop and Start Menu shortcuts, launch after install, clean uninstall, and in-place upgrades that keep settings. The first wizard page also offers a per-user install that needs no administrator rights; administrator approval is only for the all-users location (and, later, the System Tunnel adapter). Uninstall keeps settings and profiles unless the user explicitly answers yes to removing them. The installer is not code-signed yet, so SmartScreen may warn on first run; verify its SHA256 against the release checksum.
+- Opening Duru VPN on Windows no longer shows a terminal or cmd window: the engine is now a GUI-subsystem binary like the UI (CI verifies the PE subsystem of both), every sidecar core is spawned with `CREATE_NO_WINDOW`, and pluggable-transport helpers inherit a hidden console instead of popping up their own. Engine logs go to `<data_dir>/logs/engine.log` (rotated at 5 MiB) and to the in-app Logs page. CLI subcommands still print into the terminal that launched them, and `DURU_VPN_CONSOLE=1` keeps a visible console for debugging.
+
 ## Unreleased · 0.9.9
 
 ### Pause means direct internet

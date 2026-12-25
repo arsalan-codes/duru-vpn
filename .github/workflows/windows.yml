@@ -54,7 +54,8 @@ jobs:
             wintun.zip
             target/proxies/radiance-*.tar.gz
             target/pt/tor-expert-bundle-*.tar.gz
-          key: windows-sidecars-${{ hashFiles('packaging/windows/package.ps1', 'packaging/lantern/build.ps1', 'packaging/pt/build-windows.ps1') }}
+            innosetup-*.exe
+          key: windows-sidecars-${{ hashFiles('packaging/windows/package.ps1', 'packaging/windows/build-installer.ps1', 'packaging/lantern/build.ps1', 'packaging/pt/build-windows.ps1') }}
           restore-keys: |
             windows-sidecars-
       - name: Build Windows desktop
@@ -87,8 +88,17 @@ jobs:
         run: |
           try { ./packaging/windows/package.ps1 }
           catch { Write-Output "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
+      # Inno Setup installer from the same staged payload as the ZIP.
+      # The compiler itself is a pinned, SHA-256-verified download (the
+      # windows-2025 image ships neither Inno Setup nor NSIS).
+      - name: Build Windows installer
+        run: |
+          try { ./packaging/windows/build-installer.ps1 }
+          catch { Write-Output "::error::$($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"; exit 1 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows
-          path: duru-vpn-*-windows-x64.zip
+          path: |
+            duru-vpn-*-windows-x64.zip
+            DuruVPN-*-Setup.exe
           if-no-files-found: error

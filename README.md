@@ -1,6 +1,6 @@
 # Duru VPN
 
-Duru VPN is an open-source VPN client for **Android, Linux and Windows** (portable ZIP). Let Auto compare available routes, connect to a personal server, or combine two or three engines in a chain.
+Duru VPN is an open-source VPN client for **Android, Linux and Windows** (installer and portable ZIP). Let Auto compare available routes, connect to a personal server, or combine two or three engines in a chain.
 
 [Download the latest release](https://github.com/arsalan-codes/duru-vpn/releases/latest) · [Download page for your phone](https://arsalan-codes.github.io/duru-vpn/) · [Technical guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/arsalan-codes/duru-vpn/issues)
 
@@ -10,7 +10,7 @@ Duru VPN is an open-source VPN client for **Android, Linux and Windows** (portab
 
 | Platform | Install |
 | --- | --- |
-| Windows 10/11 · x64 | [Download the unsigned ZIP](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-3-windows-x64.zip) · [SHA256](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-3-windows-x64.zip.sha256). Extract all files (keep them together) and launch `duru-vpn-ui.exe` with WebView2 installed. System Tunnel asks for administrator approval. |
+| Windows 10/11 · x64 | Download `DuruVPN-<version>-Setup.exe` from the [latest release](https://github.com/arsalan-codes/duru-vpn/releases/latest) and run it (Program Files with shortcuts, or per-user with no administrator prompt; unsigned for now, so SmartScreen may warn — verify the SHA256 first). A portable ZIP with its own `.sha256` is there too: extract all files together and launch `duru-vpn-ui.exe`. WebView2 required; System Tunnel asks for administrator approval. |
 | Android 8+ | Download the signed APK for your device — [arm64-v8a](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-arm64-v8a.apk) (most phones), [armeabi-v7a](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-armeabi-v7a.apk) (32-bit ARM), [x86_64](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-x86_64.apk) (Chromebooks/emulators) or [universal](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-universal.apk) (all ABIs, larger) — open it and approve the VPN request on first connection. The x86_64 build has no Conjure bridge transport (Tor Browser ships none for that ABI); every other engine is included. |
 | Arch Linux · x86_64 | [Download the Arch package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn-0.9.7-3-x86_64.pkg.tar.zst) and install it with `sudo pacman -U ./duru-vpn-0.9.7-3-x86_64.pkg.tar.zst`. |
 | Debian/Ubuntu · amd64 | [Download the .deb package](https://github.com/arsalan-codes/duru-vpn/releases/download/v0.9.7-3/duru-vpn_0.9.7-3_amd64.deb) and install it with `sudo apt install ./duru-vpn_0.9.7-3_amd64.deb`. |

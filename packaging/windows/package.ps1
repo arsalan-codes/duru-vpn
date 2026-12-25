@@ -1,4 +1,5 @@
-# Assemble the portable Windows ZIP with full desktop parity: every engine
+# Assemble the portable Windows ZIP (and the staged payload the Inno
+# Setup installer is built from) with full desktop parity: every engine
 # (Tor/Arti in-process, Aether, Psiphon, Lantern, Xray, sing-box), the
 # lyrebird pluggable-transport client for bridges, and wintun.dll for the
 # sing-box System Tunnel. Everything sits next to duru-vpn.exe, where the
@@ -96,7 +97,14 @@ $tunConfig = Join-Path $env:TEMP 'duru-vpn-sing-box-tun-check.json'
       "strict_route": true,
       "stack": "system",
       "route_exclude_address": [
-        "192.168.0.0/16"
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "224.0.0.0/4",
+        "255.255.255.255/32",
+        "203.0.113.7/32",
+        "2001:db8::1/128"
       ]
     }
   ],
@@ -212,10 +220,33 @@ Invoke-SmokeTest 'lyrebird.exe' "$stage/lyrebird.exe" '--help'
 
 & "$stage/duru-vpn.exe" check --config examples/duru-vpn.toml
 if ($LASTEXITCODE) { throw 'Configuration smoke test failed' }
+
+# Opening the app must never flash a cmd window: both the UI and the
+# engine are GUI-subsystem binaries (PE optional-header subsystem 2).
+# The engine re-attaches to a parent terminal for CLI subcommands and
+# logs to a file in core mode; sidecar cores are spawned with
+# CREATE_NO_WINDOW by the engine.
+function Get-PeSubsystem($path) {
+    $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $path).Path)
+    $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)
+    # Optional header starts 24 bytes after the PE signature; the
+    # subsystem field sits 68 bytes into it for both PE32 and PE32+.
+    return [System.BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+}
+foreach ($guiBinary in 'duru-vpn-ui.exe', 'duru-vpn.exe') {
+    $subsystem = Get-PeSubsystem "$stage/$guiBinary"
+    if ($subsystem -ne 2) {
+        throw "$guiBinary is not a GUI-subsystem binary (subsystem $subsystem); it would open a console window"
+    }
+}
 $gui = Start-Process "$stage/duru-vpn-ui.exe" -PassThru
 try {
     if ($gui.WaitForExit(8000)) { throw "GUI exited early: $($gui.ExitCode)" }
 } finally {
     if (!$gui.HasExited) { $gui.Kill($true) }
 }
-Compress-Archive -Path $stage.FullName -DestinationPath duru-vpn-0.9.7-1-windows-x64.zip -Force
+$cargoToml = Get-Content 'Cargo.toml' -Raw
+if ($cargoToml -notmatch '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"') {
+    throw 'Could not read the version from Cargo.toml'
+}
+Compress-Archive -Path $stage.FullName -DestinationPath "duru-vpn-$($Matches[1])-1-windows-x64.zip" -Force

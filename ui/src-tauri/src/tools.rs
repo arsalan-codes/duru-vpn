@@ -62,8 +62,21 @@ pub async fn open_page(app: tauri::AppHandle, page: String, body: String) -> Res
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        std::process::Command::new(if cfg!(windows) { "explorer.exe" } else { "xdg-open" })
+        let mut command = std::process::Command::new(if cfg!(windows) {
+            "explorer.exe"
+        } else {
+            "xdg-open"
+        });
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        }
+        command
             .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|_| "Could not open your browser".to_owned())?;
         Ok(())

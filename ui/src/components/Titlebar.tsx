@@ -1,8 +1,4 @@
-import {
-  closeWindow,
-  minimizeWindow,
-  toggleMaximizeWindow,
-} from "../bridge";
+import { closeWindow, minimizeWindow } from "../bridge";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
 
@@ -18,16 +14,9 @@ export function Titlebar({
   state: string;
 }) {
   return (
-    <header
-      className="titlebar"
-      data-tauri-drag-region
-      onDoubleClick={(event) => {
-        const target = event.target as HTMLElement;
-        if (target.hasAttribute("data-tauri-drag-region")) {
-          void toggleMaximizeWindow();
-        }
-      }}
-    >
+    // Fixed-size desktop window (420x760, not resizable/maximizable in
+    // tauri.conf.json): no maximize button and no double-click maximize.
+    <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-brand" data-tauri-drag-region>
         <span className="titlebar-name" data-tauri-drag-region>
           Duru VPN
@@ -52,15 +41,6 @@ export function Titlebar({
           onClick={() => void minimizeWindow()}
         >
           <Icon name="winMin" size={13} />
-        </button>
-        <button
-          type="button"
-          className="window-btn"
-          aria-label={t("win.maximize")}
-          title={t("win.maximize")}
-          onClick={() => void toggleMaximizeWindow()}
-        >
-          <Icon name="winMax" size={12} />
         </button>
         <button
           type="button"

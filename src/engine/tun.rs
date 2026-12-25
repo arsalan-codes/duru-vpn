@@ -294,6 +294,23 @@ pub const WINDOWS_ENGINE_PROCESSES: &[&str] = &[
 /// Fake IPv6 range paired with `tun.virtual_dns_pool` for AAAA answers.
 const FAKEIP_V6_RANGE: &str = "fc00::/18";
 
+/// CIDR text sing-box accepts. `IpCidr`'s `Display` drops the prefix for
+/// host routes (`255.255.255.255/32` prints as `255.255.255.255`), and
+/// sing-box decodes `route_exclude_address` with `netip.ParsePrefix`,
+/// which rejects a bare address and kills the whole TUN front-end.
+/// Always emit an explicit prefix: `/32` for IPv4 hosts, `/128` for
+/// IPv6 hosts, and leave real ranges untouched.
+fn prefix_string(cidr: &IpCidr) -> String {
+    let text = cidr.to_string();
+    if text.contains('/') {
+        text
+    } else if cidr.is_ipv6() {
+        format!("{text}/128")
+    } else {
+        format!("{text}/32")
+    }
+}
+
 /// Generated sing-box configuration for the Windows system tunnel. Pure
 /// (no I/O, no cfg) so it is unit-testable on every platform; the Windows
 /// starter writes it to `data_dir/duru-tun-singbox.json` and runs the
@@ -438,7 +455,7 @@ pub fn singbox_tun_config(
     });
     if !bypass.is_empty() {
         tun_inbound["route_exclude_address"] = json!(
-            bypass.iter().map(ToString::to_string).collect::<Vec<_>>()
+            bypass.iter().map(prefix_string).collect::<Vec<_>>()
         );
     }
 
@@ -1772,6 +1789,16 @@ mod tests {
         let excluded = inbound["route_exclude_address"].as_array().unwrap();
         assert!(excluded.iter().any(|v| v == "192.168.0.0/16"));
         assert!(excluded.iter().any(|v| v == "203.0.113.0/24"));
+        // Host routes keep an explicit prefix: sing-box decodes this list
+        // with netip.ParsePrefix and rejects bare addresses, which used
+        // to kill the Windows TUN front-end on the broadcast entry.
+        assert!(excluded.iter().any(|v| v == "255.255.255.255/32"));
+        assert!(
+            excluded
+                .iter()
+                .all(|v| v.as_str().is_some_and(|text| text.contains('/'))),
+            "every route_exclude_address entry needs a CIDR prefix: {excluded:?}"
+        );
 
         assert_eq!(config["dns"]["servers"][0]["type"], "fakeip");
         assert_eq!(config["dns"]["servers"][0]["inet4_range"], "198.18.0.0/15");
@@ -1799,6 +1826,36 @@ mod tests {
         assert_eq!(socks["server_port"], 19050);
         assert_eq!(socks["username"], cfg.socks.username);
         assert_eq!(socks["password"], "secret");
+    }
+
+    #[test]
+    fn prefix_string_always_emits_a_cidr_prefix() {
+        // Host routes: Display drops the prefix, sing-box needs it back.
+        assert_eq!(
+            prefix_string(&"255.255.255.255/32".parse::<IpCidr>().unwrap()),
+            "255.255.255.255/32"
+        );
+        assert_eq!(
+            prefix_string(&"203.0.113.7".parse::<IpCidr>().unwrap()),
+            "203.0.113.7/32"
+        );
+        assert_eq!(
+            prefix_string(&"2001:db8::1/128".parse::<IpCidr>().unwrap()),
+            "2001:db8::1/128"
+        );
+        assert_eq!(
+            prefix_string(&"2001:db8::2".parse::<IpCidr>().unwrap()),
+            "2001:db8::2/128"
+        );
+        // Real ranges pass through untouched.
+        assert_eq!(
+            prefix_string(&"192.168.0.0/16".parse::<IpCidr>().unwrap()),
+            "192.168.0.0/16"
+        );
+        assert_eq!(
+            prefix_string(&"fd00::/8".parse::<IpCidr>().unwrap()),
+            "fd00::/8"
+        );
     }
 
     #[test]

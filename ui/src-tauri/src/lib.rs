@@ -2464,6 +2464,11 @@ fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_j
     let binary = find_binary().ok_or_else(|| "the duru-vpn binary was not found".to_owned())?;
     let path = resolve_config()?;
     let mut command = Command::new(&binary);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
     command
         .arg("bridges")
         .arg("--json")

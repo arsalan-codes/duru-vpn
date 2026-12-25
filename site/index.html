@@ -80,9 +80,14 @@
     return node;
   }
 
-  function assetCard(asset, arch, recommended, reason) {
+  function assetCard(asset, arch, recommended, reason, title, buttonLabel) {
     var card = el("div", "card" + (recommended ? " recommended" : ""));
-    if (recommended) card.appendChild(el("span", "badge", "پیشنهاد برای گوشی شما"));
+    if (recommended) card.appendChild(el("span", "badge", title ? "پیشنهاد" : "پیشنهاد برای گوشی شما"));
+    if (title) {
+      var heading = el("div", null, null);
+      heading.appendChild(el("strong", null, title));
+      card.appendChild(heading);
+    }
     if (arch) {
       var title = el("div", null, null);
       var strong = el("strong", "ltr", arch);
@@ -96,7 +101,7 @@
       card.appendChild(el("div", "sha", "SHA256: " + asset.digest.slice(7)));
     }
     if (recommended && reason) card.appendChild(el("p", "note", reason));
-    var link = el("a", "btn" + (recommended ? "" : " secondary"), "دانلود");
+    var link = el("a", "btn" + (recommended ? "" : " secondary"), buttonLabel || "دانلود");
     link.href = asset.browser_download_url;
     link.rel = "noopener";
     card.appendChild(link);
@@ -148,7 +153,7 @@
       var arch = DuruArch.assetArch(a.name);
       if (arch) apks[arch] = a;
       else if (a.name === "SHA256SUMS") checksums = a;
-      else if (/\.(zip|deb|rpm|zst)$/i.test(a.name)) desktop.push(a);
+      else if (/\.(zip|deb|rpm|zst)$/i.test(a.name) || /-Setup\.exe$/i.test(a.name)) desktop.push(a);
     });
 
     var status = document.getElementById("status");
@@ -182,7 +187,20 @@
 
     var deskBox = document.getElementById("desktop");
     deskBox.textContent = "";
-    desktop.forEach(function (a) { deskBox.appendChild(assetCard(a, null, false)); });
+    var installer = desktop.filter(function (a) { return /-Setup\.exe$/i.test(a.name); })[0];
+    var portable = desktop.filter(function (a) { return /windows-x64\.zip$/i.test(a.name); })[0];
+    var linux = desktop.filter(function (a) { return a !== installer && a !== portable; });
+    if (installer) {
+      deskBox.appendChild(assetCard(installer, null, true,
+        "اینستالر ساده ویندوز: نصب در Program Files با میانبر دسکتاپ و منوی استارت؛ نصب فقط برای کاربر فعلی بدون دسترسی مدیر هم ممکن است. اینستالر هنوز امضای کد ندارد و SmartScreen ممکن است هشدار بدهد؛ فقط از همین صفحه رسمی دانلود کنید و SHA256 را مقایسه کنید.",
+        "ویندوز — اینستالر (پیشنهاد)", "دانلود اینستالر ویندوز"));
+    }
+    if (portable) {
+      deskBox.appendChild(assetCard(portable, null, false,
+        "نسخه پرتابل بدون نصب: فایل‌ها را کنار هم استخراج کنید و duru-vpn-ui.exe را اجرا کنید.",
+        "ویندوز — ZIP پرتابل", "دانلود ZIP پرتابل"));
+    }
+    linux.forEach(function (a) { deskBox.appendChild(assetCard(a, null, false)); });
     if (checksums) {
       var p = el("p", "note", null);
       var a = el("a", "ltr", "SHA256SUMS");

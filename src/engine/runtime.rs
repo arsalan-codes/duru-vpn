@@ -8,7 +8,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use std::os::fd::AsRawFd;
 
 use anyhow::{Context, Result};
@@ -39,12 +39,24 @@ pub fn create(mark: Option<u32>) -> Result<EngineRuntime> {
     create_with_proxy(mark, None)
 }
 
+/// The mark that will actually be applied. `SO_MARK` exists on Linux and
+/// Android only; on Windows the TUN front-end bypasses engine processes
+/// by name instead, so a requested mark is a no-op there rather than a
+/// hard failure on every Tor connection.
+fn effective_mark(mark: Option<u32>) -> Option<u32> {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        mark
+    } else {
+        None
+    }
+}
+
 pub fn create_with_proxy(mark: Option<u32>, upstream: Option<SocketAddr>) -> Result<EngineRuntime> {
     let base = PreferredRuntime::current().context("failed to acquire the async runtime")?;
     let provider = MarkedTcpProvider {
         inner: base.clone(),
         upstream,
-        mark,
+        mark: effective_mark(mark),
     };
     Ok(base.with_tcp_provider(provider))
 }
@@ -88,10 +100,13 @@ impl NetStreamProvider<SocketAddr> for MarkedTcpProvider {
         }
 
         if let Some(mark) = self.mark {
-            #[cfg(unix)]
+            // `effective_mark` already drops the mark where SO_MARK does
+            // not exist; keep the connect path a no-op there too, never
+            // an error, so Tor still dials on Windows.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             set_socket_mark(socket.as_raw_fd(), mark)?;
-            #[cfg(windows)]
-            return Err(io::Error::other("Socket routing marks require Linux"));
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            let _ = mark;
         }
 
         let mut stream = socket.connect(target).await?;
@@ -152,7 +167,7 @@ async fn connect_via_socks(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn set_socket_mark(fd: impl AsRawFd, mark: u32) -> io::Result<()> {
     let value = mark as libc::c_int;
     // SAFETY: `value` is a valid int buffer for the duration of the call and
@@ -177,6 +192,21 @@ fn set_socket_mark(fd: impl AsRawFd, mark: u32) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn effective_mark_is_a_no_op_without_so_mark() {
+        // Linux/Android keep the requested mark; Windows (and anything
+        // else without SO_MARK) drops it so Tor dials unmarked instead
+        // of failing every connection.
+        let expected = if cfg!(any(target_os = "linux", target_os = "android")) {
+            Some(ENGINE_MARK)
+        } else {
+            None
+        };
+        assert_eq!(effective_mark(Some(ENGINE_MARK)), expected);
+        assert_eq!(effective_mark(None), None);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn marking_a_socket_requires_privileges_or_succeeds() {
         // In an unprivileged test process this returns EPERM; inside a user
