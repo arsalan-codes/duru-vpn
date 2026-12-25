@@ -16,3 +16,9 @@ keystore.properties
 /packaging/android/jniLibs/arm64-v8a/libxray.so
 /packaging/android/jniLibs/arm64-v8a/libsingbox.so
 /packaging/android/jniLibs/arm64-v8a/liblantern.so
+
+# Per-ABI Android engines are built/fetched at packaging time; only the
+# arm64-v8a PT copies and libaether.so above are committed.
+# (armeabi-v7a and x86_64 jniLibs are entirely generated.)
+/packaging/android/jniLibs/armeabi-v7a/
+/packaging/android/jniLibs/x86_64/

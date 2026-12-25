@@ -38,11 +38,14 @@ linker_flags="-Wl,-z,max-page-size=16384"
 case "${1:-host}" in
   host) out="$cache/lantern" ;;
   android)
-    export GOOS=android GOARCH=arm64 CGO_ENABLED=1
-    export CC="${NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-    linker_flags="$linker_flags -static-libstdc++"
+    # shellcheck source=packaging/android/abi.sh
+    source packaging/android/abi.sh
+    android_require_single_abi
+    export GOOS=android GOARCH="$ANDROID_GOARCH" GOARM="$ANDROID_GOARM" CGO_ENABLED=1
+    export CC="${NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin/$ANDROID_CLANG"
+    linker_flags="${ANDROID_PAGE_LDFLAGS:-} -static-libstdc++"
     export CXX="${CC}++"
-    out="$PWD/packaging/android/jniLibs/arm64-v8a/liblantern.so" ;;
+    out="$PWD/packaging/android/jniLibs/$DURU_ANDROID_ABI/liblantern.so" ;;
   windows)
     # Pure-Go cross-compile; the Windows package bundles lantern.exe next
     # to duru-vpn.exe, where binary() in src/engine/proxy.rs looks for it.

@@ -14,30 +14,11 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
-PKGREL=${PKGREL:-1}
+# shellcheck source=packaging/linux/common.sh
+source "$ROOT/packaging/linux/common.sh"
 ARCH=x86_64
-PKGNAME=duru-vpn
-"$ROOT/packaging/proxies/fetch.sh" host
-"$ROOT/packaging/lantern/build.sh" host
-CORE="$ROOT/target/release/duru-vpn"
-GUI="$ROOT/ui/src-tauri/target/release/duru-vpn-ui"
-AETHER="$ROOT/target/aether/release/aether"
-PSIPHON="$ROOT/target/psiphon/duru-vpn-psiphon"
-ICONS="$ROOT/ui/src-tauri/icons"
-OUT=${OUT:-$ROOT/release}
 PKGFILE="$OUT/$PKGNAME-$VERSION-$PKGREL-$ARCH.pkg.tar.zst"
 
-for bin in "$CORE" "$GUI" "$AETHER" "$PSIPHON" "$ROOT/packaging/pt/lyrebird"; do
-  if [[ ! -x "$bin" ]]; then
-    echo "missing $bin; build the release binaries first:" >&2
-    echo "  cargo build --release" >&2
-    echo "  (cd ui && npm run build) && (cd ui/src-tauri && cargo build --release --features custom-protocol)" >&2
-    echo "  packaging/aether/build-engine.sh host" >&2
-    echo "  packaging/psiphon/build-engine.sh host" >&2
-    exit 1
-  fi
-done
 for tool in bsdtar zstd; do
   command -v "$tool" >/dev/null || { echo "$tool is required" >&2; exit 1; }
 done
@@ -45,29 +26,8 @@ done
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/duru-vpn-pkg.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 
-for name in xray sing-box lantern; do
-  install -Dm755 "$ROOT/target/proxies/$name" "$STAGE/usr/lib/duru-vpn/$name"
-  install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.$name"
-done
-install -Dm755 "$CORE" "$STAGE/usr/bin/duru-vpn"
-install -Dm755 "$GUI" "$STAGE/usr/bin/duru-vpn-ui"
-install -Dm755 "$AETHER" "$STAGE/usr/lib/duru-vpn/aether"
-install -Dm755 "$PSIPHON" "$STAGE/usr/lib/duru-vpn/duru-vpn-psiphon"
-install -Dm644 "$ROOT/target/psiphon/LICENSE" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.psiphon"
-install -Dm644 "$ROOT/target/psiphon/SOURCE" "$STAGE/usr/share/doc/duru-vpn/PSIPHON-SOURCE"
-install -Dm755 "$ROOT/packaging/pt/lyrebird" "$STAGE/usr/lib/duru-vpn/pt/lyrebird"
-install -Dm644 "$ROOT/packaging/pt/README.md" "$STAGE/usr/share/doc/duru-vpn/pt/README.md"
-install -Dm644 "$ROOT/third_party/aether/LICENSE" "$STAGE/usr/share/licenses/duru-vpn/LICENSE.aether"
-cp -a "$ROOT/third_party/aether/license-texts" "$STAGE/usr/share/licenses/duru-vpn/aether-license-texts"
-install -Dm644 "$ROOT/packaging/duru-vpn.desktop" "$STAGE/usr/share/applications/duru-vpn.desktop"
-install -Dm644 "$ROOT/README.md" "$STAGE/usr/share/doc/duru-vpn/README.md"
+linux_stage_package "$STAGE"
 install -m644 "$ROOT/packaging/arch/install.sh" "$STAGE/.INSTALL"
-
-install -Dm644 "$ICONS/32x32.png" "$STAGE/usr/share/icons/hicolor/32x32/apps/duru-vpn.png"
-install -Dm644 "$ROOT/packaging/duru-vpn-64.png" "$STAGE/usr/share/icons/hicolor/64x64/apps/duru-vpn.png"
-install -Dm644 "$ICONS/128x128.png" "$STAGE/usr/share/icons/hicolor/128x128/apps/duru-vpn.png"
-install -Dm644 "$ICONS/128x128@2x.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/duru-vpn.png"
-install -Dm644 "$ICONS/icon.png" "$STAGE/usr/share/icons/hicolor/512x512/apps/duru-vpn.png"
 
 INSTALLED_SIZE=$(find "$STAGE/usr" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
 
@@ -115,14 +75,7 @@ mkdir -p "$OUT"
     .PKGINFO .INSTALL .MTREE usr
 )
 
-(
-  cd "$OUT"
-  shopt -s nullglob
-  files=(duru-vpn-*.pkg.tar.zst duru-vpn-*.apk)
-  if (( ${#files[@]} > 0 )); then
-    sha256sum "${files[@]}" | sort -k2 > SHA256SUMS
-  fi
-)
+linux_update_sha256sums "$OUT"
 
 echo "built $PKGFILE ($(du -h "$PKGFILE" | cut -f1))"
 if command -v pacman >/dev/null; then

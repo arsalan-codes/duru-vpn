@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  PKGREL: "1"
+  PKGREL: "3"
 
 jobs:
   linux:
@@ -27,7 +27,7 @@ jobs:
             libssl-dev libgtk-3-dev libsqlite3-dev \
             libwebkit2gtk-4.1-dev libsoup-3.0-dev \
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
-            libarchive-tools zstd
+            libarchive-tools zstd rpm
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -77,22 +77,36 @@ jobs:
           (cd ui && npm ci && npm run build)
           (cd ui/src-tauri && cargo build --release --locked --features custom-protocol)
 
-      - name: Package Arch Linux release
+      - name: Package Linux releases (Arch, Debian, RPM)
         run: |
           PKGREL="$PKGREL" packaging/arch/build-release.sh
+          PKGREL="$PKGREL" packaging/deb/build-release.sh
+          PKGREL="$PKGREL" packaging/rpm/build-release.sh
           ls -lh release
+          # Every Linux package must ship the same /usr tree.
+          dpkg-deb --contents release/duru-vpn_*_amd64.deb | awk '$1 ~ /^-/ {print $6}' | sed 's|^\./||' | sort > /tmp/deb-files.txt
+          rpm -qlp release/duru-vpn-*.x86_64.rpm | grep -vE '^/usr/(lib|share/(doc|icons|licenses))(/duru-vpn(/pt|/aether-license-texts)?)?$|^/usr/share/icons/hicolor/[0-9]+x[0-9]+$' | sed 's|^/||' | sort > /tmp/rpm-files.txt
+          diff /tmp/deb-files.txt /tmp/rpm-files.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux-package
           path: |
             release/duru-vpn-*.pkg.tar.zst
+            release/duru-vpn_*_amd64.deb
+            release/duru-vpn-*.x86_64.rpm
             release/SHA256SUMS
           if-no-files-found: error
 
   android:
-    name: Android APK (arm64-v8a)
+    name: Android APK (${{ matrix.abi }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64, universal]
+    env:
+      DURU_ANDROID_ABI: ${{ matrix.abi }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -115,14 +129,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: android
+          key: android-${{ matrix.abi }}
           workspaces: |
             . -> target
             ui/src-tauri -> ui/src-tauri/target
@@ -175,11 +189,18 @@ jobs:
           go-version: '1.26.10'
           cache: false
 
-      - name: Build Android Aether engine
-        run: packaging/android/ci-build.sh packaging/aether/build-engine.sh android
-
-      - name: Build Android Psiphon engine
-        run: packaging/android/ci-build.sh packaging/psiphon/build-engine.sh android
+      - name: Build Android engines for every ABI in this APK
+        run: |
+          if [[ "$DURU_ANDROID_ABI" == universal ]]; then
+            ABIS="arm64-v8a armeabi-v7a x86_64"
+          else
+            ABIS="$DURU_ANDROID_ABI"
+          fi
+          for abi in $ABIS; do
+            DURU_ANDROID_ABI="$abi" packaging/android/ci-build.sh packaging/aether/build-engine.sh android
+            DURU_ANDROID_ABI="$abi" packaging/android/ci-build.sh packaging/psiphon/build-engine.sh android
+            DURU_ANDROID_ABI="$abi" packaging/android/fetch-pt.sh
+          done
 
       - name: Build signed Android release
         env:
@@ -192,7 +213,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: android-apk
+          name: android-apk-${{ matrix.abi }}
           path: release/duru-vpn-*.apk
           if-no-files-found: error
 
@@ -210,15 +231,23 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: android-apk
+          pattern: android-apk-*
           path: artifacts/android
+          merge-multiple: true
 
       - name: Collect release files
         run: |
           mkdir -p release
-          cp artifacts/linux/*.pkg.tar.zst release/
+          cp artifacts/linux/*.pkg.tar.zst artifacts/linux/*.deb artifacts/linux/*.rpm release/
           cp artifacts/android/*.apk release/
-          (cd release && sha256sum *.pkg.tar.zst *.apk | sort -k2 > SHA256SUMS)
+          # Refuse to publish an incomplete release: every standard
+          # Android ABI plus universal, and all three Linux packages.
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for abi in arm64-v8a armeabi-v7a x86_64 universal; do
+            [[ -f "release/duru-vpn-$VERSION-$abi.apk" ]] || { echo "::error::missing Android APK for $abi"; exit 1; }
+          done
+          ls release/duru-vpn-*.pkg.tar.zst release/duru-vpn_*_amd64.deb release/duru-vpn-*.x86_64.rpm >/dev/null
+          (cd release && sha256sum *.pkg.tar.zst *.deb *.rpm *.apk | sort -k2 > SHA256SUMS)
           cat release/SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

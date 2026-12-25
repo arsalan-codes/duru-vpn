@@ -63,15 +63,21 @@ case "${1:-host}" in
     (cd "$source_dir" && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=vendor -trimpath -o "$output" ./DuruClient)
     ;;
   android)
+    # shellcheck source=packaging/android/abi.sh
+    source "$ROOT/packaging/android/abi.sh"
+    android_require_single_abi
     : "${NDK_HOME:?Set NDK_HOME to the Android NDK directory}"
     toolchain="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-    output="$ROOT/packaging/android/jniLibs/arm64-v8a/libduru_vpn_psiphon.so"
+    output="$ROOT/packaging/android/jniLibs/$DURU_ANDROID_ABI/libduru_vpn_psiphon.so"
+    mkdir -p "$(dirname "$output")"
+    psiphon_ldflags="-checklinkname=0"
+    [[ -n "$ANDROID_PAGE_LDFLAGS" ]] && psiphon_ldflags="$psiphon_ldflags -extldflags=$ANDROID_PAGE_LDFLAGS"
     # Upstream Android/make.bash uses checklinkname=0 for anet's Android
     # interface enumeration, which references Go's IPv6 zone caches.
-    (cd "$source_dir" && GOOS=android GOARCH=arm64 CGO_ENABLED=1 \
-      CC="$toolchain/aarch64-linux-android26-clang" \
+    (cd "$source_dir" && GOOS=android GOARCH="$ANDROID_GOARCH" GOARM="$ANDROID_GOARM" CGO_ENABLED=1 \
+      CC="$toolchain/$ANDROID_CLANG" \
       go build -mod=vendor -trimpath -buildmode=pie \
-        -ldflags '-checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384' -o "$output" ./DuruClient)
+        -ldflags "$psiphon_ldflags" -o "$output" ./DuruClient)
     ;;
   *) echo "usage: $0 [host|windows|android]" >&2; exit 1 ;;
 esac

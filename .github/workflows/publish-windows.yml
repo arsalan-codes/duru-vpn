@@ -39,7 +39,21 @@ jobs:
           github-token: ${{ github.token }}
       - name: Attach the tested portable ZIP without replacing existing binaries
         run: |
+          # package.ps1 hardcodes the ZIP name (currently ...-0.9.7-1-...),
+          # so the artifact name can lag the tag revision (e.g. tag
+          # v0.9.7-2 vs artifact ...-0.9.7-1-...). Take the one ZIP the
+          # Windows build actually produced and rename it to the tag name
+          # instead of assuming the two already match.
+          shopt -s nullglob
+          zips=(duru-vpn-*-windows-x64.zip)
+          if [[ ${#zips[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one Windows ZIP artifact, found ${#zips[@]}: ${zips[*]}"
+            exit 1
+          fi
           file="duru-vpn-${TAG#v}-windows-x64.zip"
+          if [[ "${zips[0]}" != "$file" ]]; then
+            mv "${zips[0]}" "$file"
+          fi
           unzip -tq "$file"
           for name in duru-vpn-ui.exe duru-vpn.exe xray.exe sing-box.exe lantern.exe aether.exe duru-vpn-psiphon.exe lyrebird.exe wintun.dll libcronet.dll README.txt LICENSE LICENSE.xray LICENSE.sing-box LICENSE.lantern LICENSE.aether LICENSE.psiphon LICENSE.lyrebird LICENSE.wintun; do
             unzip -Z1 "$file" | grep -Fx "DuruVPN/$name"

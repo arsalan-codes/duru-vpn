@@ -1,5 +1,20 @@
 # Duru VPN changelog
 
+## [0.9.7-3](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.7-3) · 2026-12-25
+
+### More Android and Linux packages
+
+- Android now ships every standard ABI: `arm64-v8a`, `armeabi-v7a` (32-bit ARM) and `x86_64` (Chromebooks/emulators), plus a `universal` APK containing all three. Every APK bundles the full engine set for its ABI; the only exception is the Conjure bridge transport on x86_64, which Tor Browser does not publish for that ABI, so Conjure bridges stay unavailable there.
+- Linux now ships Debian/Ubuntu (`.deb`) and Fedora/RHEL (`.rpm`) packages next to the Arch package, with the same binaries, sidecars, desktop entry, icons and `cap_net_admin` install step.
+- No Android or desktop feature changes in this release; it only adds package variants. The Windows ZIP is rebuilt unchanged apart from its file name.
+
+### Downloads
+
+- Android 8+ APKs (arm64-v8a, armeabi-v7a, x86_64, universal), version code 24.
+- Arch, Debian/Ubuntu and Fedora/RHEL x86_64 packages.
+- Windows 10/11 x64 portable ZIP (unsigned) with its own SHA256 file.
+- Verify the Android and Linux downloads with SHA256SUMS.
+
 ## [0.9.7-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.7-1) · 2026-12-25
 
 ### Windows desktop parity

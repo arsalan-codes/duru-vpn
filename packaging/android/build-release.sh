@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Build and sign the Android release APK (arm64-v8a).
+# Build and sign one Android release APK.
+#
+#   DURU_ANDROID_ABI=arm64-v8a    (default) 64-bit ARM
+#   DURU_ANDROID_ABI=armeabi-v7a             32-bit ARM
+#   DURU_ANDROID_ABI=x86_64                  Intel/AMD Chromebooks, emulators
+#   DURU_ANDROID_ABI=universal               every ABI above in one APK
 #
 # Requires an Android SDK (platform 36, build-tools, NDK r27+), JDK 17, the
-# Rust Android target and the Tauri CLI (ui/node_modules):
+# Rust Android target(s) and the Tauri CLI (ui/node_modules):
 #
 #   export JAVA_HOME=/path/to/jdk-17
 #   export ANDROID_HOME=/path/to/android-sdk
@@ -13,15 +18,30 @@
 #   export DURU_VPN_KEY_PASSWORD=...
 #   packaging/android/build-release.sh
 #
+# Before this script, build/fetch every engine for each ABI in the APK:
+#   DURU_ANDROID_ABI=<abi> packaging/aether/build-engine.sh android
+#   DURU_ANDROID_ABI=<abi> packaging/psiphon/build-engine.sh android
+#   DURU_ANDROID_ABI=<abi> packaging/android/fetch-pt.sh
+# (proxies and Lantern are (re)built by this script itself.)
+#
 # The pluggable-transport executables in packaging/android/jniLibs come from
 # the official Tor Browser Android APK (see packaging/android/pt-provenance.md).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=packaging/android/abi.sh
+source "$ROOT/packaging/android/abi.sh"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 OUT=${OUT:-$ROOT/release}
 GEN="$ROOT/ui/src-tauri/gen/android"
 MAIN="$GEN/app/src/main"
+
+if [[ "$DURU_ANDROID_ABI" == universal ]]; then
+  # shellcheck disable=SC2206
+  ABIS=($ANDROID_ABIS)
+else
+  ABIS=("$DURU_ANDROID_ABI")
+fi
 
 for var in JAVA_HOME ANDROID_HOME NDK_HOME DURU_VPN_KEYSTORE_PASSWORD DURU_VPN_KEY_PASSWORD; do
   [[ -n "${!var:-}" ]] || { echo "$var must be set" >&2; exit 1; }
@@ -41,12 +61,40 @@ export DURU_VPN_KEYSTORE_PASSWORD DURU_VPN_KEY_PASSWORD
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1)
 [[ -x "$BUILD_TOOLS/apksigner" ]] || { echo "apksigner not found under $ANDROID_HOME/build-tools" >&2; exit 1; }
 
-[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libduru_vpn_psiphon.so" ]] || {
-  echo "missing libduru_vpn_psiphon.so; run packaging/psiphon/build-engine.sh android first" >&2
-  exit 1
-}
-"$ROOT/packaging/proxies/fetch.sh" android
-"$ROOT/packaging/lantern/build.sh" android
+# Every engine must be present for every ABI in this APK; never ship an
+# APK whose UI offers a core that is missing for the device ABI.
+# libConjure.so is the one exception: Tor Browser ships no Conjure for
+# x86_64, and the app already treats that transport as unavailable.
+REQUIRED_SOS="libaether.so libc++_shared.so libduru_vpn_psiphon.so libxray.so libsingbox.so liblantern.so libLyrebird.so"
+for abi in "${ABIS[@]}"; do
+  for so in $REQUIRED_SOS; do
+    [[ -f "$ROOT/packaging/android/jniLibs/$abi/$so" ]] || {
+      case "$so" in
+        libaether.so|libc++_shared.so) hint="DURU_ANDROID_ABI=$abi packaging/aether/build-engine.sh android" ;;
+        libduru_vpn_psiphon.so)        hint="DURU_ANDROID_ABI=$abi packaging/psiphon/build-engine.sh android" ;;
+        libLyrebird.so)                hint="DURU_ANDROID_ABI=$abi packaging/android/fetch-pt.sh" ;;
+        *)                             hint="built by this script; check the proxies/Lantern build above" ;;
+      esac
+      # xray/sing-box/lantern are built below, so only pre-built engines
+      # are hard requirements at this point.
+      case "$so" in
+        libxray.so|libsingbox.so|liblantern.so) ;;
+        *) echo "missing packaging/android/jniLibs/$abi/$so; run: $hint" >&2; exit 1 ;;
+      esac
+    }
+  done
+done
+
+for abi in "${ABIS[@]}"; do
+  DURU_ANDROID_ABI="$abi" "$ROOT/packaging/proxies/fetch.sh" android
+  DURU_ANDROID_ABI="$abi" "$ROOT/packaging/lantern/build.sh" android
+  for so in $REQUIRED_SOS; do
+    [[ -f "$ROOT/packaging/android/jniLibs/$abi/$so" ]] || {
+      echo "missing packaging/android/jniLibs/$abi/$so after engine builds" >&2
+      exit 1
+    }
+  done
+done
 for name in xray sing-box lantern; do
   install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$MAIN/assets/duru-vpn/LICENSE.$name"
 done
@@ -56,26 +104,62 @@ install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/duru-vpn/PSIPHON-SOUR
 # Keep the generated Android project in sync with the sources under packaging/.
 cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
 cp -r "$ROOT"/packaging/android/res/. "$MAIN/res/"
-for abi in arm64-v8a; do
+# Start from a clean jniLibs so a previous ABI build cannot leak its
+# libraries into this APK (a wrong-ABI .so would break native loading).
+rm -rf "$MAIN/jniLibs"
+for abi in "${ABIS[@]}"; do
   mkdir -p "$MAIN/jniLibs/$abi"
   for so in "$ROOT"/packaging/android/jniLibs/$abi/*.so; do
     install -m 755 "$so" "$MAIN/jniLibs/$abi/$(basename "$so")"
   done
 done
-[[ -f "$ROOT/packaging/android/jniLibs/arm64-v8a/libaether.so" ]] || {
-  echo "missing libaether.so; run packaging/aether/build-engine.sh android first" >&2
-  exit 1
-}
 
-(cd "$ROOT/ui" && npx tauri android build --apk --target aarch64 --ci)
+TAURI_TARGETS=()
+for abi in "${ABIS[@]}"; do
+  case "$abi" in
+    arm64-v8a)   TAURI_TARGETS+=(--target aarch64) ;;
+    armeabi-v7a) TAURI_TARGETS+=(--target armv7) ;;
+    x86_64)      TAURI_TARGETS+=(--target x86_64) ;;
+  esac
+done
+(cd "$ROOT/ui" && npx tauri android build --apk "${TAURI_TARGETS[@]}" --ci)
 
 UNSIGNED="$GEN/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 [[ -f "$UNSIGNED" ]] || { echo "unsigned APK not found at $UNSIGNED" >&2; exit 1; }
 
+# Verify the APK really contains exactly the requested ABIs, each with
+# the app library and every required engine, before signing it.
+python3 - "$UNSIGNED" "${ABIS[@]}" <<'PYEOF'
+import sys
+import zipfile
+
+apk, abis = sys.argv[1], sys.argv[2:]
+required = {
+    "libaether.so", "libc++_shared.so", "libduru_vpn_psiphon.so",
+    "libxray.so", "libsingbox.so", "liblantern.so", "libLyrebird.so",
+}
+with zipfile.ZipFile(apk) as zf:
+    libs = {}
+    for name in zf.namelist():
+        parts = name.split("/")
+        if len(parts) == 3 and parts[0] == "lib" and parts[2].endswith(".so"):
+            libs.setdefault(parts[1], set()).add(parts[2])
+if set(libs) != set(abis):
+    sys.exit(f"APK ABIs {sorted(libs)} != requested {sorted(abis)}")
+for abi in abis:
+    missing = required - libs[abi]
+    if missing:
+        sys.exit(f"APK lib/{abi} is missing engines: {sorted(missing)}")
+    if not any(name.startswith("libduru") or name.startswith("libui") or "tauri" in name
+               for name in libs[abi]):
+        print(f"note: lib/{abi} contents: {sorted(libs[abi])}")
+print(f"APK native libraries verified for: {', '.join(abis)}")
+PYEOF
+
 STAGE=$(mktemp -d "${TMPDIR:-/tmp}/duru-vpn-apk.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$OUT"
-APK="$OUT/duru-vpn-$VERSION-arm64-v8a.apk"
+APK="$OUT/duru-vpn-$VERSION-$DURU_ANDROID_ABI.apk"
 
 "$BUILD_TOOLS/zipalign" -f -P 16 4 "$UNSIGNED" "$STAGE/aligned.apk"
 "$BUILD_TOOLS/apksigner" sign \
