@@ -3,9 +3,12 @@
 //! One TCP port serves both HTTP proxies (`CONNECT` and plain HTTP requests)
 //! and SOCKS5. Every session must authenticate with the pairing credentials and
 //! is relayed through the engine's loopback SOCKS listener, so shared clients
-//! use the active VPN route and fail closed when the tunnel is unavailable.
-//! Loopback, private, link-local and other non-public destinations are rejected
-//! before connecting to the upstream proxy.
+//! use the active VPN route. During desktop Pause (direct internet, engine
+//! warm) shared sessions relay directly instead, with the same
+//! authentication and the same destination policy: loopback, private,
+//! link-local and other non-public destinations are rejected before
+//! connecting, and hostnames are filtered again after resolution so a
+//! direct session cannot reach the LAN.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
@@ -28,8 +31,9 @@ const HEAD_LIMIT: usize = 32 * 1024;
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 const RELAY_BUFFER: usize = 64 * 1024;
 
-/// Where the gateway relays authenticated client requests. This is always the
-/// loopback SOCKS listener of the active engine.
+/// Where the gateway relays authenticated client requests while resumed:
+/// the loopback SOCKS listener of the active engine. While paused the
+/// gateway dials destinations directly instead.
 #[derive(Debug, Clone)]
 pub struct Upstream {
     pub addr: SocketAddr,
@@ -66,6 +70,13 @@ pub struct Server {
     clients: Arc<AtomicUsize>,
 }
 
+/// A negotiated Pair & Share session: a TCP relay stream, or a direct
+/// UDP association to serve on the control connection itself.
+enum Session {
+    Relay(TcpStream),
+    UdpAssociate,
+}
+
 impl Server {
     pub fn new(upstream: Upstream, credentials: Credentials, clients: Arc<AtomicUsize>) -> Self {
         Self {
@@ -85,21 +96,21 @@ impl Server {
                     match accepted {
                         Ok((socket, _peer)) => {
                             while sessions.try_join_next().is_some() {}
-                            if super::pause::is_paused() {
-                                // Desktop Pause is fail-closed for shared
-                                // clients too; never relay around it.
-                                drop(socket);
-                                continue;
-                            }
                             if sessions.len() >= MAX_SESSIONS {
                                 drop(socket);
                                 debug!(limit = MAX_SESSIONS, "Pair & Share session limit reached");
                                 continue;
                             }
+                            // Capture the Pause state at accept time:
+                            // paused sessions relay direct, resumed
+                            // sessions use the VPN, and a transition
+                            // cuts the session either way.
+                            let paused = super::pause::is_paused();
+                            let state = super::pause::receiver();
                             let server = self.clone();
                             sessions.spawn(async move {
                                 let _guard = ClientGuard::new(server.clients.clone());
-                                if let Err(err) = server.handle(socket).await {
+                                if let Err(err) = server.handle(socket, paused, state).await {
                                     debug!(error = %err, "Pair & Share session closed");
                                 }
                             });
@@ -115,40 +126,72 @@ impl Server {
         }
     }
 
-    async fn handle(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
+    async fn handle(
+        self: Arc<Self>,
+        mut socket: TcpStream,
+        paused: bool,
+        state: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<()> {
         let _ = socket.set_nodelay(true);
-        let upstream = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
-            let mut first = [0u8; 1];
-            if socket.peek(&mut first).await? == 0 {
-                bail!("client closed before sending a request");
+        let session = tokio::select! {
+            session = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+                let mut first = [0u8; 1];
+                if socket.peek(&mut first).await? == 0 {
+                    bail!("client closed before sending a request");
+                }
+                if first[0] == 0x05 {
+                    self.negotiate_socks(&mut socket, paused).await
+                } else {
+                    self.negotiate_http(&mut socket, paused)
+                        .await
+                        .map(Session::Relay)
+                }
+            }) => session.context("Pair & Share handshake timed out")??,
+            _ = super::pause::wait_transition(state.clone(), paused) => {
+                bail!("desktop Pause changed during the Pair & Share handshake");
             }
-            if first[0] == 0x05 {
-                self.negotiate_socks(&mut socket).await
-            } else {
-                self.negotiate_http(&mut socket).await
-            }
-        })
-        .await
-        .context("Pair & Share handshake timed out")??;
+        };
 
-        let mut upstream = upstream;
-        let (up, down) = copy_bidirectional_with_sizes(
-            &mut socket,
-            &mut upstream,
-            RELAY_BUFFER,
-            RELAY_BUFFER,
-        )
-        .await
-        .context("Pair & Share relay failed")?;
-        debug!(up, down, "Pair & Share session finished");
-        Ok(())
+        match session {
+            Session::Relay(mut upstream) => {
+                tokio::select! {
+                    result = copy_bidirectional_with_sizes(
+                        &mut socket,
+                        &mut upstream,
+                        RELAY_BUFFER,
+                        RELAY_BUFFER,
+                    ) => {
+                        let (up, down) = result.context("Pair & Share relay failed")?;
+                        debug!(up, down, paused, "Pair & Share session finished");
+                        Ok(())
+                    }
+                    _ = super::pause::wait_transition(state, paused) => {
+                        debug!(paused, "Pair & Share session cut by a desktop Pause transition");
+                        Ok(())
+                    }
+                }
+            }
+            // Authenticated SOCKS5 UDP ASSOCIATE while paused: relayed
+            // directly, public destinations only. Pair & Share has no
+            // UDP relay while resumed, so negotiate_socks refuses it
+            // there as before.
+            Session::UdpAssociate => {
+                tokio::select! {
+                    result = super::pause::udp_associate(&mut socket, public_ip) => result,
+                    _ = super::pause::wait_transition(state, paused) => {
+                        debug!("Pair & Share UDP association cut by desktop Resume");
+                        Ok(())
+                    }
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
     // SOCKS5
     // -----------------------------------------------------------------------
 
-    async fn negotiate_socks(&self, socket: &mut TcpStream) -> Result<TcpStream> {
+    async fn negotiate_socks(&self, socket: &mut TcpStream, paused: bool) -> Result<Session> {
         let mut greeting = [0u8; 2];
         socket.read_exact(&mut greeting).await?;
         if greeting[0] != 0x05 {
@@ -190,7 +233,7 @@ impl Server {
         if header[0] != 0x05 {
             bail!("unsupported SOCKS request version {}", header[0]);
         }
-        if header[1] != 0x01 {
+        if header[1] != 0x01 && !(paused && header[1] == 0x03) {
             let _ = socks_reply(socket, 0x07).await;
             bail!("unsupported SOCKS command {}", header[1]);
         }
@@ -224,6 +267,12 @@ impl Server {
         let mut port_raw = [0u8; 2];
         socket.read_exact(&mut port_raw).await?;
         let port = u16::from_be_bytes(port_raw);
+        if header[1] == 0x03 {
+            // UDP ASSOCIATE (paused only, checked above): the request
+            // address is advisory; every datagram destination is
+            // filtered to public addresses in the relay itself.
+            return Ok(Session::UdpAssociate);
+        }
         if port == 0 {
             let _ = socks_reply(socket, 0x01).await;
             bail!("SOCKS destination port is zero");
@@ -232,15 +281,34 @@ impl Server {
             let _ = socks_reply(socket, 0x02).await;
             bail!("destination blocked by Pair & Share policy");
         }
-        match self.connect_upstream(&host, port).await {
+        match self.connect_destination(&host, port, paused).await {
             Ok(upstream) => {
                 socks_reply(socket, 0x00).await?;
-                Ok(upstream)
+                Ok(Session::Relay(upstream))
             }
             Err(err) => {
                 let _ = socks_reply(socket, 0x01).await;
-                Err(err.context("upstream VPN proxy failed"))
+                Err(err)
             }
+        }
+    }
+
+    /// Dial the destination through the VPN while resumed, or directly
+    /// (public addresses only) while desktop Pause is engaged.
+    async fn connect_destination(
+        &self,
+        host: &str,
+        port: u16,
+        paused: bool,
+    ) -> Result<TcpStream> {
+        if paused {
+            super::pause::connect_direct(host, port, &public_ip)
+                .await
+                .context("direct connection failed")
+        } else {
+            self.connect_upstream(host, port)
+                .await
+                .context("upstream VPN proxy failed")
         }
     }
 
@@ -248,7 +316,7 @@ impl Server {
     // HTTP proxy (CONNECT and plain HTTP)
     // -----------------------------------------------------------------------
 
-    async fn negotiate_http(&self, socket: &mut TcpStream) -> Result<TcpStream> {
+    async fn negotiate_http(&self, socket: &mut TcpStream, paused: bool) -> Result<TcpStream> {
         let head = read_http_head(socket).await?;
         let text = std::str::from_utf8(&head).map_err(|_| anyhow::anyhow!("HTTP request is not UTF-8"))?;
         let mut lines = text.split("\r\n");
@@ -298,11 +366,11 @@ impl Server {
                 let _ = http_error(socket, "403 Forbidden", "", "Local or private destinations are blocked").await;
                 bail!("destination blocked by Pair & Share policy");
             }
-            let upstream = match self.connect_upstream(&host, port).await {
+            let upstream = match self.connect_destination(&host, port, paused).await {
                 Ok(stream) => stream,
                 Err(err) => {
-                    let _ = http_error(socket, "502 Bad Gateway", "", "The VPN proxy could not connect").await;
-                    return Err(err.context("upstream VPN proxy failed"));
+                    let _ = http_error(socket, "502 Bad Gateway", "", "Could not connect to the destination").await;
+                    return Err(err);
                 }
             };
             socket
@@ -323,11 +391,11 @@ impl Server {
             let _ = http_error(socket, "403 Forbidden", "", "Local or private destinations are blocked").await;
             bail!("destination blocked by Pair & Share policy");
         }
-        let mut upstream = match self.connect_upstream(&host, port).await {
+        let mut upstream = match self.connect_destination(&host, port, paused).await {
             Ok(stream) => stream,
             Err(err) => {
-                let _ = http_error(socket, "502 Bad Gateway", "", "The VPN proxy could not connect").await;
-                return Err(err.context("upstream VPN proxy failed"));
+                let _ = http_error(socket, "502 Bad Gateway", "", "Could not connect to the destination").await;
+                return Err(err);
             }
         };
 
@@ -1050,5 +1118,23 @@ mod tests {
         for allowed in ["example.com", "api.ipify.org", "1.1.1.1", "2606:4700:4700::1111"] {
             assert!(destination_allowed(allowed), "{allowed} should be allowed");
         }
+    }
+
+    #[tokio::test]
+    async fn paused_direct_connect_still_blocks_private_destinations() {
+        // A listening loopback target must stay unreachable for shared
+        // clients even when desktop Pause relays direct: the resolved
+        // address is filtered, not just the requested hostname.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let server = Server::new(
+            upstream(target),
+            credentials(),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let result = server
+            .connect_destination("127.0.0.1", target.port(), true)
+            .await;
+        assert!(result.is_err(), "direct share session reached loopback");
     }
 }

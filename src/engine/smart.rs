@@ -183,8 +183,18 @@ async fn measure(path: &Path, addr: SocketAddr) -> Result<Checks> {
     while !snapshot(path, addr).is_some_and(|s| s.bootstrap_ready) {
         sleep(Duration::from_millis(120)).await;
     }
+    // During desktop Pause the candidate SOCKS ports relay direct, so a
+    // measurement would score the direct path, not the route. Refuse
+    // to measure rather than record a false success.
+    if super::pause::is_paused() {
+        bail!("desktop Pause is engaged; route measurement would be direct");
+    }
     let c = client(addr)?;
-    verify_samples(|url| sample(&c, url)).await
+    let checks = verify_samples(|url| sample(&c, url)).await?;
+    if super::pause::is_paused() {
+        bail!("desktop Pause engaged during route measurement");
+    }
+    Ok(checks)
 }
 
 // Repeat the first successful origin immediately while the other socket is
@@ -366,7 +376,7 @@ impl Race {
 
 async fn relay(listener: &TcpListener, target: SocketAddr) -> Result<()> {
     // The Auto winner relay is a SOCKS entry point, so desktop Pause
-    // gates it like every other front relay.
+    // switches it to direct relaying like every other front relay.
     super::pause::serve_front_ref(listener, target, super::pause::receiver()).await
 }
 // Request durations differ by origin and response size. Keep separate
@@ -429,8 +439,9 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
     loop {
         count += 1;
         sleep(Duration::from_secs(interval)).await;
-        // Desktop Pause refuses sessions on purpose; that is not a route
-        // failure and must not trigger re-selection.
+        // Desktop Pause relays direct on purpose; probing then would
+        // score the direct path (or a cut session) as the route. Skip
+        // without recording a failure or a sample.
         if super::pause::is_paused() {
             continue;
         }
@@ -442,6 +453,9 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
                 .ok()
                 .map(|ms| (1 - first, ms)),
         };
+        if super::pause::is_paused() {
+            continue;
+        }
         interval = health.interval(reading)?;
         let value = reading.map(|(origin, ms)| ms + if origin == first { 0. } else { 250. });
         record(history, name, value);

@@ -455,6 +455,10 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
         })
         DuruVpnService.privacyStatus(result)
         result.put("paused", DuruVpnService.isPaused())
+        // Paused with the TUN removed: internet is direct and unprotected.
+        // resumeInMs is the auto-resume countdown for a timed pause.
+        result.put("direct", DuruVpnService.isDirect())
+        result.put("resumeInMs", DuruVpnService.resumeRemainingMs())
         result.put("sounds", activity.getSharedPreferences("vpn", 0).getBoolean("sounds", true))
         result.put("running", DuruVpnService.isRunning())
         result.put("stopping", DuruVpnService.isStopping())

@@ -37,6 +37,10 @@ export interface Backend {
   bridgesUpdate(): Promise<BridgeReport>;
   installedApps(): Promise<InstalledAppsResponse>;
   pauseVpn(): Promise<void>;
+  /** Desktop only: pause direct/unprotected for 5 minutes, then the
+   * backend timer resumes automatically (cancellable by Resume,
+   * indefinite Pause, or Disconnect). */
+  pauseVpn5Min(): Promise<void>;
   resumeVpn(): Promise<void>;
   shareStatus(): Promise<ShareStatus>;
 }
@@ -98,6 +102,18 @@ export async function deferWindowClose(shouldDefer: () => boolean): Promise<() =
   });
 }
 
+/**
+ * Auto-resume deadline (epoch ms) for a desktop timed pause, mirrored
+ * from the backend `pauseResumeAt` state field. It lives outside
+ * UiState because that type is shared with Android, which has no
+ * desktop pause timer. Null for indefinite pause or when resumed.
+ */
+let pauseResumeAtMs: number | null = null;
+
+export function pauseResumeAt(): number | null {
+  return pauseResumeAtMs;
+}
+
 let mobileKnown = false;
 let mobileAttachError: string | null = null;
 /// Incremented by every start/stop so stale readiness/VPN attach tasks exit.
@@ -119,6 +135,8 @@ const tauriBackend: Backend = {
     mobileKnown = state.mobile;
     if (!state.mobile) {
       state.trafficPaused = trafficPausedFrom(state.snapshot, state.trafficPaused);
+      const deadline = (state as { pauseResumeAt?: number | null }).pauseResumeAt;
+      pauseResumeAtMs = state.trafficPaused && deadline ? deadline : null;
       state.network = desktopCounters(state.network, state.snapshot?.tun, performance.now());
       return state;
     }
@@ -168,6 +186,7 @@ const tauriBackend: Backend = {
     return state;
   },
   async startEngine() {
+    pauseResumeAtMs = null;
     const epoch = ++attachEpoch;
     latestStartEpoch = epoch;
     mobileAttachError = null;
@@ -185,6 +204,7 @@ const tauriBackend: Backend = {
     void attachSystemVpn(epoch);
   },
   async stopEngine() {
+    pauseResumeAtMs = null;
     attachEpoch += 1;
     latestStartEpoch = 0;
     mobileAttachError = null;
@@ -218,9 +238,23 @@ const tauriBackend: Backend = {
   bridgesUpdate: () => call<BridgeReport>("bridges_update"),
   installedApps: () => call<InstalledAppsResponse>("list_installed_apps"),
   // Desktop pause/resume goes through the same vpn_control command; the
-  // backend writes/removes the pause flag the engine polls.
-  pauseVpn: async () => { await call("vpn_control", { action: "pause" }); },
-  resumeVpn: async () => { await call("vpn_control", { action: "resume" }); },
+  // backend writes/removes the pause flag the engine polls. Pause is
+  // direct and unprotected with the engine warm; pause5 additionally
+  // arms the backend auto-resume timer.
+  pauseVpn: async () => {
+    await call("vpn_control", { action: "pause" });
+    pauseResumeAtMs = null;
+  },
+  pauseVpn5Min: async () => {
+    const result = await call<{ pauseResumeAt?: number | null }>("vpn_control", {
+      action: "pause5",
+    });
+    pauseResumeAtMs = result?.pauseResumeAt ?? Date.now() + 5 * 60_000;
+  },
+  resumeVpn: async () => {
+    await call("vpn_control", { action: "resume" });
+    pauseResumeAtMs = null;
+  },
   shareStatus: () => call<ShareStatus>("share_status"),
 };
 
@@ -606,6 +640,12 @@ function pushLog(message: string) {
 
 const mockBackend: Backend = {
   async getState() {
+    // A timed mock pause auto-resumes at its deadline, like the
+    // desktop backend timer.
+    if (mockPaused && pauseResumeAtMs && Date.now() >= pauseResumeAtMs) {
+      mockPaused = false;
+      pauseResumeAtMs = null;
+    }
     // Finish the simulated bootstrap after a short delay.
     if (mockBooting && mockBootAt !== null && Date.now() - mockBootAt > 5200) {
       mockBooting = false;
@@ -629,6 +669,7 @@ const mockBackend: Backend = {
     pushLog("duru-vpn: bootstrapping Tor (this can take a while)");
   },
   async stopEngine() {
+    pauseResumeAtMs = null;
     if (!mockRunning) return;
     mockRunning = false;
     mockPaused = false;
@@ -702,8 +743,18 @@ const mockBackend: Backend = {
       ],
     };
   },
-  async pauseVpn() { if (mockRunning) mockPaused = true; },
-  async resumeVpn() { mockPaused = false; },
+  async pauseVpn() {
+    if (mockRunning) mockPaused = true;
+    pauseResumeAtMs = null;
+  },
+  async pauseVpn5Min() {
+    if (mockRunning) mockPaused = true;
+    pauseResumeAtMs = mockRunning ? Date.now() + 5 * 60_000 : null;
+  },
+  async resumeVpn() {
+    mockPaused = false;
+    pauseResumeAtMs = null;
+  },
   async shareStatus() {
     return {
       active: Boolean(mockSettings.share_enabled && mockRunning && !mockBooting),

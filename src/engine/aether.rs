@@ -28,7 +28,7 @@ use tracing::{info, warn};
 use super::bridges;
 use super::sidecar::{ChildProcess, wait_for_socks};
 use super::status::{self, BridgesStatus, Snapshot, TunStatus};
-use super::{tun, unix_now, wait_tun_exit};
+use super::{tun, unix_now};
 use crate::config::{AetherIp, AetherMode, AetherNoize, AetherProtocol, AetherScan, Config};
 
 /// Environment variable that pins the Aether engine binary.
@@ -401,7 +401,12 @@ where
         )
     });
 
-    let mut tun_handle: Option<tun::TunHandle> = None;
+    let mut pausable_tun = tun::PausableTun::new(
+        cfg.clone(),
+        cfg.socks.listen,
+        None,
+        tun_active.clone(),
+    );
     let mut front: Option<tokio::task::JoinHandle<Result<()>>> = None;
     let mut monitor: Option<super::bridge_monitor::MonitorHandle> = None;
     let outcome = async {
@@ -433,8 +438,8 @@ where
             target
         );
 
-        // Own the public SOCKS port with the Pause front relay before
-        // TUN forwards into it.
+        // Own the public SOCKS port with the Pause front relay (direct
+        // while paused, engine while resumed) before TUN forwards in.
         let listener = tokio::net::TcpListener::bind(public)
             .await
             .with_context(|| format!("the Aether SOCKS port {public} is already in use"))?;
@@ -450,17 +455,9 @@ where
                 _ = &mut shutdown => {
                     return Ok(());
                 }
-                started = tun::start(&cfg, cfg.socks.listen, None) => started,
+                started = pausable_tun.start_initial() => started,
             };
-            match started {
-                Ok(handle) => {
-                    tun_active.store(true, Ordering::Relaxed);
-                    tun_handle = Some(handle);
-                }
-                Err(err) => {
-                    return Err(err);
-                }
-            }
+            started?;
         }
 
         ready.store(true, Ordering::Release);
@@ -474,8 +471,13 @@ where
             ));
         }
 
+        // Disconnect wins over Pause and over a TUN transition.
         tokio::select! {
             biased;
+            _ = &mut shutdown => {
+                info!(target: "duru_vpn::engine::aether", "shutdown requested");
+                Ok(())
+            }
             status = child.wait() => {
                 let status = status.context("failed to wait for the Aether engine")?;
                 tokio::time::sleep(Duration::from_millis(150)).await;
@@ -485,14 +487,10 @@ where
                     detail.map(|line| format!(": {line}")).unwrap_or_default()
                 ))
             }
-            exit = wait_tun_exit(&mut tun_handle), if tun_handle.is_some() => {
-                let message = match exit {
-                    Ok(sessions) => format!(
-                        "the Aether TUN forwarder stopped unexpectedly after {sessions} session(s)"
-                    ),
-                    Err(err) => format!("the Aether TUN forwarder failed: {err}"),
-                };
-                Err(anyhow!(message))
+            exit = pausable_tun.run() => {
+                Err(exit.err().unwrap_or_else(|| {
+                    anyhow!("the Aether TUN forwarder stopped unexpectedly")
+                }))
             }
             result = async {
                 match &mut front {
@@ -500,10 +498,6 @@ where
                     None => std::future::pending().await,
                 }
             } => Err(anyhow!("the Aether SOCKS front relay stopped: {result:?}")),
-            _ = &mut shutdown => {
-                info!(target: "duru_vpn::engine::aether", "shutdown requested");
-                Ok(())
-            }
         }
     }
     .await;
@@ -521,9 +515,7 @@ where
             }
         },
         async {
-            if let Some(handle) = tun_handle.take() {
-                tun::release(&cfg, handle).await;
-            }
+            pausable_tun.release().await;
         },
     );
     outcome
@@ -644,13 +636,13 @@ async fn status_writer(
             tun: TunStatus {
                 enabled: tun_enabled,
                 active: tun_is_active,
-                name: if tun_enabled {
+                name: if tun_is_active {
                     cfg.tun.name.clone()
                 } else {
                     String::new()
                 },
                 kill_switch: tun_is_active && cfg.tun.kill_switch,
-                dns: if tun_enabled {
+                dns: if tun_is_active {
                     cfg.tun.dns.as_str().to_owned()
                 } else {
                     String::new()

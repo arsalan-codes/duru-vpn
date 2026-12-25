@@ -1,4 +1,5 @@
 //! User-controlled server libraries. Subscription secrets never leave the native process.
+mod health;
 mod import;
 mod latency;
 use crate::config::{BackendKind, Config};
@@ -130,6 +131,113 @@ async fn download(url: String, x: Option<bool>) -> Result<Feed> {
     )
 }
 
+/// What the user pasted, detected before parsing. The clipboard text
+/// itself is never logged or echoed back.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum InputKind {
+    SubscriptionUrl,
+    HttpUrl,
+    Links,
+    Base64,
+    Json,
+    Unknown,
+}
+fn classify(input: &str) -> InputKind {
+    let s = input.trim().trim_start_matches('\u{feff}').trim();
+    if s.is_empty() {
+        return InputKind::Unknown;
+    }
+    if !s.contains('\n') && !s.contains(char::is_whitespace) {
+        if s.starts_with("https://") {
+            return InputKind::SubscriptionUrl;
+        }
+        if s.starts_with("http://") {
+            return InputKind::HttpUrl;
+        }
+    }
+    if s.starts_with(['{', '[']) {
+        return InputKind::Json;
+    }
+    if s.contains("://") {
+        return InputKind::Links;
+    }
+    if s.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_' | '\n' | '\r')
+    }) && s.len() >= 16
+    {
+        return InputKind::Base64;
+    }
+    InputKind::Unknown
+}
+impl InputKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            InputKind::SubscriptionUrl => "subscription",
+            InputKind::HttpUrl => "http",
+            InputKind::Links => "links",
+            InputKind::Base64 => "base64",
+            InputKind::Json => "json",
+            InputKind::Unknown => "unknown",
+        }
+    }
+}
+
+async fn fetch_feed(input: &str, x: Option<bool>) -> Result<(InputKind, Feed)> {
+    ensure!(input.len() <= LIMIT, "Input exceeds 2 MiB");
+    let kind = classify(input);
+    let feed = match kind {
+        InputKind::HttpUrl => bail!(
+            "HTTP subscription links are not accepted because they expose the subscription secret. Use the HTTPS link instead."
+        ),
+        InputKind::SubscriptionUrl => download(input.trim().to_owned(), x).await?,
+        InputKind::Unknown => bail!(
+            "No subscription link or server config found. Copy an HTTPS subscription link or a server config and try again."
+        ),
+        _ => import::parse_for(input.trim(), x, None).map_err(|e| {
+            // Parser errors never contain the input; keep the clear ones.
+            let text = e.to_string();
+            if text.contains("No supported servers") {
+                anyhow::anyhow!(
+                    "No supported servers found. Check that the copied config is complete."
+                )
+            } else {
+                e
+            }
+        })?,
+    };
+    Ok((kind, feed))
+}
+
+fn duplicate_of(c: &Catalog, f: &Feed) -> Option<usize> {
+    c.feeds.iter().position(|old| {
+        if f.url.is_some() {
+            old.url == f.url
+        } else {
+            old.nodes == f.nodes
+        }
+    })
+}
+
+/// Parse without saving, so the UI can show a short preview (type, count,
+/// first names, cores) before the user confirms the import.
+async fn preview(cfg: &Config, c: &Catalog, input: &str, x: Option<bool>) -> Result<Value> {
+    let _ = cfg;
+    let (kind, feed) = fetch_feed(input, x).await?;
+    let duplicate = duplicate_of(c, &feed);
+    Ok(json!({
+        "kind": kind.as_str(),
+        "count": feed.nodes.len(),
+        "names": feed.nodes.iter().take(5).map(|n| &n.name).collect::<Vec<_>>(),
+        "cores": {
+            "xray": feed.nodes.iter().filter(|n| core(n) == BackendKind::Xray).count(),
+            "sing-box": feed.nodes.iter().filter(|n| core(n) == BackendKind::SingBox).count(),
+        },
+        "skipped": feed.skipped,
+        "remote": feed.url.is_some(),
+        "duplicate": duplicate,
+    }))
+}
+
 pub async fn manage(
     mut cfg: Config,
     kind: &str,
@@ -146,6 +254,17 @@ pub async fn manage(
     if action == "probe" {
         return latency::probe(&cfg, &load(&cfg)?, input.parse()?, at[0]).await;
     }
+    if action == "probe_round" {
+        // input: mode (round|periodic|suspended); at: [revision, round token]
+        return latency::probe_round(&cfg, &load(&cfg)?, at[0] as u64, &input, at[1] as u64).await;
+    }
+    if action == "probe_one" {
+        return latency::probe_one(&cfg, &load(&cfg)?, at).await;
+    }
+    if action == "preview" {
+        let x = (kind != "subscription").then_some(kind == "xray");
+        return preview(&cfg, &load(&cfg)?, &input, x).await;
+    }
     let x = (kind != "subscription").then_some(kind == "xray");
     let _guard = EDIT.lock().await;
     let mut c = load(&cfg)?;
@@ -154,19 +273,9 @@ pub async fn manage(
     match action {
         "list" => {}
         "add" => {
-            ensure!(input.len() <= LIMIT, "Input exceeds 2 MiB");
-            let s = input.trim();
-            let f = if s.starts_with("https://") && !s.contains('\n') {
-                download(s.to_owned(), x).await?
-            } else {
-                import::parse_for(s, x, None)?
-            };
+            let (_, f) = fetch_feed(&input, x).await?;
             ensure!(
-                !c.feeds.iter().any(|old| if f.url.is_some() {
-                    old.url == f.url
-                } else {
-                    old.nodes == f.nodes
-                }),
+                duplicate_of(&c, &f).is_none(),
                 "Already imported. Use Refresh to update a subscription."
             );
             c.active = [c.feeds.len(), 0];
@@ -221,9 +330,20 @@ pub async fn manage(
         std::fs::create_dir_all(&cfg.paths.data_dir)?;
         super::psiphon::write_private(&path(&cfg), &bytes)?;
         let _ = std::fs::remove_file(path(&cfg).with_extension("recent"));
+        if matches!(action, "add" | "remove" | "refresh") {
+            // Prune history of removed servers; a refresh also resets
+            // backoff, since failures may belong to the old list/network.
+            let mut store = health::load_store(&cfg, &c);
+            if action == "refresh" {
+                for entry in &mut store.entries {
+                    entry.reset_backoff();
+                }
+            }
+            let _ = health::save_store(&cfg, &store);
+        }
     }
     Ok(
-        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"cores":f.nodes.iter().map(|n|core(n).as_str()).collect::<Vec<_>>(),"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
+        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"health":health::view(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"cores":f.nodes.iter().map(|n|core(n).as_str()).collect::<Vec<_>>(),"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
     )
 }
 
@@ -275,28 +395,28 @@ pub(super) fn binary(kind: BackendKind) -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
-    let mut paths = Vec::new();
-    #[cfg(target_os = "android")]
-    if let Some(dir) = super::bridges::android_native_lib_dir() {
-        paths.push(dir.join(if kind == BackendKind::Lantern {
-            "liblantern.so"
-        } else if kind == BackendKind::Xray {
-            "libxray.so"
-        } else {
-            "libsingbox.so"
-        }));
-    }
-    paths.push(PathBuf::from("/usr/lib/duru-vpn").join(kind.as_str()));
-    #[cfg(debug_assertions)]
-    paths.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target/proxies")
-            .join(kind.as_str()),
-    );
-    paths
-        .into_iter()
-        .find(|p| super::aether::is_executable(p))
-        .context("Missing proxy core. Reinstall Duru VPN")
+        let mut paths = Vec::new();
+        #[cfg(target_os = "android")]
+        if let Some(dir) = super::bridges::android_native_lib_dir() {
+            paths.push(dir.join(if kind == BackendKind::Lantern {
+                "liblantern.so"
+            } else if kind == BackendKind::Xray {
+                "libxray.so"
+            } else {
+                "libsingbox.so"
+            }));
+        }
+        paths.push(PathBuf::from("/usr/lib/duru-vpn").join(kind.as_str()));
+        #[cfg(debug_assertions)]
+        paths.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("target/proxies")
+                .join(kind.as_str()),
+        );
+        paths
+            .into_iter()
+            .find(|p| super::aether::is_executable(p))
+            .context("Missing proxy core. Reinstall Duru VPN")
     }
 }
 
@@ -560,7 +680,11 @@ mod tests {
     fn lantern_chain_hop_dials_through_upstream_socks() {
         let internal: SocketAddr = "127.0.0.1:19090".parse().unwrap();
         let entry = lantern_env(internal, None);
-        assert!(entry.iter().all(|(k, _)| *k != "RADIANCE_OUTBOUND_SOCKS_ADDRESS"));
+        assert!(
+            entry
+                .iter()
+                .all(|(k, _)| *k != "RADIANCE_OUTBOUND_SOCKS_ADDRESS")
+        );
         let upstream: SocketAddr = "127.0.0.1:19091".parse().unwrap();
         let later = lantern_env(internal, Some(upstream));
         assert!(later.contains(&("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string())));
@@ -698,6 +822,88 @@ mod tests {
             .unwrap();
         assert!(!configured(&cfg, BackendKind::Subscription));
         assert_eq!(catalog_kinds(&cfg), &[BackendKind::Subscription]);
+        std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
+    }
+
+    #[test]
+    fn classify_clipboard_input() {
+        assert_eq!(
+            classify(" https://example.com/sub?t=x \n"),
+            InputKind::SubscriptionUrl
+        );
+        assert_eq!(classify("http://example.com/sub"), InputKind::HttpUrl);
+        assert_eq!(classify(VLESS), InputKind::Links);
+        assert_eq!(
+            classify(&format!("{VLESS}\ntrojan://s@h.example:443")),
+            InputKind::Links
+        );
+        assert_eq!(classify(r#"{"outbounds":[]}"#), InputKind::Json);
+        assert_eq!(classify(&STANDARD.encode(VLESS)), InputKind::Base64);
+        assert_eq!(classify("hello there, no servers"), InputKind::Unknown);
+        assert_eq!(classify(""), InputKind::Unknown);
+    }
+
+    #[tokio::test]
+    async fn preview_parses_without_saving_or_leaking() {
+        let mut cfg = setup(true);
+        cfg.paths.data_dir =
+            std::env::temp_dir().join(format!("duru-preview-{}", std::process::id()));
+        cfg.engine.backend = BackendKind::Subscription;
+        let input = format!("{VLESS}\nhy2://password@server.example:443#Fast\nunknown://bad");
+        let p = manage(
+            cfg.clone(),
+            "subscription",
+            "preview",
+            input.clone(),
+            [0, 0],
+        )
+        .await
+        .unwrap();
+        assert_eq!(p["kind"], "links");
+        assert_eq!(p["count"], 2);
+        assert_eq!(p["names"], json!(["West 1", "Fast"]));
+        assert_eq!(p["cores"], json!({"xray": 1, "sing-box": 1}));
+        assert_eq!(p["skipped"], 1);
+        assert_eq!(p["duplicate"], Value::Null);
+        assert!(!p.to_string().contains("password"));
+        // Nothing was saved by the preview.
+        let list = manage(cfg.clone(), "subscription", "list", String::new(), [0, 0])
+            .await
+            .unwrap();
+        assert_eq!(list["feeds"], json!([]));
+        // After importing, the same input previews as a duplicate.
+        manage(cfg.clone(), "subscription", "add", input.clone(), [0, 0])
+            .await
+            .unwrap();
+        let p = manage(cfg.clone(), "subscription", "preview", input, [0, 0])
+            .await
+            .unwrap();
+        assert_eq!(p["duplicate"], 0);
+        // HTTP subscription links are refused with a clear reason.
+        let err = manage(
+            cfg.clone(),
+            "subscription",
+            "preview",
+            "http://example.com/sub".into(),
+            [0, 0],
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("HTTPS"), "{err}");
+        // Garbage gets guidance, never an echo of the clipboard.
+        let err = manage(
+            cfg.clone(),
+            "subscription",
+            "add",
+            "my secret diary text".into(),
+            [0, 0],
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("No subscription link"), "{err}");
+        assert!(!err.contains("diary"));
         std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
     }
 

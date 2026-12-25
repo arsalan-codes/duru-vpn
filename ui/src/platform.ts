@@ -38,6 +38,27 @@ export function trafficPausedFrom(
   return Boolean(backendPaused);
 }
 
+/**
+ * Desktop Pause is direct internet, unprotected, with the engine warm.
+ * The warning copy lives here so the dashboard (and any future surface)
+ * says exactly that instead of implying traffic is merely held.
+ */
+export const PAUSE_DIRECT_WARNING =
+  "Direct internet — you are not protected by the VPN. The engine stays ready for a fast resume.";
+
+/** "4:32" left until a timed pause auto-resumes, or null when there is
+ * no pending deadline (indefinite pause, resumed, or already due). */
+export function formatPauseCountdown(
+  resumeAtMs: number | null | undefined,
+  nowMs: number,
+): string | null {
+  if (!resumeAtMs || resumeAtMs <= nowMs) return null;
+  const totalSeconds = Math.ceil((resumeAtMs - nowMs) / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
 /** Normalize one per-process bypass entry: basename only, no paths. */
 export function normalizeProcessName(raw: string): string {
   const trimmed = raw.trim().replace(/^"+|"+$/g, "");

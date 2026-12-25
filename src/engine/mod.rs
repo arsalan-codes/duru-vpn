@@ -201,22 +201,27 @@ where F: Future<Output = ()> + Send + 'static,
         // Bring up TUN mode only after the SOCKS front-end is listening, so the
         // forwarder always has somewhere to send its streams. Keep shutdown
         // responsive while route/nftables setup runs.
-        let mut tun_handle: Option<tun::TunHandle> = None;
+        // The TUN front-end follows desktop Pause: stopped while paused
+        // (system direct, engine warm), restarted on Resume.
+        let mut pausable_tun = tun::PausableTun::new(
+            (*cfg).clone(),
+            cfg.socks.listen,
+            socks_password.clone(),
+            tun_active.clone(),
+        );
         if cfg.tun.enabled {
             let started = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
                     info!("shutdown requested during TUN setup");
+                    pausable_tun.release().await;
                     return Ok(());
                 }
-                started = tun::start(&cfg, cfg.socks.listen, socks_password.as_deref()) => started,
+                started = pausable_tun.start_initial() => started,
             };
-            match started {
-                Ok(handle) => {
-                    tun_active.store(true, Ordering::Relaxed);
-                    tun_handle = Some(handle);
-                }
-                Err(err) => return Err(err),
+            if let Err(err) = started {
+                pausable_tun.release().await;
+                return Err(err);
             }
         }
 
@@ -231,16 +236,18 @@ where F: Future<Output = ()> + Send + 'static,
             None
         };
 
+        // Disconnect wins over Pause and over a TUN transition.
         let result = tokio::select! {
-            r = server.serve(listener) => r,
-            exit = wait_tun_exit(&mut tun_handle) => match exit {
-                Ok(sessions) => Err(anyhow::anyhow!("the TUN forwarder stopped unexpectedly after {sessions} session(s)")),
-                Err(err) => Err(anyhow::anyhow!("the TUN forwarder failed: {err}")),
-            },
+            biased;
             _ = &mut shutdown => {
                 info!("shutdown requested");
                 Ok(())
             }
+            r = server.serve(listener) => r,
+            exit = pausable_tun.run() => match exit {
+                Ok(()) => Err(anyhow::anyhow!("the TUN forwarder stopped unexpectedly")),
+                Err(err) => Err(err),
+            },
         };
 
         ready.store(false, Ordering::Release);
@@ -252,9 +259,7 @@ where F: Future<Output = ()> + Send + 'static,
                 }
             },
             async {
-                if let Some(handle) = tun_handle.take() {
-                    tun::release(&cfg, handle).await;
-                }
+                pausable_tun.release().await;
             },
         );
         result
@@ -438,16 +443,6 @@ async fn prepare_bridges(
     out.summary = bridges::selection_summary(cfg, state);
     bridges::sync_status_from_state(cfg, state, &mut out);
     Ok((Arc::new(Mutex::new(out)), lines))
-}
-
-/// Resolve when the TUN forwarder task ends; stays pending when TUN mode is off.
-pub(crate) async fn wait_tun_exit(
-    handle: &mut Option<tun::TunHandle>,
-) -> std::result::Result<usize, String> {
-    match handle {
-        Some(handle) => handle.wait_for_exit().await,
-        None => std::future::pending().await,
-    }
 }
 
 async fn create_client(

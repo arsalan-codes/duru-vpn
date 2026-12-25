@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Duru VPN",
-  "version": "0.9.8",
+  "version": "0.9.9",
   "identifier": "dev.torbor.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -40,7 +40,7 @@
     "longDescription": "Duru VPN compares verified routes across Tor, Aether, Psiphon, Proton VPN, Xray and sing-box. Choose automatic routing, a personal server or a custom chain.",
     "android": {
       "minSdkVersion": 26,
-      "versionCode": 25
+      "versionCode": 26
     },
     "icon": [
       "icons/icon.png",

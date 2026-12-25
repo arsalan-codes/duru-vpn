@@ -5,13 +5,98 @@ export type Sample = {
   score: number;
   time: number;
 };
+export type ServerStatus =
+  | "unknown"
+  | "checking"
+  | "healthy"
+  | "slow"
+  | "unstable"
+  | "suspended";
+export type Health = {
+  id: [number, number];
+  status: ServerStatus;
+  reason: string | null;
+  last_ok: number;
+  last_fail: number;
+  next_test_at: number;
+  time: number;
+  ping: number | null;
+  latency: number | null;
+  score: number;
+};
 export type Feed = { cores?: string[]; names: string[]; skipped: number; remote: boolean };
+
+export type InputKind = "subscription" | "http" | "links" | "base64" | "json" | "unknown";
+/** Mirror of the backend clipboard classification, for instant feedback.
+ *  The backend re-checks everything; this never sees stored secrets. */
+export function classifyInput(text: string): InputKind {
+  const s = text.trim().replace(/^\uFEFF/, "").trim();
+  if (!s) return "unknown";
+  if (!/\s/.test(s)) {
+    if (s.startsWith("https://")) return "subscription";
+    if (s.startsWith("http://")) return "http";
+  }
+  if (s.startsWith("{") || s.startsWith("[")) return "json";
+  if (s.includes("://")) return "links";
+  if (s.length >= 16 && /^[A-Za-z0-9+/=_-]+$/.test(s.replace(/\s+/g, ""))) return "base64";
+  return "unknown";
+}
+export const inputKindLabel = (kind: string, count: number) =>
+  kind === "subscription"
+    ? "Subscription link"
+    : kind === "json"
+      ? "Server JSON"
+      : kind === "base64"
+        ? "Encoded subscription"
+        : count === 1
+          ? "Single server config"
+          : "Server configs";
+
+export const statusLabel = (status: ServerStatus) =>
+  ({
+    unknown: "Not tested yet",
+    checking: "Checking…",
+    healthy: "Healthy",
+    slow: "Slow",
+    unstable: "Unstable",
+    suspended: "Sleeping",
+  })[status];
+export const reasonLabel = (reason: string | null) =>
+  reason
+    ? ({
+        dns: "name lookup failed",
+        tcp: "server unreachable",
+        tls: "TLS failed",
+        handshake: "handshake failed",
+        http: "no HTTP response",
+        timeout: "timed out",
+      }[reason] ?? reason)
+    : "";
+export function agoLabel(unixSeconds: number, now = Date.now() / 1000) {
+  if (!unixSeconds) return "never";
+  const diff = Math.max(0, Math.floor(now - unixSeconds));
+  if (diff < 60) return "just now";
+  if (diff < 3600) return Math.floor(diff / 60) + " min ago";
+  if (diff < 86400) return Math.floor(diff / 3600) + " h ago";
+  return Math.floor(diff / 86400) + " d ago";
+}
+
+const statusRank = (status?: ServerStatus) =>
+  status === "healthy" || status === "slow"
+    ? 0
+    : status === "unstable"
+      ? 2
+      : status === "suspended"
+        ? 3
+        : 1;
+
 export function serverRows(
   feeds: Feed[],
   results: Map<string, Sample>,
   query: string,
   sort: string,
   list = -1,
+  health?: Map<string, Health>,
 ) {
   const needle = query.trim().toLowerCase();
   const rows = feeds
@@ -19,15 +104,17 @@ export function serverRows(
       f.names.map((name, j) => {
         const key = [i, j].join(",");
         const sample = results.get(key);
+        const state = health?.get(key);
+        const latency = sample?.latency ?? state?.latency ?? null;
         const value =
-          sample?.latency == null
+          latency == null
             ? Infinity
             : sort === "ping"
-              ? (sample.ping ?? Infinity)
+              ? (sample?.ping ?? state?.ping ?? Infinity)
               : sort === "latency"
-                ? sample.latency
-                : sample.score;
-        return { i, j, key, name, core: f.cores?.[j], sample, value };
+                ? latency
+                : (sample?.score ?? state?.score ?? Infinity);
+        return { i, j, key, name, core: f.cores?.[j], sample, health: state, value };
       }),
     )
     .filter((row) => (list < 0 || row.i === list) &&
@@ -35,7 +122,22 @@ export function serverRows(
   if (sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
   else if (sort !== "original")
     rows.sort(
-      (a, b) => a.value - b.value || Number(!!a.sample) - Number(!!b.sample),
+      (a, b) =>
+        // Sleeping servers never outrank live ones in "best" order.
+        (sort === "best"
+          ? statusRank(a.health?.status) - statusRank(b.health?.status)
+          : 0) ||
+        a.value - b.value ||
+        Number(!!a.sample) - Number(!!b.sample),
     );
   return rows;
+}
+
+/** Split rows into the main list and the folded sleeping group. */
+export function splitSleeping<T extends { health?: Health }>(rows: T[]) {
+  const awake: T[] = [],
+    sleeping: T[] = [];
+  for (const row of rows)
+    (row.health?.status === "suspended" ? sleeping : awake).push(row);
+  return { awake, sleeping };
 }

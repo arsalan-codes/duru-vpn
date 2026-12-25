@@ -1,0 +1,81 @@
+/* ---- Share Duru VPN (QR to the latest-release download page) ----------- */
+.share-app {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.share-app-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface-2);
+  text-align: center;
+}
+.share-app-qr {
+  width: min(264px, 72vw);
+  height: auto;
+  border-radius: 12px;
+  background: #fff;
+  padding: 8px;
+  box-sizing: border-box;
+}
+.share-app-qr-placeholder {
+  display: grid;
+  place-items: center;
+  width: min(264px, 72vw);
+  aspect-ratio: 1;
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-faint);
+}
+.share-app-qr-card strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+.share-app-qr-card span {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.share-app-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.share-app-link-row code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.share-app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+.share-app-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  text-decoration: none;
+}
+.share-app-notes {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.55;
+}

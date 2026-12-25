@@ -1,7 +1,18 @@
 import { RouteIcon } from "./RouteIcon";
 import { ConfirmAction } from "./ui";
-import { serverRows, type Sample, type Feed } from "../servers";
-import { useEffect, useState, useMemo } from "react";
+import {
+  serverRows,
+  splitSleeping,
+  classifyInput,
+  inputKindLabel,
+  statusLabel,
+  reasonLabel,
+  agoLabel,
+  type Sample,
+  type Feed,
+  type Health,
+} from "../servers";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { flag } from "../countries";
 import { isTauri, native } from "../bridge";
 import { UpdateCenter } from "./UpdateCenter";
@@ -12,8 +23,26 @@ type Catalog = {
   revision: number;
   automatic: boolean | null;
   samples: Sample[];
+  health?: Health[];
   active: [number, number];
   fallback: boolean;
+};
+type Preview = {
+  kind: string;
+  count: number;
+  names: string[];
+  cores: Record<string, number>;
+  skipped: number;
+  remote: boolean;
+  duplicate: number | null;
+};
+type ProbeReply = {
+  samples: Sample[];
+  health: Health[];
+  tested: number;
+  remaining: number;
+  outage: boolean;
+  paused: boolean;
 };
 export const proxyKinds = ["subscription", "xray", "sing-box"] as const;
 export const library = (
@@ -32,64 +61,208 @@ function LiveServers({
   kind: string;
   c: Catalog;
   busy: boolean;
-  run: (action: string, value?: string, at?: number[]) => Promise<void>;
+  run: (action: string, value?: string, at?: number[]) => Promise<boolean>;
 }) {
   const [list, setList] = useState(-1);
   const [sort, order] = useState("best"),
     [query, filter] = useState("");
-  const [samples, update] = useState(
+  const [samples, updateSamples] = useState(
     () => new Map(c.samples.map((s) => [s.id.join(","), s])),
   );
-  const [round, retest] = useState(0),
-    [status, info] = useState("Checking…");
-  const total = c.feeds.reduce((sum, f) => sum + f.names.length, 0);
-  useEffect(() => {
-    let stopped = false,
-      offset = 0,
-      timer: number;
-    async function tick() {
-      if (document.hidden) {
-        timer = window.setTimeout(tick, 2000);
-        return;
-      }
-      let delay = 30000;
-      try {
-        info(
-          "Checking " +
-            (offset + 1) +
-            "–" +
-            Math.min(offset + 3, total) +
-            " of " +
-            total,
-        );
-        const batch = await native<{ next: number; samples: Sample[] }>(
-          "server_library",
-          { kind, action: "probe", input: String(c.revision), at: [offset, 0] },
-        );
-        if (stopped) return;
-        update((old) => {
-          const next = new Map(old);
-          for (const s of batch.samples) next.set(s.id.join(","), s);
-          return next;
-        });
-        offset = batch.next;
-        if (offset) delay = 200;
-        else info("Checked " + total + " · repeats in 30s");
-      } catch (e) {
-        if (!stopped) info(String(e));
-      }
-      if (!stopped) timer = window.setTimeout(tick, delay);
-    }
-    void tick();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [kind, c.revision, total, round]);
-  const rows = useMemo(
-    () => serverRows(c.feeds, samples, query, sort, list),
-    [c.feeds, samples, query, sort, list],
+  const [health, updateHealth] = useState(
+    () => new Map((c.health ?? []).map((h) => [h.id.join(","), h])),
   );
+  const [status, info] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [checking, setChecking] = useState("");
+  const cancel = useRef(false);
+  const running = useRef(false);
+  const total = c.feeds.reduce((sum, f) => sum + f.names.length, 0);
+
+  function merge(reply: ProbeReply) {
+    updateSamples((old) => {
+      const next = new Map(old);
+      for (const s of reply.samples) next.set(s.id.join(","), s);
+      return next;
+    });
+    updateHealth((old) => {
+      const next = new Map(old);
+      for (const h of reply.health) next.set(h.id.join(","), h);
+      return next;
+    });
+  }
+
+  // One testing sweep, chunk by chunk, with progress and cancellation.
+  // The backend decides who is due (unknown, stale, suspended past
+  // backoff); fresh and sleeping servers are not retested endlessly.
+  async function sweep(mode: "round" | "suspended") {
+    if (running.current) return;
+    running.current = true;
+    cancel.current = false;
+    setTesting(true);
+    const token = Date.now();
+    let done = 0,
+      planned = 0;
+    try {
+      for (;;) {
+        const reply = await native<ProbeReply>("server_library", {
+          kind,
+          action: "probe_round",
+          input: mode,
+          at: [c.revision, token],
+        });
+        if (reply.paused) {
+          info("Testing is paused while Pause is on.");
+          break;
+        }
+        merge(reply);
+        done += reply.tested;
+        planned = Math.max(planned, done + reply.remaining);
+        if (reply.outage) {
+          info("Network unreachable — testing skipped, servers unchanged.");
+          break;
+        }
+        if (!reply.remaining) {
+          info(
+            done
+              ? "Checked " + done + " server" + (done === 1 ? "" : "s") + "."
+              : "All results are fresh.",
+          );
+          break;
+        }
+        info("Checking " + done + " of " + planned + "…");
+        if (cancel.current) {
+          info("Testing cancelled after " + done + " servers.");
+          break;
+        }
+      }
+    } catch (e) {
+      info(String(e));
+    } finally {
+      running.current = false;
+      setTesting(false);
+    }
+  }
+
+  async function retest(i: number, j: number) {
+    if (running.current) return;
+    running.current = true;
+    setChecking(i + "," + j);
+    try {
+      const reply = await native<ProbeReply>("server_library", {
+        kind,
+        action: "probe_one",
+        input: "",
+        at: [i, j],
+      });
+      merge(reply);
+      if (reply.outage) info("Network unreachable — testing skipped.");
+    } catch (e) {
+      info(String(e));
+    } finally {
+      running.current = false;
+      setChecking("");
+    }
+  }
+
+  // After import/refresh (this component remounts on revision change)
+  // run one due-only round. Afterwards, a light periodic check revisits
+  // only top and stale servers; there is no endless 30-second loop.
+  useEffect(() => {
+    const now = Date.now() / 1000;
+    const due = (c.health ?? []).some(
+      (h) =>
+        h.status === "unknown" ||
+        (h.status === "suspended" && now >= h.next_test_at) ||
+        (h.status !== "suspended" && now - h.time >= 300),
+    );
+    if (due) void sweep("round");
+    const timer = window.setInterval(() => {
+      if (document.hidden || running.current) return;
+      void native<ProbeReply>("server_library", {
+        kind,
+        action: "probe_round",
+        input: "periodic",
+        at: [c.revision, Date.now()],
+      })
+        .then((reply) => {
+          if (!reply.paused && !reply.outage) merge(reply);
+        })
+        .catch(() => undefined);
+    }, 60000);
+    return () => {
+      cancel.current = true;
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, c.revision]);
+
+  const rows = useMemo(
+    () => serverRows(c.feeds, samples, query, sort, list, health),
+    [c.feeds, samples, query, sort, list, health],
+  );
+  const { awake, sleeping } = splitSleeping(rows);
+
+  const renderRow = ({ i, j, key, name, core, sample: s, health: h }: (typeof rows)[number]) => {
+    const active = c.automatic !== true && key === c.active.join(",");
+    const latency = s?.latency ?? h?.latency;
+    const ping = s?.ping ?? h?.ping;
+    return (
+      <div className="server-row" key={key}>
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={active}
+          onClick={() => run("select", "", [i, j])}
+          style={{
+            display: "grid",
+            gap: ".25rem",
+            textAlign: "left",
+            background: "none",
+            border: 0,
+            color: "inherit",
+            cursor: "pointer",
+            padding: 0,
+          }}
+        >
+          <strong>{name}</strong>
+          <small>
+            {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
+            List {i + 1} · #{j + 1}
+            {active ? " · Selected" : ""}
+          </small>
+          <span>
+            {checking === key
+              ? "Checking…"
+              : h
+                ? statusLabel(h.status) +
+                  (h.status === "suspended" && h.reason
+                    ? " · " + reasonLabel(h.reason)
+                    : "") +
+                  (h.status === "suspended"
+                    ? " · last worked " + agoLabel(h.last_ok)
+                    : "")
+                : "Pending"}
+            {latency != null
+              ? " · Ping " + ping + " ms · Latency " + latency + " ms"
+              : h && h.status !== "unknown" && h.status !== "suspended" && h.reason
+                ? " · " + reasonLabel(h.reason)
+                : ""}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-quiet"
+          style={{ justifySelf: "start" }}
+          disabled={busy || testing || checking === key}
+          onClick={() => void retest(i, j)}
+        >
+          Retest
+        </button>
+      </div>
+    );
+  };
+
   return (
     <>
       <label className="hint">
@@ -106,8 +279,10 @@ function LiveServers({
         </select>
       </label>
       <p className="hint">
-        Auto compares recent response times, variation and failures across lists.
-        It checks a sample at startup when results are stale. Tap a row to pin it manually.
+        Auto uses healthy servers only, ranked by response time, variation
+        and failures. Dead servers sleep with growing retry delays instead
+        of being retested constantly. Tap a row to pin it manually; a manual
+        choice always overrides sleeping.
       </p>
       {c.feeds.length > 1 && <div className="sub-filters" role="group" aria-label="Filter by list">
         <button aria-pressed={list === -1} onClick={() => setList(-1)}>All · {total}</button>
@@ -135,52 +310,54 @@ function LiveServers({
           <option value="name">Name</option>
           <option value="original">Import order</option>
         </select>
-        <button
-          className="btn btn-quiet"
-          disabled={busy || status.startsWith("Checking")}
-          onClick={() => retest(round + 1)}
-        >
-          Test now
-        </button>
+        {testing ? (
+          <button
+            className="btn btn-quiet"
+            onClick={() => {
+              cancel.current = true;
+            }}
+          >
+            Cancel testing
+          </button>
+        ) : (
+          <button
+            className="btn btn-quiet"
+            disabled={busy}
+            onClick={() => void sweep("round")}
+          >
+            Test now
+          </button>
+        )}
       </div>
-      <small>{status}</small>
+      {!!status && <small role="status">{status}</small>}
       <div
         className="server-results"
         aria-label={kind + " servers"}
         role="group"
       >
-        {rows.map(({ i, j, key, name, core, sample: s }) => {
-          const active = c.automatic !== true && key === c.active.join(",");
-          return (
+        {awake.map(renderRow)}
+        {!rows.length && <p>No matching servers</p>}
+        {!!sleeping.length && (
+          <details>
+            <summary>
+              Sleeping · {sleeping.length} (unreachable, retrying with backoff)
+            </summary>
             <button
               type="button"
-              className="server-row"
-              disabled={busy}
-              aria-pressed={active}
-              key={key}
-              onClick={() => run("select", "", [i, j])}
+              className="btn btn-quiet"
+              disabled={busy || testing}
+              onClick={() => void sweep("suspended")}
             >
-              <strong>{name}</strong>
-              <small>
-                {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
-                List {i + 1} · #{j + 1}
-                {active ? " · Selected" : ""}
-              </small>
-              <span>
-                {!s
-                  ? "Pending"
-                  : s.latency == null
-                    ? "Unavailable"
-                    : "Ping " + s.ping + " ms · Latency " + s.latency + " ms"}
-              </span>
+              Test all sleeping
             </button>
-          );
-        })}
-        {!rows.length && <p>No matching servers</p>}
+            {sleeping.map(renderRow)}
+          </details>
+        )}
       </div>
       <small className="hint">
-        Ping measures an HTTP round trip through the core. Latency includes TLS
-        verification. The list refreshes while visible.
+        Ping measures an HTTP round trip through the core. Latency includes
+        TLS verification. A cheap reachability check runs first, so dead
+        servers never start a core.
       </small>
     </>
   );
@@ -197,6 +374,14 @@ export function Servers({
     [input, edit] = useState(""),
     [busy, wait] = useState(false),
     [error, fail] = useState("");
+  const [preview, setPreview] = useState<{
+    data: Preview;
+    text: string;
+    source: "clipboard" | "file";
+  }>();
+  const [manualOpen, setManualOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [clearOffer, setClearOffer] = useState(false);
   const title = kind === "subscription" ? "Subscription" : kind === "xray" ? "Xray" : "sing-box";
   useEffect(() => {
     let alive = true;
@@ -218,69 +403,229 @@ export function Servers({
       const c = await library(kind, action, value, at);
       set(c);
       if (action === "add") edit("");
-
       changed(c.feeds.length > 0);
+      return true;
     } catch (e) {
       fail(String(e));
+      return false;
     } finally {
       wait(false);
+    }
+  }
+  // Parse in the backend without saving; only names and counts come back.
+  async function startPreview(text: string, source: "clipboard" | "file") {
+    fail("");
+    setNotice("");
+    setClearOffer(false);
+    if (new Blob([text]).size > 2097152) return fail("Input exceeds 2 MiB");
+    if (classifyInput(text) === "http")
+      return fail(
+        "HTTP subscription links are not accepted because they expose the subscription secret. Use the HTTPS link instead.",
+      );
+    wait(true);
+    try {
+      const data = await native<Preview>("server_library", {
+        kind,
+        action: "preview",
+        input: text,
+        at: [0, 0],
+      });
+      setPreview({ data, text, source });
+    } catch (e) {
+      fail(String(e));
+      setManualOpen(true);
+    } finally {
+      wait(false);
+    }
+  }
+  async function importFromClipboard() {
+    let text: string;
+    try {
+      // Native clipboard everywhere in the app: Android through the
+      // focus-guarded plugin, desktop through the Tauri clipboard
+      // plugin. The webview clipboard is only a browser-dev fallback.
+      text = (
+        isTauri
+          ? (await native<{ text: string }>("paste_subscription")).text
+          : await navigator.clipboard.readText()
+      ).trim();
+    } catch {
+      fail("Clipboard unavailable. Use manual entry below.");
+      setManualOpen(true);
+      return;
+    }
+    if (!text) {
+      fail("Clipboard is empty. Copy a subscription link or server config first.");
+      setManualOpen(true);
+      return;
+    }
+    await startPreview(text, "clipboard");
+  }
+  async function confirmImport() {
+    if (!preview) return;
+    const { data, text, source } = preview;
+    if (await run("add", text)) {
+      setPreview(undefined);
+      setNotice(
+        "Imported " +
+          data.count +
+          " server" +
+          (data.count === 1 ? "" : "s") +
+          (data.skipped ? ", " + data.skipped + " unsupported skipped" : "") +
+          ". Checking them now…",
+      );
+      if (source === "clipboard") setClearOffer(true);
     }
   }
   return (
     <div className="form-field services">
       <div className="sub-import">
       <h3><RouteIcon name={kind}/>{kind === "subscription" ? "Add subscription" : title + " servers"}</h3>
-      <button type="button" className="btn btn-quiet" disabled={busy} onClick={async () => {
-        try {
-          const value = isTauri && /Android/i.test(navigator.userAgent)
-            ? (await native<{text:string}>("paste_subscription")).text
-            : await navigator.clipboard.readText();
-          const text = value.trim();
-          if (!text) return fail("Clipboard is empty.");
-          if (new Blob([text]).size > 2097152) return fail("Input exceeds 2 MiB");
-          edit(text);
-          fail("");
-        } catch {
-          fail("Clipboard unavailable. Paste into the field below.");
-        }
-      }}>Paste from clipboard</button>
-      <textarea
-        className="input mono"
-        disabled={busy}
-        rows={2}
-        value={input}
-        placeholder="Share links, HTTPS subscription or outbound JSON"
-        aria-label={title + " import"}
-        onChange={(e) => edit(e.target.value)}
-        autoComplete="off"
-        spellCheck={false}
-      />
-      <input
-        type="file"
-        aria-label={"Load " + title + " file"}
-        onChange={async (e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (!f) return;
-          if (f.size > 2097152) return fail("File exceeds 2 MiB");
-          try {
-            edit(await f.text());
-          } catch {
-            fail("Cannot read file");
-          }
-        }}
-      />
-      <p className="hint">
-        Only import trusted sources. Profiles and subscription URLs are stored
-        locally. Connections are checked through the tunnel using example.com.
-      </p>
       <button
+        type="button"
         className="btn btn-primary"
-        disabled={busy || !input.trim()}
-        onClick={() => run("add", input)}
+        disabled={busy}
+        onClick={() => void importFromClipboard()}
       >
-        {kind === "subscription" ? "Add & use automatically" : "Import and select"}
+        Import from clipboard
       </button>
+      <p className="hint">
+        Copy an HTTPS subscription link or a server config, then tap once.
+        You will see a short preview before anything is saved. Only import
+        trusted sources; profiles and subscription URLs are stored locally.
+      </p>
+      {preview && (
+        <div role="status">
+          <p>
+            <strong>
+              {inputKindLabel(preview.data.kind, preview.data.count)} ·{" "}
+              {preview.data.count} server{preview.data.count === 1 ? "" : "s"}
+            </strong>
+            {!!preview.data.cores.xray && <> · Xray {preview.data.cores.xray}</>}
+            {!!preview.data.cores["sing-box"] && (
+              <> · sing-box {preview.data.cores["sing-box"]}</>
+            )}
+            {!!preview.data.skipped && (
+              <> · {preview.data.skipped} unsupported skipped</>
+            )}
+          </p>
+          <p className="hint">{preview.data.names.join(", ")}</p>
+          {preview.data.duplicate != null ? (
+            <>
+              <p role="alert" className="field-error">
+                Already imported. Use Refresh to update this subscription.
+              </p>
+              <div>
+                {preview.data.remote && (
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (await run("refresh", "", [preview.data.duplicate!, 0])) {
+                        setPreview(undefined);
+                        setNotice("Subscription refreshed. Checking servers…");
+                      }
+                    }}
+                  >
+                    Refresh it
+                  </button>
+                )}{" "}
+                <button
+                  className="btn btn-quiet"
+                  disabled={busy}
+                  onClick={() => setPreview(undefined)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </>
+          ) : (
+            <div>
+              <button
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void confirmImport()}
+              >
+                Import
+              </button>{" "}
+              <button
+                className="btn btn-quiet"
+                disabled={busy}
+                onClick={() => setPreview(undefined)}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {!!notice && <p role="status">{notice}</p>}
+      {clearOffer && (
+        <p className="hint">
+          The subscription secret is still in your clipboard.{" "}
+          <button
+            type="button"
+            className="btn btn-quiet"
+            onClick={async () => {
+              try {
+                if (isTauri && !/Android/i.test(navigator.userAgent)) {
+                  await native("clear_clipboard");
+                } else {
+                  await navigator.clipboard.writeText("");
+                }
+                setClearOffer(false);
+                setNotice("Clipboard cleared.");
+              } catch {
+                fail("Could not clear the clipboard here; clear it manually.");
+              }
+            }}
+          >
+            Clear clipboard
+          </button>
+        </p>
+      )}
+      <details
+        open={manualOpen}
+        onToggle={(e) => setManualOpen((e.target as HTMLDetailsElement).open)}
+      >
+        <summary>Enter manually or from file</summary>
+        <textarea
+          className="input mono"
+          disabled={busy}
+          rows={2}
+          value={input}
+          placeholder="Share links, HTTPS subscription or outbound JSON"
+          aria-label={title + " import"}
+          onChange={(e) => edit(e.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <input
+          type="file"
+          aria-label={"Load " + title + " file"}
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            if (f.size > 2097152) return fail("File exceeds 2 MiB");
+            try {
+              await startPreview((await f.text()).trim(), "file");
+            } catch {
+              fail("Cannot read file");
+            }
+          }}
+        />
+        <button
+          className="btn btn-primary"
+          disabled={busy || !input.trim()}
+          onClick={async () => {
+            if (await run("add", input))
+              setNotice("Imported. Checking servers…");
+          }}
+        >
+          {kind === "subscription" ? "Add & use automatically" : "Import and select"}
+        </button>
+      </details>
       </div>
       {!!state?.feeds.length && <h3>My lists · {state.feeds.length}</h3>}
       {!!state?.feeds.length && (
@@ -312,7 +657,10 @@ export function Servers({
                   <button
                     className="btn btn-quiet"
                     disabled={busy}
-                    onClick={() => run("refresh", "", [i, 0])}
+                    onClick={async () => {
+                      if (await run("refresh", "", [i, 0]))
+                        setNotice("Subscription refreshed. Checking servers…");
+                    }}
                   >
                     Refresh
                   </button>

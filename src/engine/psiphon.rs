@@ -18,7 +18,7 @@ use crate::config::Config;
 
 use super::sidecar::{ChildProcess, wait_for_socks};
 use super::status::{self, Snapshot, TunStatus};
-use super::{AbortOnDrop, runtime, tun, unix_now, wait_tun_exit};
+use super::{AbortOnDrop, runtime, tun, unix_now};
 
 const MAX_PROFILE_BYTES: usize = 2 << 20;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(200);
@@ -372,8 +372,9 @@ pub(super) enum Monitor {
 /// Supervise a sidecar core. The core itself listens on `internal`
 /// (private loopback); once it is verified, this binds the public SOCKS
 /// port with the Pause-aware front relay ([`super::pause::serve_front`])
-/// so desktop Pause can gate every sidecar engine, and the TUN
-/// front-ends forward into that same gated port.
+/// so desktop Pause switches every sidecar engine to direct relaying,
+/// and the TUN front-end (stopped while paused, restarted on Resume)
+/// forwards into that same port.
 pub(super) async fn supervise(
     cfg: Config,
     mut command: Command,
@@ -441,7 +442,8 @@ pub(super) async fn supervise(
     });
 
     tokio::pin!(shutdown);
-    let mut tunnel = None;
+    let mut pausable_tun =
+        tun::PausableTun::new(cfg.clone(), listen, None, tun_active.clone());
     let mut front: Option<tokio::task::JoinHandle<Result<()>>> = None;
     let outcome = async {
         // Keep profile transfer and the readiness wait covered by shutdown,
@@ -498,7 +500,8 @@ pub(super) async fn supervise(
             }
         }
         // Core verified on its private port; now own the public SOCKS
-        // port with the Pause front relay, before TUN forwards into it.
+        // port with the Pause front relay (direct while paused, engine
+        // while resumed), before TUN forwards into it.
         let listener = tokio::net::TcpListener::bind(listen)
             .await
             .with_context(|| format!("the {name} SOCKS port {listen} is already in use"))?;
@@ -508,7 +511,7 @@ pub(super) async fn supervise(
             super::pause::receiver(),
         )));
         if cfg.tun.enabled {
-            let handle = tokio::select! {
+            tokio::select! {
                 biased;
                 _ = &mut shutdown => return Ok(()),
                 status = child.wait() => bail!(
@@ -516,10 +519,8 @@ pub(super) async fn supervise(
                     status?,
                     core_detail(&last_core_line)
                 ),
-                handle = tun::start(&cfg, listen, None) => handle?,
-            };
-            tunnel = Some(handle);
-            tun_active.store(true, Ordering::Release);
+                started = pausable_tun.start_initial() => started?,
+            }
         }
         if let Some(Monitor::Proton(peer)) = &monitor {
             super::proton::observe(&cfg, peer, Some(started.elapsed()));
@@ -541,7 +542,7 @@ pub(super) async fn supervise(
                     None => std::future::pending::<()>().await,
                 }
             } => bail!("Repeated server health checks failed"),
-            exit = wait_tun_exit(&mut tunnel) => bail!("{name} TUN forwarding stopped: {exit:?}"),
+            exit = pausable_tun.run() => bail!("{name} TUN forwarding stopped: {exit:?}"),
             result = async {
                 match &mut front {
                     Some(task) => task.await,
@@ -562,9 +563,7 @@ pub(super) async fn supervise(
     }
     ready.store(false, Ordering::Release);
     tokio::join!(child.stop(), async {
-        if let Some(tunnel) = tunnel.take() {
-            tun::release(&cfg, tunnel).await;
-        }
+        pausable_tun.release().await;
     });
     outcome
 }

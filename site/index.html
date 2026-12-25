@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>دانلود Duru VPN — آخرین نسخه</title>
+<meta name="description" content="دانلود آخرین نسخه Duru VPN متناسب با معماری گوشی شما، مستقیم از GitHub Releases.">
+<!-- No trackers, no analytics, no external resources. The only request this
+     page makes is to the GitHub API for the latest release metadata. -->
+<style>
+  :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#0f172a; --dim:#5b6b82; --border:#dde3ec; --accent:#0a7cff; --ok:#0f9d6b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0b1220; --card:#131c2e; --text:#e8eef7; --dim:#9db0c9; --border:#26334d; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Tahoma, sans-serif; background:var(--bg); color:var(--text); line-height:1.7; }
+  main { max-width: 560px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 26px 0 10px; }
+  .sub { color: var(--dim); margin: 0 0 18px; font-size: 14px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; margin-bottom:12px; }
+  .recommended { border-color: var(--ok); border-width: 2px; }
+  .badge { display:inline-block; background:var(--ok); color:#fff; border-radius:999px; padding:1px 10px; font-size:12px; font-weight:700; }
+  .asset-name { direction:ltr; unicode-bidi:embed; font-family: ui-monospace, monospace; font-size:13px; overflow-wrap:anywhere; }
+  .meta { color:var(--dim); font-size:13px; }
+  .sha { direction:ltr; unicode-bidi:embed; font-family: ui-monospace, monospace; font-size:11px; color:var(--dim); overflow-wrap:anywhere; }
+  a.btn { display:block; text-align:center; background:var(--accent); color:#fff; text-decoration:none; font-weight:700; border-radius:12px; padding:13px; margin-top:12px; font-size:16px; }
+  a.btn.secondary { background:transparent; color:var(--accent); border:1.5px solid var(--accent); font-size:14px; padding:9px; }
+  .note { font-size:13px; color:var(--dim); }
+  .warn { border-inline-start: 4px solid #e8a13a; padding: 4px 12px; font-size:13.5px; }
+  a { color: var(--accent); }
+  footer { margin-top:30px; font-size:12.5px; color:var(--dim); text-align:center; }
+  .ltr { direction:ltr; unicode-bidi:embed; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Duru VPN</h1>
+  <p class="sub">دانلود آخرین نسخه، متناسب با گوشی شما — مستقیم از ریلیز رسمی GitHub.
+    <span class="ltr">Latest release, matched to your phone.</span></p>
+
+  <div id="status" class="card">در حال دریافت آخرین نسخه از GitHub…</div>
+  <div id="recommended"></div>
+
+  <h2>همه نسخه‌های اندروید <span class="ltr">(manual choice)</span></h2>
+  <div id="apks"><p class="note">…</p></div>
+
+  <h2>ویندوز و لینوکس</h2>
+  <div id="desktop"><p class="note">…</p></div>
+
+  <div class="card warn">
+    <strong>هنگام نصب:</strong> اندروید چون برنامه از خارج Google Play نصب می‌شود هشدار می‌دهد و
+    از شما می‌خواهد اجازه نصب از مرورگر را بدهید؛ برای APK مستقیم طبیعی است و بعد از نصب می‌توانید
+    آن اجازه را خاموش کنید. فقط از همین صفحه و مخزن رسمی دانلود کنید و اگر خواستید، SHA256 فایل را
+    با مقدار نشان‌داده‌شده مقایسه کنید.
+  </div>
+
+  <footer>
+    <a href="https://github.com/arsalan-codes/duru-vpn">مخزن رسمی در GitHub</a> ·
+    <a href="https://github.com/arsalan-codes/duru-vpn/releases/latest">آخرین ریلیز</a><br>
+    این صفحه هیچ ردیابی و آماری ندارد؛ تنها درخواستش به GitHub برای مشخصات آخرین ریلیز است.
+  </footer>
+</main>
+
+<script src="arch.js"></script>
+<script>
+(function () {
+  "use strict";
+  var API = "https://api.github.com/repos/arsalan-codes/duru-vpn/releases/latest";
+  var DOWNLOAD_PREFIX = "https://github.com/arsalan-codes/duru-vpn/releases/download/";
+  var ARCH_LABEL = {
+    "arm64-v8a": "بیشتر گوشی‌های امروزی (ARM ‏۶۴بیتی)",
+    "armeabi-v7a": "گوشی‌های قدیمی‌تر (ARM ‏۳۲بیتی)",
+    "x86_64": "کروم‌بوک و شبیه‌ساز (x86 ‏۶۴بیتی)",
+    "universal": "همه معماری‌ها در یک فایل (حجم بیشتر، انتخاب امن)",
+  };
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  function assetCard(asset, arch, recommended, reason) {
+    var card = el("div", "card" + (recommended ? " recommended" : ""));
+    if (recommended) card.appendChild(el("span", "badge", "پیشنهاد برای گوشی شما"));
+    if (arch) {
+      var title = el("div", null, null);
+      var strong = el("strong", "ltr", arch);
+      title.appendChild(strong);
+      title.appendChild(document.createTextNode(" — " + (ARCH_LABEL[arch] || "")));
+      card.appendChild(title);
+    }
+    card.appendChild(el("div", "asset-name", asset.name));
+    card.appendChild(el("div", "meta", "حجم: " + DuruArch.formatBytes(asset.size)));
+    if (asset.digest && asset.digest.indexOf("sha256:") === 0) {
+      card.appendChild(el("div", "sha", "SHA256: " + asset.digest.slice(7)));
+    }
+    if (recommended && reason) card.appendChild(el("p", "note", reason));
+    var link = el("a", "btn" + (recommended ? "" : " secondary"), "دانلود");
+    link.href = asset.browser_download_url;
+    link.rel = "noopener";
+    card.appendChild(link);
+    return card;
+  }
+
+  function fail(message) {
+    var status = document.getElementById("status");
+    status.textContent = "";
+    status.appendChild(el("p", null, message));
+    var link = el("a", "btn", "رفتن به آخرین ریلیز در GitHub");
+    link.href = "https://github.com/arsalan-codes/duru-vpn/releases/latest";
+    status.appendChild(link);
+    document.getElementById("apks").textContent = "";
+    document.getElementById("desktop").textContent = "";
+  }
+
+  async function hints() {
+    try {
+      if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+        return await navigator.userAgentData.getHighEntropyValues([
+          "architecture", "bitness", "platform", "model",
+        ]);
+      }
+    } catch (e) { /* fall through to User-Agent only */ }
+    return {};
+  }
+
+  async function main() {
+    var guess = DuruArch.detectApkArch(navigator.userAgent, await hints());
+    var release;
+    try {
+      var response = await fetch(API, { headers: { Accept: "application/vnd.github+json" } });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      release = await response.json();
+    } catch (e) {
+      fail("دریافت مشخصات آخرین نسخه ممکن نشد (شاید GitHub در دسترس نیست). از لینک زیر مستقیم دانلود کنید:");
+      return;
+    }
+
+    var assets = (release.assets || []).filter(function (a) {
+      return typeof a.browser_download_url === "string" &&
+        a.browser_download_url.indexOf(DOWNLOAD_PREFIX) === 0;
+    });
+    var apks = {};
+    var desktop = [];
+    var checksums = null;
+    assets.forEach(function (a) {
+      var arch = DuruArch.assetArch(a.name);
+      if (arch) apks[arch] = a;
+      else if (a.name === "SHA256SUMS") checksums = a;
+      else if (/\.(zip|deb|rpm|zst)$/i.test(a.name)) desktop.push(a);
+    });
+
+    var status = document.getElementById("status");
+    status.textContent = "";
+    var head = el("div", null, null);
+    head.appendChild(document.createTextNode("آخرین نسخه: "));
+    head.appendChild(el("strong", "ltr", release.tag_name || ""));
+    if (release.published_at) {
+      head.appendChild(el("span", "meta", " · " + release.published_at.slice(0, 10)));
+    }
+    status.appendChild(head);
+
+    var reasonFa = guess.confidence === "high"
+      ? "مرورگر گوشی شما معماری را اعلام کرد."
+      : guess.arch === "arm64-v8a"
+        ? "مرورگر معماری را اعلام نمی‌کند؛ arm64-v8a برای بیشتر گوشی‌های امروزی درست است. اگر نصب نشد، universal را بگیرید."
+        : "معماری گوشی مشخص نشد؛ universal روی همه گوشی‌ها نصب می‌شود.";
+    var recBox = document.getElementById("recommended");
+    var recommended = apks[guess.arch] || apks["universal"];
+    if (recommended) {
+      recBox.appendChild(assetCard(
+        recommended, DuruArch.assetArch(recommended.name), true, reasonFa));
+    }
+
+    var apkBox = document.getElementById("apks");
+    apkBox.textContent = "";
+    DuruArch.APK_ARCHES.forEach(function (arch) {
+      if (apks[arch]) apkBox.appendChild(assetCard(apks[arch], arch, false));
+    });
+    if (!apkBox.children.length) apkBox.appendChild(el("p", "note", "APKای در این ریلیز پیدا نشد."));
+
+    var deskBox = document.getElementById("desktop");
+    deskBox.textContent = "";
+    desktop.forEach(function (a) { deskBox.appendChild(assetCard(a, null, false)); });
+    if (checksums) {
+      var p = el("p", "note", null);
+      var a = el("a", "ltr", "SHA256SUMS");
+      a.href = checksums.browser_download_url;
+      p.appendChild(document.createTextNode("فایل چک‌سام همه دانلودها: "));
+      p.appendChild(a);
+      deskBox.appendChild(p);
+    }
+    if (!deskBox.children.length) deskBox.appendChild(el("p", "note", "—"));
+  }
+
+  main();
+})();
+</script>
+</body>
+</html>

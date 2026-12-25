@@ -482,6 +482,11 @@ struct UiState {
     platform: &'static str,
     #[serde(rename = "trafficPaused")]
     traffic_paused: bool,
+    /// Desktop Pause-for-5-minutes deadline (epoch ms); null when the
+    /// pause is indefinite or not engaged.
+    #[cfg(not(target_os = "android"))]
+    #[serde(rename = "pauseResumeAt")]
+    pause_resume_at: Option<u64>,
     network: Option<serde_json::Value>,
     streams: Option<Vec<String>>,
 }
@@ -978,7 +983,51 @@ fn current_status_path() -> PathBuf {
 
 // ---------------------------------------------------------------------------
 // Desktop pause (pause.flag polled by the engine)
+//
+// Pause means direct internet, unprotected, with the engine kept warm
+// for a fast Resume — the user's explicit choice, not fail-closed.
+// "Pause 5 min" additionally arms a backend timer that resumes
+// automatically; any manual Pause/Resume, start, stop or disconnect
+// cancels the timer (they all funnel through set_paused/clear_pause_flag).
 // ---------------------------------------------------------------------------
+
+/// How long "Pause 5 min" stays paused before auto-resuming.
+#[cfg(not(target_os = "android"))]
+const PAUSE_FOR_DURATION: Duration = Duration::from_secs(5 * 60);
+
+#[cfg(not(target_os = "android"))]
+#[derive(Default)]
+struct PauseTimer {
+    generation: u64,
+    resume_at_ms: Option<u64>,
+}
+
+/// Serializes flag writes with timer state so an expiring timer can
+/// never cancel a newer pause (or vice versa).
+#[cfg(not(target_os = "android"))]
+static PAUSE_TIMER: Mutex<PauseTimer> = Mutex::new(PauseTimer {
+    generation: 0,
+    resume_at_ms: None,
+});
+
+#[cfg(not(target_os = "android"))]
+fn epoch_ms_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The pending auto-resume deadline (epoch ms), if a timed pause is
+/// still engaged.
+#[cfg(not(target_os = "android"))]
+fn pause_resume_at() -> Option<u64> {
+    let timer = lock(&PAUSE_TIMER);
+    match timer.resume_at_ms {
+        Some(deadline) if deadline > epoch_ms_now() && pause_flag_present() => Some(deadline),
+        _ => None,
+    }
+}
 
 /// Pause flag locations, in priority order. The engine polls
 /// `<data_dir>/pause.flag`; the status file's directory is written too so
@@ -1005,7 +1054,7 @@ fn pause_flag_present() -> bool {
 }
 
 #[cfg(not(target_os = "android"))]
-fn set_paused(paused: bool) -> Result<(), String> {
+fn write_pause_flag(paused: bool) -> Result<(), String> {
     let paths = pause_flag_paths();
     if paused {
         let mut last_error = None;
@@ -1042,10 +1091,77 @@ fn set_paused(paused: bool) -> Result<(), String> {
     }
 }
 
+/// Engage or release indefinite Pause. Either way a pending timed
+/// pause is cancelled: the latest explicit action wins.
+#[cfg(not(target_os = "android"))]
+fn set_paused(paused: bool) -> Result<(), String> {
+    let mut timer = lock(&PAUSE_TIMER);
+    timer.generation += 1;
+    timer.resume_at_ms = None;
+    write_pause_flag(paused)
+}
+
+/// Pause for `duration`, then resume automatically unless the user
+/// pauses indefinitely, resumes, disconnects or restarts first (all of
+/// which bump the timer generation). Returns the deadline (epoch ms).
+#[cfg(not(target_os = "android"))]
+fn pause_for(app: Option<tauri::AppHandle>, duration: Duration) -> Result<u64, String> {
+    let (generation, deadline) = {
+        let mut timer = lock(&PAUSE_TIMER);
+        write_pause_flag(true)?;
+        timer.generation += 1;
+        let deadline = epoch_ms_now() + duration.as_millis() as u64;
+        timer.resume_at_ms = Some(deadline);
+        (timer.generation, deadline)
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(duration);
+        let resumed = {
+            let mut timer = lock(&PAUSE_TIMER);
+            if timer.generation != generation {
+                false
+            } else {
+                timer.generation += 1;
+                timer.resume_at_ms = None;
+                // Still holding the lock: a newer pause cannot slip
+                // between the generation check and the flag write.
+                write_pause_flag(false).is_ok()
+            }
+        };
+        if resumed {
+            if let Some(app) = app {
+                update_tray_tooltip(&app);
+            }
+        }
+    });
+    Ok(deadline)
+}
+
 /// A fresh start/stop must never inherit a stale pause.
 #[cfg(not(target_os = "android"))]
 fn clear_pause_flag() {
     let _ = set_paused(false);
+}
+
+/// Tray tooltip mirrors the pause state so direct/unprotected is never
+/// silent, including the auto-resume countdown.
+#[cfg(not(target_os = "android"))]
+fn update_tray_tooltip(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
+    let tooltip = if !pause_flag_present() {
+        "Duru VPN".to_owned()
+    } else if let Some(deadline) = pause_resume_at() {
+        let minutes = (deadline.saturating_sub(epoch_ms_now()) + 59_999) / 60_000;
+        format!(
+            "Duru VPN — Paused: direct internet, unprotected · resumes in {minutes} min"
+        )
+    } else {
+        "Duru VPN — Paused: direct internet, unprotected".to_owned()
+    };
+    let _ = tray.set_tooltip(Some(tooltip.as_str()));
 }
 
 // ---------------------------------------------------------------------------
@@ -1492,6 +1608,11 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
         mobile: false,
         platform: platform(),
         traffic_paused,
+        pause_resume_at: if traffic_paused {
+            pause_resume_at()
+        } else {
+            None
+        },
         network: network::interfaces(),
     })
 }
@@ -2151,18 +2272,33 @@ async fn vpn_control(app: tauri::AppHandle, action: String) -> Result<serde_json
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = app;
         // Desktop pause/resume: write/remove the pause flag the engine
-        // polls, keeping the engine warm for a fast resume.
-        tauri::async_runtime::spawn_blocking(move || match action.as_str() {
-            "pause" => set_paused(true).map(|()| serde_json::json!({"paused": true})),
-            "resume" => set_paused(false).map(|()| serde_json::json!({"paused": false})),
-            // Sound preferences are stored by the webview on desktop.
-            "mute" | "unmute" => Ok(serde_json::json!({"paused": pause_flag_present()})),
-            other => Err(format!("unknown VPN control action: {other}")),
+        // polls. Pause goes direct and unprotected with the engine
+        // warm; "pause5" also arms the auto-resume timer.
+        let result = tauri::async_runtime::spawn_blocking({
+            let app = app.clone();
+            move || match action.as_str() {
+                "pause" => set_paused(true)
+                    .map(|()| serde_json::json!({"paused": true, "pauseResumeAt": null})),
+                "pause5" => pause_for(Some(app), PAUSE_FOR_DURATION).map(|deadline| {
+                    serde_json::json!({"paused": true, "pauseResumeAt": deadline})
+                }),
+                "resume" => set_paused(false)
+                    .map(|()| serde_json::json!({"paused": false, "pauseResumeAt": null})),
+                // Sound preferences are stored by the webview on desktop.
+                "mute" | "unmute" => Ok(serde_json::json!({
+                    "paused": pause_flag_present(),
+                    "pauseResumeAt": pause_resume_at(),
+                })),
+                other => Err(format!("unknown VPN control action: {other}")),
+            }
         })
         .await
-        .map_err(|err| format!("vpn control task failed: {err}"))?
+        .map_err(|err| format!("vpn control task failed: {err}"))?;
+        if result.is_ok() {
+            update_tray_tooltip(&app);
+        }
+        result
     }
 }
 
@@ -2209,8 +2345,39 @@ async fn paste_subscription(app: tauri::AppHandle) -> Result<serde_json::Value, 
     }
     #[cfg(not(target_os = "android"))]
     {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let text = app
+            .clipboard()
+            .read_text()
+            .map_err(|_| "Clipboard unavailable".to_owned())?;
+        ensure_clipboard_size(&text)?;
+        Ok(serde_json::json!({ "text": text }))
+    }
+}
+
+/// Clear the system clipboard after a subscription import, at the user's
+/// explicit request (the subscription link is a secret).
+#[tauri::command]
+async fn clear_clipboard(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
         let _ = app;
         Err("Clipboard unavailable".into())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .clear()
+            .map_err(|_| "Could not clear the clipboard".to_owned())
+    }
+}
+
+fn ensure_clipboard_size(text: &str) -> Result<(), String> {
+    if text.len() > 2 << 20 {
+        Err("Clipboard input exceeds 2 MiB".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -2413,6 +2580,9 @@ fn tray_stop_engine(app: tauri::AppHandle, quit: bool) {
             stop_impl(&inner)
         })
         .await;
+        // Disconnect cancels any timed pause (clear_pause_flag in
+        // stop_impl); mirror that in the tooltip.
+        update_tray_tooltip(&app);
         if quit {
             app.exit(0);
         }
@@ -2425,11 +2595,29 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     let show = MenuItem::with_id(app, "show", "Show Duru VPN", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
-    let resume = MenuItem::with_id(app, "resume", "Resume", true, None::<&str>)?;
+    // Pause is direct and unprotected; say so in the menu itself, not
+    // only in a tooltip the user may never hover.
+    let pause = MenuItem::with_id(
+        app,
+        "pause",
+        "Pause — direct, unprotected",
+        true,
+        None::<&str>,
+    )?;
+    let pause5 = MenuItem::with_id(
+        app,
+        "pause5",
+        "Pause 5 min — direct, unprotected",
+        true,
+        None::<&str>,
+    )?;
+    let resume = MenuItem::with_id(app, "resume", "Resume — back through VPN", true, None::<&str>)?;
     let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &pause, &resume, &disconnect, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&show, &pause, &pause5, &resume, &disconnect, &quit],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("Duru VPN")
@@ -2439,9 +2627,15 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             "show" => show_main_window(app),
             "pause" => {
                 let _ = set_paused(true);
+                update_tray_tooltip(app);
+            }
+            "pause5" => {
+                let _ = pause_for(Some(app.clone()), PAUSE_FOR_DURATION);
+                update_tray_tooltip(app);
             }
             "resume" => {
                 let _ = set_paused(false);
+                update_tray_tooltip(app);
             }
             "disconnect" => tray_stop_engine(app.clone(), false),
             "quit" => tray_stop_engine(app.clone(), true),
@@ -2486,6 +2680,10 @@ pub fn run() {
     #[cfg(target_os = "android")]
     {
         builder = builder.plugin(mobile::vpn::plugin());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     }
     let setup_inner = inner.clone();
 
@@ -2539,6 +2737,7 @@ pub fn run() {
             bridges_update,
             proton_profile_ready,
             paste_subscription,
+            clear_clipboard,
             tools::server_library,
             tools::feedback,
             tools::default_psiphon,

@@ -32,7 +32,11 @@ function Invoke-SmokeTest($name, $path, $arguments) {
 }
 
 function Install-ProxyCore($name, $url, $digest) {
-    Invoke-WebRequest $url -OutFile "$name.zip"
+    # Reuse a cached archive only when it still matches the pinned hash;
+    # anything else is downloaded fresh and verified the same way.
+    if (-not (Test-Path "$name.zip") -or (Get-FileHash "$name.zip").Hash -ne $digest) {
+        Invoke-WebRequest $url -OutFile "$name.zip"
+    }
     if ((Get-FileHash "$name.zip").Hash -ne $digest) { throw "Invalid $name archive" }
     Expand-Archive "$name.zip" -DestinationPath $name -Force
     $binary = Get-ChildItem $name -Recurse -Filter "$name.exe" | Select-Object -First 1
@@ -152,7 +156,9 @@ if ($LASTEXITCODE) { throw 'sing-box TUN configuration check failed' }
 # at connect time and needs administrator rights (see README.txt).
 $wintunUrl = 'https://www.wintun.net/builds/wintun-0.14.1.zip'
 $wintunDigest = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51'
-Invoke-WebRequest $wintunUrl -OutFile 'wintun.zip'
+if (-not (Test-Path 'wintun.zip') -or (Get-FileHash 'wintun.zip').Hash.ToLower() -ne $wintunDigest) {
+    Invoke-WebRequest $wintunUrl -OutFile 'wintun.zip'
+}
 if ((Get-FileHash 'wintun.zip').Hash.ToLower() -ne $wintunDigest) { throw 'Invalid wintun archive' }
 Expand-Archive 'wintun.zip' -DestinationPath 'wintun' -Force
 $wintunDll = Get-ChildItem 'wintun' -Recurse -Filter 'wintun.dll' |

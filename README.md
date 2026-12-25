@@ -2,7 +2,7 @@
 
 Duru VPN is an open-source VPN client for **Android, Linux and Windows** (portable ZIP). Let Auto compare available routes, connect to a personal server, or combine two or three engines in a chain.
 
-[Download the latest release](https://github.com/arsalan-codes/duru-vpn/releases/latest) · [Technical guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/arsalan-codes/duru-vpn/issues)
+[Download the latest release](https://github.com/arsalan-codes/duru-vpn/releases/latest) · [Download page for your phone](https://arsalan-codes.github.io/duru-vpn/) · [Technical guide](docs/guide.md) · [Changelog](CHANGELOG.md) · [Report a bug](https://github.com/arsalan-codes/duru-vpn/issues)
 
 ![Duru VPN dashboard showing a Proton VPN connection and live download and upload graphs with sample data](docs/images/dashboard.png)
 

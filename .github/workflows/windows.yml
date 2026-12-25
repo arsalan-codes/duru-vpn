@@ -22,8 +22,41 @@ jobs:
         run: go version
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a
         with:
+          key: windows
           cache-on-failure: true
-          workspaces: ". -> target"
+          workspaces: |
+            . -> target
+            third_party/aether/aether -> ../../../target/aether-windows
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      # Go module + build cache for Lantern/Psiphon. No go.sum exists in
+      # this repo, so key on the scripts that pin the Go revisions.
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\go\pkg\mod
+            ~\AppData\Local\go-build
+          key: windows-go-${{ hashFiles('packaging/lantern/build.ps1', 'packaging/psiphon/build-engine.sh') }}
+          restore-keys: |
+            windows-go-
+      # Pinned, SHA-256-verified sidecar archives; package.ps1 reuses a
+      # restored archive only when its hash still matches the pin.
+      - name: Cache pinned sidecar archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            xray.zip
+            sing-box.zip
+            wintun.zip
+            target/proxies/radiance-*.tar.gz
+            target/pt/tor-expert-bundle-*.tar.gz
+          key: windows-sidecars-${{ hashFiles('packaging/windows/package.ps1', 'packaging/lantern/build.ps1', 'packaging/pt/build-windows.ps1') }}
+          restore-keys: |
+            windows-sidecars-
       - name: Build Windows desktop
         run: |
           cd ui

@@ -17,6 +17,10 @@
 //! Reserved names: routing table 202, ip rule priorities 20000-20099, nft
 //! table `inet duru_vpn`, and packet marks 0x7a01-0x7a03.
 //!
+//! Desktop Pause stops the front-end entirely (see [`PausableTun`]) so
+//! the system goes direct and unprotected with the engine warm; Resume
+//! starts the same front-end again.
+//!
 //! On Windows there is no tun2proxy/nftables path: the bundled sing-box
 //! core runs as a TUN front-end instead (Wintun adapter, `auto_route`,
 //! fake-IP DNS, process-name split tunneling) and forwards into the same
@@ -1354,6 +1358,258 @@ pub async fn stop(mut handle: TunHandle) {
     handle.network_cleaned = true;
 }
 
+/// How many times a Resume retries starting the front-end before giving
+/// up loudly. A just-stopped Wintun adapter can linger briefly, so the
+/// first attempt after a fast Pause/Resume may legitimately fail.
+const RESUME_START_ATTEMPTS: usize = 3;
+const RESUME_START_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// Owns the TUN front-end across desktop Pause transitions.
+///
+/// While paused the front-end is fully stopped — the Windows sing-box
+/// child (adapter, `auto_route` routes and strict-route rules die with
+/// it) or the Linux tun2proxy task plus its policy routes and nftables
+/// kill switch — so the system routes direct and unprotected, exactly
+/// as the user chose for Pause. The engine and its SOCKS listener stay
+/// warm. On Resume the same front-end is started again with the same
+/// configuration. An unexpected front-end exit while *not* paused, and
+/// a Resume that cannot restart the front-end, are errors: silently
+/// staying direct after Resume would leave the user unprotected while
+/// believing otherwise.
+///
+/// Dropping the [`PausableTun::run`] future (Disconnect during a
+/// transition) leaves the handle owned here; call
+/// [`PausableTun::release`] to park or stop it. Disconnect therefore
+/// always wins over Pause.
+pub struct PausableTun {
+    cfg: Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<String>,
+    tun_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<TunHandle>,
+    state: tokio::sync::watch::Receiver<bool>,
+}
+
+impl PausableTun {
+    pub fn new(
+        cfg: Config,
+        socks_listen: SocketAddr,
+        socks_password: Option<String>,
+        tun_active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            cfg,
+            socks_listen,
+            socks_password,
+            tun_active,
+            handle: None,
+            state: super::pause::receiver(),
+        }
+    }
+
+    /// Start the front-end unless TUN is disabled or Pause is already
+    /// engaged. Sites call this during startup (selecting on shutdown)
+    /// so `ready`/status only publish once the tunnel state is settled.
+    pub async fn start_initial(&mut self) -> Result<()> {
+        if !self.cfg.tun.enabled {
+            return Ok(());
+        }
+        let Self {
+            cfg,
+            socks_listen,
+            socks_password,
+            tun_active,
+            handle,
+            state,
+        } = self;
+        let listen = *socks_listen;
+        pausable_start(
+            handle,
+            state,
+            || start(cfg, listen, socks_password.as_deref()),
+            RESUME_START_ATTEMPTS,
+            RESUME_START_RETRY_DELAY,
+            |active| tun_active.store(active, std::sync::atomic::Ordering::Release),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Drive Pause/Resume transitions until the front-end exits
+    /// unexpectedly while resumed or a Resume restart fails. Never
+    /// resolves while TUN is disabled, so sites can select on it
+    /// unconditionally.
+    pub async fn run(&mut self) -> Result<()> {
+        if !self.cfg.tun.enabled {
+            return std::future::pending().await;
+        }
+        let Self {
+            cfg,
+            socks_listen,
+            socks_password,
+            tun_active,
+            handle,
+            state,
+        } = self;
+        let listen = *socks_listen;
+        pausable_loop(
+            handle,
+            state,
+            || start(cfg, listen, socks_password.as_deref()),
+            stop,
+            |handle: &mut TunHandle| {
+                Box::pin(handle.wait_for_exit())
+                    as std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<
+                                    Output = std::result::Result<usize, String>,
+                                > + Send
+                                + '_,
+                        >,
+                    >
+            },
+            RESUME_START_ATTEMPTS,
+            RESUME_START_RETRY_DELAY,
+            |active| tun_active.store(active, std::sync::atomic::Ordering::Release),
+        )
+        .await
+    }
+
+    /// Park the front-end for the next engine attempt (connectivity
+    /// reuse) or stop it, mirroring [`release`]. While paused there is
+    /// no handle, so nothing is parked and the system stays direct.
+    pub async fn release(mut self) {
+        self.tun_active
+            .store(false, std::sync::atomic::Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            release(&self.cfg, handle).await;
+        }
+    }
+}
+
+/// Start the front-end with bounded retries. Returns `false` when Pause
+/// engaged before or during the start, in which case no front-end is
+/// left running.
+async fn pausable_start<H, S, SFut, A>(
+    handle: &mut Option<H>,
+    state: &tokio::sync::watch::Receiver<bool>,
+    mut start: S,
+    attempts: usize,
+    retry_delay: Duration,
+    mut on_active: A,
+) -> Result<bool>
+where
+    S: FnMut() -> SFut,
+    SFut: std::future::Future<Output = Result<H>>,
+    A: FnMut(bool),
+{
+    let mut last_error = None;
+    for attempt in 0..attempts.max(1) {
+        if *state.borrow() {
+            on_active(false);
+            return Ok(false);
+        }
+        if attempt > 0 {
+            tokio::time::sleep(retry_delay).await;
+            if *state.borrow() {
+                on_active(false);
+                return Ok(false);
+            }
+        }
+        // Pause during startup wins: dropping the start future rolls
+        // back its partial network state (see StartCleanupGuard and the
+        // Windows child's kill-on-drop).
+        let started = tokio::select! {
+            biased;
+            _ = super::pause::wait_transition(state.clone(), false) => {
+                on_active(false);
+                return Ok(false);
+            }
+            started = start() => started,
+        };
+        match started {
+            Ok(front_end) => {
+                *handle = Some(front_end);
+                on_active(true);
+                return Ok(true);
+            }
+            Err(err) => {
+                warn!(error = %err, attempt = attempt + 1, "TUN front-end start failed");
+                last_error = Some(err);
+            }
+        }
+    }
+    on_active(false);
+    Err(last_error
+        .unwrap_or_else(|| anyhow!("the TUN front-end could not be started"))
+        .context("failed to start the TUN front-end"))
+}
+
+/// The Pause/Resume state machine behind [`PausableTun::run`], generic
+/// over the front-end operations so transitions are unit-testable
+/// without touching the network.
+#[allow(clippy::too_many_arguments)]
+async fn pausable_loop<H, S, SFut, T, TFut, E, A>(
+    handle: &mut Option<H>,
+    state: &mut tokio::sync::watch::Receiver<bool>,
+    mut start: S,
+    mut stop: T,
+    mut wait_exit: E,
+    attempts: usize,
+    retry_delay: Duration,
+    mut on_active: A,
+) -> Result<()>
+where
+    S: FnMut() -> SFut,
+    SFut: std::future::Future<Output = Result<H>>,
+    T: FnMut(H) -> TFut,
+    TFut: std::future::Future<Output = ()>,
+    E: for<'a> FnMut(
+        &'a mut H,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<usize, String>> + Send + 'a>,
+    >,
+    A: FnMut(bool),
+{
+    loop {
+        if *state.borrow() {
+            if let Some(front_end) = handle.take() {
+                info!("desktop Pause: stopping the TUN front-end so the system goes direct");
+                // Not cancellable by a quick Resume: letting the stop
+                // finish keeps teardown and the next start serialized.
+                stop(front_end).await;
+                on_active(false);
+            }
+            super::pause::wait_transition(state.clone(), true).await;
+            continue;
+        }
+        if handle.is_none() {
+            info!("desktop Pause released: restarting the TUN front-end");
+            if !pausable_start(handle, state, &mut start, attempts, retry_delay, &mut on_active)
+                .await?
+            {
+                continue;
+            }
+        }
+        let front_end = handle.as_mut().expect("front-end just started");
+        tokio::select! {
+            biased;
+            // Pause wins over a simultaneous exit: the front-end is
+            // being stopped on purpose either way.
+            _ = super::pause::wait_transition(state.clone(), false) => continue,
+            exit = wait_exit(front_end) => {
+                on_active(false);
+                return Err(match exit {
+                    Ok(sessions) => anyhow!(
+                        "the TUN forwarder stopped unexpectedly after {sessions} session(s)"
+                    ),
+                    Err(err) => anyhow!("the TUN forwarder failed: {err}"),
+                });
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1978,5 +2234,164 @@ mod tests {
             "without the kill switch the routed packet should leave"
         );
         stop(handle).await;
+    }
+
+    // --- PausableTun state machine (fake front-end, no network) ---
+
+    struct FakeFrontEnd {
+        exit: tokio::sync::oneshot::Receiver<std::result::Result<usize, String>>,
+    }
+
+    #[derive(Default)]
+    struct FakeOps {
+        starts: usize,
+        stops: usize,
+        active: Vec<bool>,
+        fail_starts: usize,
+        exits: Vec<tokio::sync::oneshot::Sender<std::result::Result<usize, String>>>,
+    }
+
+    fn fake_loop(
+        state: tokio::sync::watch::Receiver<bool>,
+        ops: Arc<Mutex<FakeOps>>,
+    ) -> tokio::task::JoinHandle<(Result<()>, Option<FakeFrontEnd>)> {
+        tokio::spawn(async move {
+            let mut handle: Option<FakeFrontEnd> = None;
+            let mut state = state;
+            let start_ops = ops.clone();
+            let stop_ops = ops.clone();
+            let active_ops = ops.clone();
+            let result = pausable_loop(
+                &mut handle,
+                &mut state,
+                move || {
+                    let ops = start_ops.clone();
+                    async move {
+                        let mut ops = ops.lock().unwrap();
+                        ops.starts += 1;
+                        if ops.fail_starts > 0 {
+                            ops.fail_starts -= 1;
+                            return Err(anyhow!("fake start failure"));
+                        }
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        ops.exits.push(tx);
+                        Ok(FakeFrontEnd { exit: rx })
+                    }
+                },
+                move |_front_end: FakeFrontEnd| {
+                    let ops = stop_ops.clone();
+                    async move {
+                        ops.lock().unwrap().stops += 1;
+                    }
+                },
+                |front_end: &mut FakeFrontEnd| {
+                    Box::pin(async move {
+                        match (&mut front_end.exit).await {
+                            Ok(result) => result,
+                            Err(_) => std::future::pending().await,
+                        }
+                    }) as std::pin::Pin<
+                        Box<
+                            dyn std::future::Future<
+                                    Output = std::result::Result<usize, String>,
+                                > + Send
+                                + '_,
+                        >,
+                    >
+                },
+                3,
+                Duration::from_millis(1),
+                move |active| active_ops.lock().unwrap().active.push(active),
+            )
+            .await;
+            (result, handle)
+        })
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !condition() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    #[tokio::test]
+    async fn pausable_tun_stops_on_pause_and_restarts_on_resume() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let ops = Arc::new(Mutex::new(FakeOps::default()));
+        let task = fake_loop(rx, ops.clone());
+
+        wait_until(|| ops.lock().unwrap().starts == 1, "initial start").await;
+        tx.send_replace(true);
+        wait_until(|| ops.lock().unwrap().stops == 1, "pause stop").await;
+        // Still paused: no restart.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ops.lock().unwrap().starts, 1);
+
+        tx.send_replace(false);
+        wait_until(|| ops.lock().unwrap().starts == 2, "resume restart").await;
+
+        // A second cycle behaves the same.
+        tx.send_replace(true);
+        wait_until(|| ops.lock().unwrap().stops == 2, "second pause stop").await;
+        tx.send_replace(false);
+        wait_until(|| ops.lock().unwrap().starts == 3, "second resume").await;
+
+        assert_eq!(
+            ops.lock().unwrap().active,
+            [true, false, true, false, true],
+            "tun_active must track the front-end"
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn pausable_tun_started_while_paused_stays_down_until_resume() {
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        let ops = Arc::new(Mutex::new(FakeOps::default()));
+        let task = fake_loop(rx, ops.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(ops.lock().unwrap().starts, 0, "paused start must not bring TUN up");
+        tx.send_replace(false);
+        wait_until(|| ops.lock().unwrap().starts == 1, "resume start").await;
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn pausable_tun_unexpected_exit_while_resumed_is_an_error() {
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let ops = Arc::new(Mutex::new(FakeOps::default()));
+        let task = fake_loop(rx, ops.clone());
+        wait_until(|| ops.lock().unwrap().starts == 1, "initial start").await;
+        let exit = ops.lock().unwrap().exits.pop().unwrap();
+        exit.send(Err("boom".to_owned())).unwrap();
+        let (result, _handle) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("loop did not return on unexpected exit")
+            .unwrap();
+        let err = result.expect_err("unexpected exit must be an error");
+        assert!(err.to_string().contains("boom"), "{err}");
+        assert_eq!(ops.lock().unwrap().active.last(), Some(&false));
+    }
+
+    #[tokio::test]
+    async fn pausable_tun_resume_start_failure_is_an_error_after_retries() {
+        let (tx, rx) = tokio::sync::watch::channel(true);
+        let ops = Arc::new(Mutex::new(FakeOps {
+            fail_starts: 99,
+            ..Default::default()
+        }));
+        let task = fake_loop(rx, ops.clone());
+        tx.send_replace(false);
+        let (result, handle) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("loop did not return on resume failure")
+            .unwrap();
+        assert!(result.is_err(), "failed resume must not silently stay direct");
+        assert!(handle.is_none());
+        assert_eq!(ops.lock().unwrap().starts, 3, "bounded retries");
     }
 }

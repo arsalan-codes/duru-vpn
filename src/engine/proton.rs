@@ -144,16 +144,24 @@ pub(super) async fn monitor(cfg: &Config, peer: &str, addr: SocketAddr) {
     };
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     loop {
-        // Desktop Pause refuses sessions on purpose; do not record it as
-        // a tunnel failure.
+        // Desktop Pause relays direct on purpose; probing then would
+        // score the direct path (or a cut session) as the tunnel. Skip
+        // without recording a failure or a sample.
         if super::pause::is_paused() {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             continue;
         }
-        match smart::transfer(&client, smart::TEST).await {
+        let result = smart::transfer(&client, smart::TEST).await;
+        if super::pause::is_paused() {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            continue;
+        }
+        match result {
             Ok((first, total, 32768)) => measured(cfg, peer, first, total),
             Err(_) if smart::sample(&client, smart::BACKUP).await.is_err() => {
-                update(cfg, peer, |entry, now| entry.history.observe(None, now));
+                if !super::pause::is_paused() {
+                    update(cfg, peer, |entry, now| entry.history.observe(None, now));
+                }
             }
             _ => {}
         }
@@ -346,7 +354,8 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     // Best-effort preflight for a clear error: the engine owns the real bind,
     // so this listener is intentionally dropped before spawning it.
     std::net::TcpListener::bind(cfg.socks.listen).context("Proton port already in use")?;
-    // Engine on a private port; public port is the Pause front relay.
+    // Engine on a private port; public port is the Pause front relay
+    // (direct while paused, engine while resumed).
     let internal = super::pause::internal_addr(cfg.socks.listen)?;
     let mut cmd = Command::new(super::aether::find_binary(&cfg)?);
     cmd.arg("--duru-vpn-proton")

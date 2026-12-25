@@ -15,6 +15,7 @@ import { AppearancePanel } from "../components/Appearance";
 import { AppBypassPanel } from "../components/AppBypass";
 import { ProcessBypassPanel } from "../components/ProcessBypass";
 import { PairSharePanel } from "../components/PairShare";
+import { ShareAppPanel } from "../components/ShareApp";
 import type { BridgeEntry, BridgeReport, Busy, Settings, UiState } from "../types";
 import {
   Badge,
@@ -26,7 +27,7 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share"];
+const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share","Share Duru VPN"];
 const modes = [
   ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
   ["psiphon","Psiphon"], ["proton","Proton VPN"], ["lantern","Lantern"], ["chain","Chain"],
@@ -309,6 +310,7 @@ export function SettingsPage({
           </button>)}
         <h3>Sharing</h3>
         <button className="line" onClick={()=>setPanel(17)}>Pair &amp; Share<span>{draft.share_enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
+        <button className="line" onClick={()=>setPanel(18)}>Share Duru VPN<span>QR code</span><Icon name="chevronRight" size={17}/></button>
         <h3>Personalization</h3>
         <button className="line" onClick={()=>setPanel(12)}>Graph Rotation<span>{rotation.enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
@@ -362,6 +364,7 @@ export function SettingsPage({
           {data.lockdown && <p className="privacy-note">Android is blocking connections outside the VPN. Excluded apps may have no internet access.</p>}
         </div>}
         {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme}/>}
+        {panel === 18 && <ShareAppPanel version={data.version} onCopied={onCopied} />}
         {panel === 17 && <PairSharePanel settings={draft} patch={onPatch} platform={data.platform} connected={data.engine === "running" || data.engine === "external"} onCopied={onCopied} />}
         {panel === 0 && (
         <section className="card form-card engine-card">

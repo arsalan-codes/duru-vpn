@@ -92,6 +92,26 @@ pub(super) async fn run_with_link(
     // engines, chains and Auto candidates share the published state).
     // The initial state is read synchronously inside watch().
     let _pause_guard = super::pause::watch(cfg.pause_file_path());
+    // A parked TUN front-end (kept across network attempts) must also
+    // come down while paused, even when no engine attempt is running
+    // to own it, or the system would stay routed into a dead tunnel
+    // instead of going direct. On Resume the next attempt restarts it.
+    let _parked_pause_guard = {
+        let cfg = cfg.clone();
+        super::AbortOnDrop(tokio::spawn(async move {
+            loop {
+                if super::pause::is_paused() {
+                    if let Some(handle) = tun::take_parked(&cfg) {
+                        tracing::info!(
+                            "desktop Pause: stopping the parked TUN front-end so the system goes direct"
+                        );
+                        tun::stop(handle).await;
+                    }
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        }))
+    };
     let result = supervise(&cfg, link, shutdown, |attempt, stop| {
         super::attempt(attempt, async move {
             let _ = stop.await;
@@ -139,8 +159,12 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
         bridges: Default::default(),
         tun: status::TunStatus {
             enabled: cfg.tun.enabled,
-            active: tun::parked(cfg),
-            kill_switch: tun::parked(cfg) && cfg.tun.kill_switch,
+            // While desktop Pause is engaged the front-end is down and
+            // the system is direct, whatever is still parked.
+            active: tun::parked(cfg) && !super::pause::is_paused(),
+            kill_switch: tun::parked(cfg)
+                && !super::pause::is_paused()
+                && cfg.tun.kill_switch,
             name: cfg.tun.name.clone(),
             ..Default::default()
         },
@@ -156,12 +180,44 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
     })
 }
 
-// Own the SOCKS port without queueing traffic during a pause. Clients
-// should fail promptly and retry after the engine has actually resumed.
+// Own the SOCKS port while the engine is down for a network outage.
+// Resumed clients fail promptly and retry after the engine is back;
+// during desktop Pause they relay direct instead, like every other
+// SOCKS entry point, with the configured credentials still required.
 async fn hold_port(cfg: &Config) {
     if let Ok(listener) = tokio::net::TcpListener::bind(cfg.socks.listen).await {
-        while let Ok((stream, _)) = listener.accept().await {
-            drop(stream);
+        let credentials = cfg
+            .socks
+            .resolve_password()
+            .ok()
+            .flatten()
+            .map(|password| (cfg.socks.username.clone(), password));
+        let mut sessions = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((mut stream, _)) = accepted else { break };
+                    while sessions.try_join_next().is_some() {}
+                    if !super::pause::is_paused() || sessions.len() >= 512 {
+                        drop(stream);
+                        continue;
+                    }
+                    let credentials = credentials.clone();
+                    let state = super::pause::receiver();
+                    sessions.spawn(async move {
+                        tokio::select! {
+                            _ = super::pause::direct_socks_session(
+                                &mut stream,
+                                credentials
+                                    .as_ref()
+                                    .map(|(user, pass)| (user.as_str(), pass.as_str())),
+                            ) => {}
+                            _ = super::pause::wait_transition(state, true) => {}
+                        }
+                    });
+                }
+                Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
+            }
         }
     }
     std::future::pending().await

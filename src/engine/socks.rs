@@ -103,20 +103,61 @@ impl Server {
 
     async fn handle(self: Arc<Self>, mut socket: TcpStream) -> Result<()> {
         let _ = socket.set_nodelay(true);
-        // Desktop Pause: refuse promptly, fail-closed. The engine and
-        // its circuits stay warm for Resume.
-        if super::pause::is_paused() {
-            bail!("desktop Pause is engaged");
-        }
+        // Desktop Pause means direct internet with the engine warm:
+        // authentication is negotiated exactly as usual, then the
+        // session relays directly instead of through Tor. The state is
+        // captured at accept time; a transition mid-handshake or
+        // mid-session cuts the session so the application rebuilds it
+        // on the newly selected path.
+        let paused = super::pause::is_paused();
+        let state = super::pause::receiver();
 
         let request = tokio::time::timeout(HANDSHAKE_TIMEOUT, self.negotiate(&mut socket))
             .await
             .context("SOCKS handshake timed out")??;
 
+        if super::pause::is_paused() != paused {
+            bail!("desktop Pause changed during the SOCKS handshake");
+        }
+
         if self.cfg.log.log_targets {
-            info!(host = %request.host, port = request.port, "SOCKS request");
+            info!(host = %request.host, port = request.port, paused, "SOCKS request");
         } else {
-            debug!(port = request.port, "SOCKS request");
+            debug!(port = request.port, paused, "SOCKS request");
+        }
+
+        if paused {
+            return tokio::select! {
+                result = async {
+                    match request.command {
+                        0x01 => {
+                            super::pause::direct_relay(
+                                &mut socket,
+                                &request.host,
+                                request.port,
+                                |_| true,
+                            )
+                            .await
+                        }
+                        // Tor carries no UDP; direct Pause honestly
+                        // relays UDP ASSOCIATE instead of refusing it.
+                        0x03 => super::pause::udp_associate(&mut socket, |_| true).await,
+                        command => {
+                            let _ = send_reply(&mut socket, 0x07).await;
+                            bail!("unsupported SOCKS command {command}")
+                        }
+                    }
+                } => result,
+                _ = super::pause::wait_transition(state, true) => {
+                    debug!("direct SOCKS session cut by desktop Resume");
+                    Ok(())
+                }
+            };
+        }
+
+        if request.command != 0x01 {
+            let _ = send_reply(&mut socket, 0x07).await;
+            bail!("unsupported SOCKS command {}", request.command);
         }
 
         let optimistic = self.cfg.tor.connect_mode == ConnectMode::Optimistic;
@@ -124,42 +165,48 @@ impl Server {
             send_reply(&mut socket, 0x00).await?;
         }
 
-        let connect = self.lanes.connect(
-            &self.client,
-            &request.host,
-            request.port,
-            self.cfg.tor.connect_attempts,
-            Duration::from_secs(self.cfg.tor.connect_timeout_s),
-        );
+        let session = async {
+            let connect = self.lanes.connect(
+                &self.client,
+                &request.host,
+                request.port,
+                self.cfg.tor.connect_attempts,
+                Duration::from_secs(self.cfg.tor.connect_timeout_s),
+            );
 
-        let (lane, stream) = match connect.await {
-            Ok(stream) => stream,
-            Err(err) => {
-                if !optimistic {
-                    let _ = send_reply(&mut socket, 0x01).await;
+            let (lane, stream) = match connect.await {
+                Ok(stream) => stream,
+                Err(err) => {
+                    if !optimistic {
+                        let _ = send_reply(&mut socket, 0x01).await;
+                    }
+                    // `return` here exits handle(), which is the same
+                    // outcome as the session future resolving to Err.
+                    return Err(err);
                 }
-                return Err(err);
+            };
+
+            if !optimistic {
+                send_reply(&mut socket, 0x00).await?;
             }
+
+            let mut stream = Box::pin(stream);
+            // Larger relay buffers keep throughput up over high-latency
+            // Tor circuits (tokio's default is 8 KiB per direction).
+            let (up, down) =
+                copy_bidirectional_with_sizes(&mut socket, &mut stream, 64 * 1024, 64 * 1024)
+                    .await
+                    .context("relaying data through Tor failed")?;
+            debug!(lane, up, down, "SOCKS session finished");
+            Ok(())
         };
-
-        if !optimistic {
-            send_reply(&mut socket, 0x00).await?;
-        }
-
-        let mut stream = Box::pin(stream);
-        // Larger relay buffers keep throughput up over high-latency Tor
-        // circuits (tokio's default is 8 KiB per direction). Pause cuts
-        // established sessions too, matching the Android packet gate.
         tokio::select! {
-            result = copy_bidirectional_with_sizes(&mut socket, &mut stream, 64 * 1024, 64 * 1024) => {
-                let (up, down) = result.context("relaying data through Tor failed")?;
-                debug!(lane, up, down, "SOCKS session finished");
-            }
-            _ = super::pause::wait_paused(super::pause::receiver()) => {
-                debug!(lane, "SOCKS session cut by desktop Pause");
+            result = session => result,
+            _ = super::pause::wait_transition(state, false) => {
+                debug!("SOCKS session cut by desktop Pause");
+                Ok(())
             }
         }
-        Ok(())
     }
 
     async fn negotiate(&self, socket: &mut TcpStream) -> Result<Request> {
@@ -227,6 +274,7 @@ impl Server {
 
 #[derive(Debug)]
 struct Request {
+    command: u8,
     host: String,
     port: u16,
 }
@@ -241,11 +289,6 @@ async fn read_request(socket: &mut TcpStream) -> Result<Request> {
     if header[0] != 0x05 {
         bail!("unsupported SOCKS version {}", header[0]);
     }
-    if header[1] != 0x01 {
-        let _ = send_reply(socket, 0x07).await;
-        bail!("unsupported SOCKS command {}", header[1]);
-    }
-
     let host = match header[3] {
         0x01 => {
             let mut raw = [0u8; 4];
@@ -277,12 +320,18 @@ async fn read_request(socket: &mut TcpStream) -> Result<Request> {
     let mut port = [0u8; 2];
     socket.read_exact(&mut port).await?;
     let port = u16::from_be_bytes(port);
-    if port == 0 {
+    // UDP ASSOCIATE commonly carries 0.0.0.0:0; only CONNECT needs a
+    // real destination port.
+    if header[1] == 0x01 && port == 0 {
         let _ = send_reply(socket, 0x01).await;
         bail!("SOCKS destination port is zero");
     }
 
-    Ok(Request { host, port })
+    Ok(Request {
+        command: header[1],
+        host,
+        port,
+    })
 }
 
 async fn read_socks_bytes(socket: &mut TcpStream, len: usize) -> Result<Vec<u8>> {

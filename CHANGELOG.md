@@ -1,6 +1,31 @@
 # Duru VPN changelog
 
-## Unreleased · 0.9.8
+## Unreleased · 0.9.9
+
+### Pause means direct internet
+
+- Pause and Pause 5 min now do what they say on Android, Windows and Linux: the system tunnel and kill switch come down, traffic goes direct and unprotected, and the engine stays warm so Resume reconnects fast. The notification, dashboard and tray say plainly that the internet is direct and NOT protected while paused. Desktop gains Pause 5 min with automatic resume. On Android with lockdown (Always-on + Block connections without VPN) direct internet is impossible, so Pause stays fail-closed and says so.
+- In local proxy mode, paused SOCKS clients are relayed directly instead of refused, so proxied apps keep working unprotected until Resume.
+
+### Subscription import from the clipboard
+
+- The always-open config box is gone. One tap on "Import from clipboard" reads the clipboard natively (Android plugin, desktop Tauri clipboard plugin), detects an HTTPS subscription link, single or multiple share links, base64 or Xray/sing-box JSON, and shows a short preview (kind, server count, first names, cores) before anything is saved. Manual and file entry remain folded away as a fallback, HTTP links are rejected, duplicates offer Refresh, and after import the app offers to clear the clipboard secret.
+
+### Smart server health
+
+- Subscription servers now have a lifecycle: healthy, slow, unstable and suspended, with a stable identity across refreshes and a recorded failure reason (DNS, TCP, TLS, handshake, HTTP, timeout). A cheap DNS+TCP pre-check runs before any core is started, dead servers are suspended after repeated failures and retried with exponential backoff up to 6 hours, periodic checks only touch the best and stale servers, checks stop while paused, and the old 30-second full retest loop in the UI is gone. Sleeping servers are grouped folded in the list with their reason and last success, automatic selection only picks healthy or slow servers, and a manual retest always overrides suspension.
+
+### Share the app by QR code
+
+- Settings gains "Share Duru VPN": a big QR code (generated offline, encoding only the public download link) that a friend scans to get the latest release matched to their phone. The download page (`site/`, served by GitHub Pages) resolves the newest GitHub release at scan time, recommends the APK for the scanning device's architecture (arm64-v8a, armeabi-v7a, x86_64 or universal, detected from Client Hints/User-Agent with a clear manual choice), and shows sizes and SHA256 checksums with direct official download links. No tracking, no user data in the code.
+
+### Faster CI
+
+- Release workflows cache Cargo, Go, npm, Gradle and pinned sidecar archives with exact keys, and pushes to main warm the cache so tag releases start hot.
+
+- Android version code 26. This release changes Android too (direct Pause, clipboard import, smart health); it is not a version-only rebuild.
+
+## [0.9.8-1](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.8-1) · 2026-12-25
 
 ### Lantern in chains
 

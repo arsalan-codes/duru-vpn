@@ -4,6 +4,8 @@ import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo, formatUptime } from "../format";
+import { backend, pauseResumeAt } from "../bridge";
+import { formatPauseCountdown, PAUSE_DIRECT_WARNING } from "../platform";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
 import type { Busy, ExitCheck, Settings, UiState } from "../types";
@@ -63,6 +65,27 @@ export function Dashboard({
   const active = connected || connecting;
   const manual = !!data.trafficPaused && !stopping;
   const paused = manual || (connecting && data.snapshot?.state === "paused");
+  // Desktop Pause is direct and unprotected; Android keeps its own
+  // pause semantics, so the warning and timed pause are desktop-only.
+  const desktop = !data.mobile;
+  const [pauseError, setPauseError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const resumeAt = manual && desktop ? pauseResumeAt() : null;
+  const countdown = formatPauseCountdown(resumeAt, nowMs);
+  useEffect(() => {
+    if (!resumeAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [resumeAt]);
+  const pause5 = () => {
+    setPauseError(null);
+    void backend.pauseVpn5Min().catch((error: unknown) => {
+      setPauseError(
+        error instanceof Error ? error.message : "Could not pause for 5 minutes",
+      );
+    });
+  };
   const options = connected || manual;
   const actions = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -170,7 +193,9 @@ export function Dashboard({
                       ? `Tor via ${bridge.transports.join(", ") || "bridge"}`
                       : "Direct Tor";
   const host = data.snapshot?.socks ?? data.settings.socks_listen;
-  const status = paused ? "Paused" : applying
+  const status = manual && desktop
+    ? "Paused — direct, unprotected"
+    : paused ? "Paused" : applying
     ? "Applying settings"
     : stopping
       ? "Disconnecting"
@@ -206,8 +231,34 @@ export function Dashboard({
           </header>
           <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause(manual ? "resume" : "pause"))}>
             <Icon name={manual ? "play" : "pause"} size={20} />
-            <span>{manual ? "Resume" : "Pause"}<small>{manual ? "Send traffic through the VPN again" : "Pause the VPN and keep the engine ready to resume"}</small></span>
+            <span>{manual ? "Resume" : "Pause"}<small>{manual
+              ? countdown
+                ? `Direct and unprotected now · auto-resumes in ${countdown} · tap to resume now`
+                : desktop
+                  ? "Direct and unprotected now · send traffic through the VPN again"
+                  : "Send traffic through the VPN again"
+              : desktop
+                ? "Go direct and unprotected, engine stays ready to resume"
+                : "Pause the VPN and keep the engine ready to resume"}</small></span>
           </button>
+          {!manual && desktop && (
+            <button disabled={!!busy || settingsPending} onClick={() => choose(pause5)}>
+              <Icon name="pause" size={20} />
+              <span>Pause 5 min<small>Direct and unprotected for 5 minutes, then resume automatically</small></span>
+            </button>
+          )}
+          {manual && desktop && !countdown && (
+            <button disabled={!!busy || settingsPending} onClick={() => choose(pause5)}>
+              <Icon name="pause" size={20} />
+              <span>Resume in 5 min<small>Stay direct and unprotected, then resume automatically</small></span>
+            </button>
+          )}
+          {manual && desktop && countdown && (
+            <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause("pause"))}>
+              <Icon name="pause" size={20} />
+              <span>Stay paused<small>Cancel auto-resume and stay direct and unprotected</small></span>
+            </button>
+          )}
           {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
             <Icon name="refresh" size={20} /><span>Reconnect<small>Restart with your current settings</small></span>
           </button>}
@@ -243,7 +294,13 @@ export function Dashboard({
       <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
         <strong aria-live="polite">{status}</strong>
         <span>
-          {manual ? "Paused · Tap to resume or disconnect" : connected
+          {manual
+            ? desktop
+              ? countdown
+                ? `Direct and unprotected · resumes in ${countdown} · tap to resume or disconnect`
+                : "Direct and unprotected · tap to resume or disconnect"
+              : "Paused · Tap to resume or disconnect"
+            : connected
             ? (location ? flag(location.country) + " " : "") +
               route +
               " · " +
@@ -259,6 +316,18 @@ export function Dashboard({
                 : "Tap to connect"}
         </span>
       </button>
+      {manual && desktop && (
+        <Notice title="Paused — direct internet">
+          {PAUSE_DIRECT_WARNING}
+          {countdown
+            ? ` The VPN resumes automatically in ${countdown}; Resume or Disconnect cancels that.`
+            : " Resume when you want protection again."}
+          {" "}Open connections were closed so apps reconnect directly.
+        </Notice>
+      )}
+      {pauseError && (
+        <Notice title="Pause needs attention">{pauseError}</Notice>
+      )}
       {data.error && (
         <Notice title="Connection needs attention">{data.error}</Notice>
       )}

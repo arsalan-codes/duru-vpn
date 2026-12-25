@@ -5,6 +5,20 @@ on:
   push:
     tags:
       - "v*"
+    # Cache warming: a tag run can only restore caches created on the
+    # default branch (or its own tag), never a previous tag's, so
+    # without this every release started cold despite rust-cache.
+    # Pushes to main run the same build jobs and save every cache
+    # under main's scope; the publish job below stays tag/dispatch
+    # only, so a main push never publishes anything. Trade-off: CI
+    # minutes roughly double per release, wall-clock release time
+    # drops because the tag run restores warm caches.
+    branches:
+      - main
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 permissions:
   contents: write
@@ -34,9 +48,40 @@ jobs:
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
           key: linux
+          cache-on-failure: true
           workspaces: |
             . -> target
             ui/src-tauri -> ui/src-tauri/target
+            third_party/aether/aether -> ../../../target/aether
+
+      # Pinned sidecar archives (Xray, sing-box, Radiance) are verified
+      # by SHA-256 in the fetch scripts, so a restored archive can never
+      # silently go stale: a version bump changes the script, the key,
+      # and the expected hash together. Defined after rust-cache so its
+      # post step saves before rust-cache prunes target/.
+      - name: Cache pinned sidecar archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/proxies/*.zip
+            target/proxies/*.tar.gz
+          key: linux-sidecars-${{ hashFiles('packaging/proxies/fetch.sh', 'packaging/lantern/build.sh') }}
+          restore-keys: |
+            linux-sidecars-
+
+      # Go module + build cache for the Lantern/Psiphon/Xray/sing-box
+      # sidecars. There is no go.sum in this repo (sources are pinned
+      # tarballs / vendored), so setup-go caching cannot key on one;
+      # key on the scripts that pin every Go version and revision.
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: linux-go-${{ hashFiles('packaging/lantern/build.sh', 'packaging/proxies/fetch.sh', 'packaging/psiphon/build-engine.sh') }}
+          restore-keys: |
+            linux-go-
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -55,10 +100,16 @@ jobs:
         continue-on-error: true
         run: (cd ui && npm audit --omit=dev --audit-level=high)
 
+      - name: Cache cargo-audit binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-v1
+
       - name: Audit Rust dependencies
         continue-on-error: true
         run: |
-          cargo install cargo-audit --locked
+          command -v cargo-audit >/dev/null || cargo install cargo-audit --locked
           cargo audit
 
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -126,20 +177,60 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            ui/src-tauri/gen/android/**/*.gradle*
+            ui/src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+      - name: Cache cargo-ndk binary
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-v1
 
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
+
+      # One shared cache for the whole ABI matrix instead of four
+      # near-duplicate per-ABI caches (universal rebuilds all three):
+      # dependency artifacts for every Android triple accumulate in the
+      # same target dirs, and rust-cache keys already include the
+      # Cargo.lock hash and rustc version, so nothing stale is reused.
+      # Concurrent matrix jobs race to save; the first save wins and
+      # the rest only warn.
       - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
         with:
-          key: android-${{ matrix.abi }}
+          shared-key: android
+          cache-on-failure: true
           workspaces: |
             . -> target
             ui/src-tauri -> ui/src-tauri/target
+            third_party/aether/aether -> ../../../target/aether-android
+
+      - name: Cache pinned sidecar archives
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/proxies/*.zip
+            target/proxies/*.tar.gz
+            target/android-pt/*.apk
+          key: android-sidecars-${{ hashFiles('packaging/proxies/fetch.sh', 'packaging/lantern/build.sh', 'packaging/android/fetch-pt.sh') }}
+          restore-keys: |
+            android-sidecars-
+
+      - name: Cache Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: android-go-${{ hashFiles('packaging/lantern/build.sh', 'packaging/proxies/fetch.sh', 'packaging/psiphon/build-engine.sh') }}
+          restore-keys: |
+            android-go-
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
@@ -219,6 +310,7 @@ jobs:
 
   release:
     name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: [linux, android]
     runs-on: ubuntu-24.04
     steps:
