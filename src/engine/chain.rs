@@ -37,8 +37,12 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
     let outcome = async {
         let mut paths = Vec::new();
         let mut upstream = None;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(220);
         for (i, &engine) in cfg.engine.chain.iter().enumerate() {
+            // Per-hop readiness budget: a Lantern hop may need its full
+            // first-run bootstrap (anonymous user + config fetch through
+            // kindling), which the generic chain budget would cut short.
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_secs(if engine == BackendKind::Lantern { 920 } else { 220 });
             let last = i+1 == cfg.engine.chain.len();
             let mut hop = cfg.clone();
             hop.engine.backend = engine;
@@ -140,7 +144,14 @@ mod tests {
         }
         cfg.engine.chain = vec![Tor, Aether, Proton];
         cfg.validate_settings().unwrap();
+        cfg.engine.chain = vec![Lantern, Tor];
+        cfg.validate_settings().unwrap();
+        cfg.engine.chain = vec![Tor, Lantern];
+        cfg.validate_settings().unwrap();
+        cfg.engine.chain = vec![Lantern, Proton];
+        assert!(cfg.validate_settings().is_err());
         cfg.tun.enabled = true;
+        cfg.engine.chain = vec![Tor, Aether, Proton];
         assert!(cfg.validate_settings().is_err());
         cfg.engine.chain = vec![Aether, Proton];
         cfg.validate_settings().unwrap();

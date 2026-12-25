@@ -410,23 +410,49 @@ pub(super) fn lantern_tun_supported(tun_enabled: bool, windows: bool) -> bool {
     !tun_enabled || windows
 }
 
+/// Environment for the Lantern core. As a later chain hop, Radiance dials
+/// its servers through the previous hop's SOCKS listener (the
+/// `duru-carrier` detour our Radiance patch adds); as the entry hop or
+/// standalone it dials directly and the next hop dials through Lantern's
+/// own SOCKS inbound. Pure for testing.
+pub(super) fn lantern_env(
+    internal: SocketAddr,
+    upstream: Option<SocketAddr>,
+) -> Vec<(&'static str, String)> {
+    let mut env = vec![
+        ("RADIANCE_SOCKS_ADDRESS", internal.to_string()),
+        // Radiance reports this version to Lantern's servers; without it
+        // the core identifies as upstream's default "dev" build.
+        ("RADIANCE_VERSION", env!("CARGO_PKG_VERSION").to_owned()),
+    ];
+    if let Some(upstream) = upstream {
+        env.push(("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string()));
+    }
+    env
+}
+
 pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    ensure!(cfg.upstream.is_none(), "Lantern cannot be a chain hop");
     ensure!(
         lantern_tun_supported(cfg.tun.enabled, cfg!(windows)),
         "Experimental Lantern requires local proxy mode on Linux (its sockets cannot bypass the kill switch); on Windows the system tunnel bypasses lantern.exe by name"
     );
     std::net::TcpListener::bind(cfg.socks.listen).context("Lantern proxy port already in use")?;
     let internal = super::pause::internal_addr(cfg.socks.listen)?;
-    let dir = cfg.paths.data_dir.join("lantern");
+    // A chain hop shares the standalone Lantern profile (device ID, cached
+    // Smart Location config) instead of bootstrapping a second identity
+    // under chain/lantern on first use.
+    let root = cfg
+        .profile_root
+        .clone()
+        .unwrap_or_else(|| cfg.paths.data_dir.clone());
+    let dir = root.join("lantern");
     std::fs::create_dir_all(&dir)?;
     let mut cmd =
         Command::new(binary(BackendKind::Lantern).context("Radiance is missing from this build")?);
-    cmd.arg(dir)
-        .env("RADIANCE_SOCKS_ADDRESS", internal.to_string())
-        // Radiance reports this version to Lantern's servers; without it
-        // the core identifies as upstream's default "dev" build.
-        .env("RADIANCE_VERSION", env!("CARGO_PKG_VERSION"));
+    cmd.arg(dir);
+    for (key, value) in lantern_env(internal, cfg.upstream) {
+        cmd.env(key, value);
+    }
     super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None, internal).await
 }
 
@@ -529,6 +555,16 @@ mod tests {
         assert!(lantern_tun_supported(false, true));
         assert!(lantern_tun_supported(true, true));
         assert!(!lantern_tun_supported(true, false));
+    }
+    #[test]
+    fn lantern_chain_hop_dials_through_upstream_socks() {
+        let internal: SocketAddr = "127.0.0.1:19090".parse().unwrap();
+        let entry = lantern_env(internal, None);
+        assert!(entry.iter().all(|(k, _)| *k != "RADIANCE_OUTBOUND_SOCKS_ADDRESS"));
+        let upstream: SocketAddr = "127.0.0.1:19091".parse().unwrap();
+        let later = lantern_env(internal, Some(upstream));
+        assert!(later.contains(&("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string())));
+        assert!(later.contains(&("RADIANCE_SOCKS_ADDRESS", internal.to_string())));
     }
     #[tokio::test]
     async fn second_origin_only_runs_when_needed() {

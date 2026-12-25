@@ -952,12 +952,12 @@ impl Config {
             use BackendKind::*;
             let hops = &self.engine.chain;
             if !(2..=3).contains(&hops.len()) || hops.iter().enumerate().any(|(i, h)| {
-                matches!(h, Chain | Auto | Lantern) || hops[..i].contains(h)
+                matches!(h, Chain | Auto) || hops[..i].contains(h)
             }) {
                 bail!("Choose two or three distinct engines in entry-to-exit order");
             }
             if hops.windows(2).any(|p| p[1] == Proton && p[0] != Aether) {
-                bail!("Proton needs UDP. Place it first or directly after Aether");
+                bail!("Proton needs UDP. Place it first or directly after Aether; a Lantern hop in front of it cannot carry WireGuard");
             }
             if self.tun.enabled && !chain_tun_supported(hops, cfg!(windows)) {
                 bail!("Linux system tunneling supports Aether → Proton. Other chains require local proxy mode");
@@ -1378,6 +1378,37 @@ bypass_processes = [" firefox.exe ", "", "Firefox.EXE", "Code - Insiders.exe", "
         assert!(chain_tun_supported(&[Aether, Proton], false));
         assert!(!chain_tun_supported(&[Tor, Aether], false));
         assert!(!chain_tun_supported(&[Aether, Tor], false));
+        // Lantern chains tunnel on Windows (process-name bypass) but not
+        // on Linux, where Radiance sockets carry no bypass mark.
+        assert!(chain_tun_supported(&[Lantern, Tor], true));
+        assert!(chain_tun_supported(&[Tor, Lantern], true));
+        assert!(!chain_tun_supported(&[Lantern, Tor], false));
+        assert!(!chain_tun_supported(&[Tor, Lantern], false));
+    }
+
+    #[test]
+    fn lantern_may_be_any_chain_hop_except_before_proton() {
+        let mut cfg = Config::default();
+        cfg.engine.backend = BackendKind::Chain;
+        for hops in [
+            vec![BackendKind::Lantern, BackendKind::Tor],
+            vec![BackendKind::Tor, BackendKind::Lantern],
+            vec![BackendKind::Lantern, BackendKind::Subscription],
+            vec![BackendKind::Subscription, BackendKind::Lantern],
+            vec![BackendKind::Lantern, BackendKind::Aether, BackendKind::Proton],
+            vec![BackendKind::Psiphon, BackendKind::Lantern, BackendKind::Tor],
+        ] {
+            cfg.engine.chain = hops;
+            cfg.validate_settings().unwrap();
+        }
+        for hops in [
+            vec![BackendKind::Lantern, BackendKind::Proton],
+            vec![BackendKind::Lantern, BackendKind::Lantern],
+            vec![BackendKind::Tor, BackendKind::Lantern, BackendKind::Proton],
+        ] {
+            cfg.engine.chain = hops;
+            assert!(cfg.validate_settings().is_err());
+        }
     }
 
     #[test]

@@ -1,5 +1,15 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.8
+
+### Lantern in chains
+
+- Lantern can now be any hop in a custom chain on Android, Windows and Linux: as the entry hop the next engine dials through Lantern's SOCKS inbound, and as a later hop Radiance dials its servers through the previous engine's SOCKS listener (new `RADIANCE_OUTBOUND_SOCKS_ADDRESS` carrier detour in the pinned Radiance build). A chain hop shares the standalone Lantern profile, so it does not bootstrap a second identity.
+- Proton VPN still cannot follow Lantern: WireGuard needs UDP and a Lantern hop cannot carry it. Place Proton first or directly after Aether. Subscription nodes with TUIC or Hysteria2 still belong first in a chain.
+- Chain startup gives a Lantern hop its full first-run bootstrap budget instead of the generic chain deadline.
+- Linux System Tunnel chains remain Aether → Proton only; Lantern chains on Linux use the local proxy. On Windows, Lantern chains work behind the System Tunnel (process-name bypass), and on Android behind the VPN service.
+- Android version code 25. This release changes Android too: the APK gains Lantern chain support, it is not a version-only rebuild.
+
 ## [0.9.7-3](https://github.com/arsalan-codes/duru-vpn/releases/tag/v0.9.7-3) · 2026-12-25
 
 ### More Android and Linux packages

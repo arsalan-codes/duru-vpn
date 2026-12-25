@@ -25,11 +25,15 @@ try {
     # Idempotent and CRLF-proof: skip when already applied, tolerate CRLF
     # from a Windows checkout (the original failure: the patch was checked
     # out CRLF while the Radiance tarball is LF, so git apply rejected it).
-    $patchFile = Join-Path $PSScriptRoot 'radiance-novpn-android.patch'
-    git -C $src apply --reverse --check --ignore-whitespace $patchFile 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        git -C $src apply --ignore-whitespace $patchFile
-        if ($LASTEXITCODE) { throw 'Could not apply Radiance novpn patch' }
+    # Second patch mirrors build.sh: RADIANCE_OUTBOUND_SOCKS_ADDRESS lets
+    # Lantern sit behind another engine in a Duru chain.
+    foreach ($patchName in 'radiance-novpn-android.patch', 'radiance-outbound-socks.patch') {
+        $patchFile = Join-Path $PSScriptRoot $patchName
+        git -C $src apply --reverse --check --ignore-whitespace $patchFile 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            git -C $src apply --ignore-whitespace $patchFile
+            if ($LASTEXITCODE) { throw "Could not apply Radiance patch $patchName" }
+        }
     }
     $global:LASTEXITCODE = 0
     $cmdDir = Join-Path $src 'cmd\duru'

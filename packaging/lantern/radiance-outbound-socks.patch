@@ -1,0 +1,97 @@
+--- a/common/env/env.go
++++ b/common/env/env.go
+@@ -31,6 +31,11 @@
+ 	BufPoolBudgetMB  _key = "RADIANCE_BUF_POOL_BUDGET_MB"
+ 	MemoryLimitMB    _key = "RADIANCE_MEM_LIMIT_MB"
+ 
++	// OutboundSocksAddress, when set to a loopback ip:port, makes every
++	// managed server outbound dial through that SOCKS5 proxy (Duru VPN
++	// chain mode: Lantern as a later hop behind another engine).
++	OutboundSocksAddress _key = "RADIANCE_OUTBOUND_SOCKS_ADDRESS"
++
+ 	// PeerExternalPort is a manually-forwarded router port (1..65535) for the
+ 	// peer inbound; empty/0 means unset.
+ 	PeerExternalPort _key = "RADIANCE_PEER_EXTERNAL_PORT"
+--- a/vpn/boxoptions.go
++++ b/vpn/boxoptions.go
+@@ -6,6 +6,7 @@
+ 	"fmt"
+ 	"io/fs"
+ 	"log/slog"
++	"net/netip"
+ 	"os"
+ 	"path/filepath"
+ 	"slices"
+@@ -27,6 +28,7 @@
+ 
+ 	"github.com/getlantern/radiance/common"
+ 	"github.com/getlantern/radiance/common/atomicfile"
++	"github.com/getlantern/radiance/common/env"
+ 	"github.com/getlantern/radiance/common/fileperm"
+ 	"github.com/getlantern/radiance/internal"
+ 	"github.com/getlantern/radiance/internal/hostaccess"
+@@ -351,6 +353,56 @@
+ 	return false
+ }
+ 
++// carrierTag is the SOCKS5 outbound managed servers dial through when
++// RADIANCE_OUTBOUND_SOCKS_ADDRESS is set (Duru VPN chain mode).
++const carrierTag = "duru-carrier"
++
++// applyOutboundSocks routes every selectable server outbound through a
++// loopback SOCKS5 proxy named by RADIANCE_OUTBOUND_SOCKS_ADDRESS, so an
++// embedding client can place Lantern behind another engine in a chain.
++// Servers that already declare a detour keep it. An unset or non-loopback
++// value changes nothing. The kindling control plane is unaffected: it
++// keeps its own circumvention transports by design.
++func applyOutboundSocks(opts *O.Options, serverTags []string) {
++	v, ok := env.Get(env.OutboundSocksAddress)
++	if !ok || v == "" {
++		return
++	}
++	addrPort, err := netip.ParseAddrPort(v)
++	if err != nil || !addrPort.Addr().IsLoopback() || addrPort.Port() == 0 {
++		slog.Warn("ignoring invalid outbound SOCKS address", "address", v)
++		return
++	}
++	opts.Outbounds = append(opts.Outbounds, O.Outbound{
++		Type: C.TypeSOCKS,
++		Tag:  carrierTag,
++		Options: &O.SOCKSOutboundOptions{
++			ServerOptions: O.ServerOptions{
++				Server:     addrPort.Addr().String(),
++				ServerPort: addrPort.Port(),
++			},
++			Version: "5",
++		},
++	})
++	servers := make(map[string]bool, len(serverTags))
++	for _, tag := range serverTags {
++		servers[tag] = true
++	}
++	for i := range opts.Outbounds {
++		if !servers[opts.Outbounds[i].Tag] {
++			continue
++		}
++		if w, ok := opts.Outbounds[i].Options.(O.DialerOptionsWrapper); ok {
++			d := w.TakeDialerOptions()
++			if d.Detour == "" {
++				d.Detour = carrierTag
++				w.ReplaceDialerOptions(d)
++			}
++		}
++	}
++	slog.Info("managed servers dial through outbound SOCKS carrier", "address", v)
++}
++
+ // buildOptions builds the box options using the config options and user servers,
+ // and returns the clash mode the tunnel must start in.
+ // The config's inbounds are discarded, since the tunnel builds its own.
+@@ -402,6 +454,7 @@
+ 	}
+ 
+ 	tags := mergeAndCollectTags(&opts, &bOptions.Options, slices.Concat(bOptions.NonSelectableOutbounds, bOptions.ServerDetours))
++	applyOutboundSocks(&opts, tags)
+ 	// The proxyless outbound gets its defaults whether or not the hedge is
+ 	// built, matching how a config update replaces it, so a full-tunnel
+ 	// update doesn't rebuild it for nothing.

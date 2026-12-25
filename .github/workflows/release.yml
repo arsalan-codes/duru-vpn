@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  PKGREL: "3"
+  PKGREL: "1"
 
 jobs:
   linux:

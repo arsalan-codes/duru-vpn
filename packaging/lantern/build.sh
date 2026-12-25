@@ -21,12 +21,18 @@ cp "$src/LICENSE" "$cache/LICENSE.lantern"
 # Idempotent and CRLF-proof: skip when the patch is already applied (cached
 # or reused source tree), tolerate CRLF in either the patch or the sources,
 # and fail loudly on a real mismatch. .gitattributes keeps the patch LF.
-patch_file="$PWD/packaging/lantern/radiance-novpn-android.patch"
-if git -C "$src" apply --reverse --check --ignore-whitespace "$patch_file" 2>/dev/null; then
-  echo "Radiance novpn patch already applied; skipping"
-else
-  git -C "$src" apply --ignore-whitespace "$patch_file"
-fi
+# Second patch: RADIANCE_OUTBOUND_SOCKS_ADDRESS lets managed servers dial
+# through a loopback SOCKS5 carrier, so Lantern can sit behind another
+# engine in a Duru chain. Absent from the pinned upstream revision.
+for patch_file in \
+  "$PWD/packaging/lantern/radiance-novpn-android.patch" \
+  "$PWD/packaging/lantern/radiance-outbound-socks.patch"; do
+  if git -C "$src" apply --reverse --check --ignore-whitespace "$patch_file" 2>/dev/null; then
+    echo "Radiance patch already applied; skipping: $(basename "$patch_file")"
+  else
+    git -C "$src" apply --ignore-whitespace "$patch_file"
+  fi
+done
 mkdir "$src/cmd/duru"
 cp packaging/lantern/main.go packaging/lantern/umask_unix.go \
   packaging/lantern/umask_windows.go "$src/cmd/duru/"

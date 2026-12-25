@@ -31,7 +31,7 @@ const modes = [
   ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
   ["psiphon","Psiphon"], ["proton","Proton VPN"], ["lantern","Lantern"], ["chain","Chain"],
 ] as const;
-const engines = ["aether","proton","tor","psiphon","subscription"];
+const engines = ["aether","proton","tor","psiphon","subscription","lantern"];
 const routes: string[][] = [];
 for (const first of engines) {
   for (const second of engines) {
@@ -410,7 +410,7 @@ export function SettingsPage({
                 {hops.map(name=>name === "proton" ? "Proton VPN" : name[0].toUpperCase()+name.slice(1)).join(" → ")}
               </option>)}
             </select>
-            <p className="hint">Place subscriptions with TUIC or Hysteria2 first. Proton VPN needs UDP. Place it first or directly after Aether. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
+            <p className="hint">Place subscriptions with TUIC or Hysteria2 first. Proton VPN needs UDP. Place it first or directly after Aether; it cannot follow Lantern. Lantern can be the entry or exit hop; its first connection in a chain can take several minutes. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
             {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
             {data.platform === "linux" && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
             {windows && <p className="hint">Windows System Tunnel requires administrator. With it off, chains use the local proxy at {draft.socks_listen}.</p>}
