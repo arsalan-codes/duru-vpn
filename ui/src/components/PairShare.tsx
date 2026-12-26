@@ -10,6 +10,7 @@ import {
   validSharePort,
 } from "../pairshare";
 import type { Platform, Settings, ShareAddress, ShareStatus } from "../types";
+import { tr } from "../i18n";
 import { CopyButton, Switch } from "./ui";
 import "./pairshare.css";
 
@@ -141,31 +142,33 @@ export function PairSharePanel({
 
   const state = !enabled ? "off" : serverError ? "error" : active ? "active" : "waiting";
   const title = !enabled
-    ? "Pair & Share is off"
+    ? tr("Pair & Share is off")
     : serverError
-      ? "Pair & Share needs attention"
+      ? tr("Pair & Share needs attention")
       : active
-        ? "Sharing is active"
+        ? tr("Sharing is active")
         : connected
-          ? "Starting Pair & Share…"
-          : "Waiting for a VPN connection";
+          ? tr("Starting Pair & Share…")
+          : tr("Waiting for a VPN connection");
   const activePort = status?.port ?? port;
   const detail = !enabled
-    ? "Turn it on to share this device's VPN connection with nearby devices."
+    ? tr("Turn it on to share this device's VPN connection with nearby devices.")
     : serverError
       ? serverError
       : active
-        ? `${status?.clients ?? 0} active connection${status?.clients === 1 ? "" : "s"} · HTTP & SOCKS5 on port ${activePort}`
+        ? status?.clients === 1
+          ? tr("{n} active connection · HTTP & SOCKS5 on port {port}", { n: status.clients, port: activePort })
+          : tr("{n} active connections · HTTP & SOCKS5 on port {port}", { n: status?.clients ?? 0, port: activePort })
         : connected
-          ? "The local proxy opens as soon as the tunnel is ready."
-          : "Pairing values are ready. Sharing starts when you connect.";
+          ? tr("The local proxy opens as soon as the tunnel is ready.")
+          : tr("Pairing values are ready. Sharing starts when you connect.");
 
   return (
-    <section className="card form-card pair-share" aria-label="Pair & Share">
+    <section className="card form-card pair-share" aria-label={tr("Pair & Share")}>
       <div className="card-head">
         <div>
-          <h2>Pair &amp; Share</h2>
-          <p>Share this device&apos;s VPN connection as a local proxy on the same Wi-Fi or hotspot.</p>
+          <h2>{tr("Pair & Share")}</h2>
+          <p>{tr("Share this device's VPN connection as a local proxy on the same Wi-Fi or hotspot.")}</p>
         </div>
         <span className="card-icon">
           <Icon name="share" size={17} />
@@ -174,10 +177,10 @@ export function PairSharePanel({
 
       <div className="line pair-toggle">
         <div>
-          <div>Share local proxy</div>
-          <p className="hint">Nearby devices use one address, port and pairing code. No extra app is needed.</p>
+          <div>{tr("Share local proxy")}</div>
+          <p className="hint">{tr("Nearby devices use one address, port and pairing code. No extra app is needed.")}</p>
         </div>
-        <Switch label="Pair & Share" checked={enabled} onChange={toggle} />
+        <Switch label={tr("Pair & Share")} checked={enabled} onChange={toggle} />
       </div>
 
       <div className="pair-status" data-state={state} role="status">
@@ -192,15 +195,15 @@ export function PairSharePanel({
         <div className="pair-intro">
           <div className="pair-feature">
             <Icon name="wifi" size={16} />
-            <span>Works over Wi-Fi, a hotspot or USB tethering.</span>
+            <span>{tr("Works over Wi-Fi, a hotspot or USB tethering.")}</span>
           </div>
           <div className="pair-feature">
             <Icon name="globe" size={16} />
-            <span>One port speaks both HTTP and SOCKS5.</span>
+            <span>{tr("One port speaks both HTTP and SOCKS5.")}</span>
           </div>
           <div className="pair-feature">
             <Icon name="shield" size={16} />
-            <span>Pairing code required. Local destinations are blocked.</span>
+            <span>{tr("Pairing code required. Local destinations are blocked.")}</span>
           </div>
         </div>
       )}
@@ -216,54 +219,54 @@ export function PairSharePanel({
           <div className="pair-grid">
             <div className="pair-qr-card">
               {qr ? (
-                <img className="pair-qr" src={qr} alt="Pair & Share QR code" />
+                <img className="pair-qr" src={qr} alt={tr("Pair & Share QR code")} />
               ) : (
                 <div className="pair-qr-placeholder" aria-hidden="true">
                   <Icon name="share" size={24} />
                 </div>
               )}
-              <span>{host ? "QR proxy link" : "No network address"}</span>
+              <span>{host ? tr("QR proxy link") : tr("No network address")}</span>
             </div>
 
             <div className="pair-pairing">
               <div className="pair-field">
-                <span className="field-label">Proxy address</span>
+                <span className="field-label">{tr("Proxy address")}</span>
                 <div className="pair-value-row">
                   <code>{address || "—"}</code>
                   {address && (
                     <CopyButton
                       value={address}
-                      label="Copy proxy address"
+                      label={tr("Copy proxy address")}
                       onResult={onCopied}
                     />
                   )}
                 </div>
               </div>
               <div className="pair-field">
-                <span className="field-label">Protocol</span>
+                <span className="field-label">{tr("Protocol")}</span>
                 <div className="pair-value-row">
                   <code>HTTP &amp; SOCKS5</code>
                 </div>
               </div>
               <div className="pair-field">
-                <span className="field-label">Username</span>
+                <span className="field-label">{tr("Username")}</span>
                 <div className="pair-value-row">
                   <code>{settings.share_username}</code>
                   <CopyButton
                     value={settings.share_username}
-                    label="Copy username"
+                    label={tr("Copy username")}
                     onResult={onCopied}
                   />
                 </div>
               </div>
               <div className="pair-field">
-                <span className="field-label">Pairing code</span>
+                <span className="field-label">{tr("Pairing code")}</span>
                 <div className="pair-value-row">
                   <code className="pair-code">{password || "—"}</code>
                   {password && (
                     <CopyButton
                       value={password}
-                      label="Copy pairing code"
+                      label={tr("Copy pairing code")}
                       onResult={onCopied}
                     />
                   )}
@@ -274,11 +277,11 @@ export function PairSharePanel({
 
           {ordered.length > 1 && (
             <div className="pair-addresses">
-              <span className="field-label">Share on</span>
+              <span className="field-label">{tr("Share on")}</span>
               <div
                 className="pair-address-list"
                 role="group"
-                aria-label="Share network address"
+                aria-label={tr("Share network address")}
               >
                 {ordered.map((item) => (
                   <button
@@ -301,27 +304,27 @@ export function PairSharePanel({
 
           {!host && (
             <p className="pair-warning">
-              No Wi-Fi, Ethernet or hotspot address is available. Connect this device to a local network first.
+              {tr("No Wi-Fi, Ethernet or hotspot address is available. Connect this device to a local network first.")}
             </p>
           )}
 
           {httpLink && socksLink && (
             <div className="pair-links">
               <div className="pair-link-row">
-                <span className="field-label">HTTP link</span>
+                <span className="field-label">{tr("HTTP link")}</span>
                 <code>{httpLink}</code>
                 <CopyButton
                   value={httpLink}
-                  label="Copy HTTP proxy link"
+                  label={tr("Copy HTTP proxy link")}
                   onResult={onCopied}
                 />
               </div>
               <div className="pair-link-row">
-                <span className="field-label">SOCKS5 link</span>
+                <span className="field-label">{tr("SOCKS5 link")}</span>
                 <code>{socksLink}</code>
                 <CopyButton
                   value={socksLink}
-                  label="Copy SOCKS5 proxy link"
+                  label={tr("Copy SOCKS5 proxy link")}
                   onResult={onCopied}
                 />
               </div>
@@ -331,7 +334,7 @@ export function PairSharePanel({
           <div className="pair-settings">
             <div className="form-field pair-port-field">
               <label className="field-label" htmlFor="pair-share-port">
-                Proxy port
+                {tr("Proxy port")}
               </label>
               <input
                 id="pair-share-port"
@@ -356,11 +359,11 @@ export function PairSharePanel({
               />
               {portError && (
                 <p className="field-error" role="alert">
-                  Enter a port between 1024 and 65535.
+                  {tr("Enter a port between 1024 and 65535.")}
                 </p>
               )}
               <p className="hint">
-                One port serves both HTTP and SOCKS5. Changing it does not restart the VPN.
+                {tr("One port serves both HTTP and SOCKS5. Changing it does not restart the VPN.")}
               </p>
             </div>
 
@@ -371,36 +374,30 @@ export function PairSharePanel({
                 onClick={() => patch({ share_password: createPairCode() })}
               >
                 <Icon name="refresh" size={14} />
-                New pairing code
+                {tr("New pairing code")}
               </button>
               <span className="hint">
-                Rotating revokes access for devices using the old code.
+                {tr("Rotating revokes access for devices using the old code.")}
               </span>
             </div>
           </div>
 
           <ul className="pair-notes">
             <li>
-              On the other device, open the Wi-Fi or app proxy settings, choose
-              HTTP or SOCKS5 and enter the values above.
+              {tr("On the other device, open the Wi-Fi or app proxy settings, choose HTTP or SOCKS5 and enter the values above.")}
             </li>
             <li>
-              The proxy protocol is not encrypted between devices. Use Pair
-              &amp; Share only on a Wi-Fi or hotspot you trust.
+              {tr("The proxy protocol is not encrypted between devices. Use Pair & Share only on a Wi-Fi or hotspot you trust.")}
             </li>
             <li>
-              Shared traffic uses the active VPN route and stops when the VPN
-              disconnects. Local and private destinations are blocked.
+              {tr("Shared traffic uses the active VPN route and stops when the VPN disconnects. Local and private destinations are blocked.")}
             </li>
             <li>
-              Anyone with the QR code or pairing code can use your VPN while
-              sharing is on.
+              {tr("Anyone with the QR code or pairing code can use your VPN while sharing is on.")}
             </li>
             {platform === "windows" && (
               <li>
-                If Windows Firewall asks, allow Duru VPN on private networks
-                so nearby devices can reach the proxy. If they still cannot
-                connect, check that the network is set to Private, not Public.
+                {tr("If Windows Firewall asks, allow Duru VPN on private networks so nearby devices can reach the proxy. If they still cannot connect, check that the network is set to Private, not Public.")}
               </li>
             )}
           </ul>

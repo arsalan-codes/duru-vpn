@@ -1,5 +1,45 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.11
+
+- VLESS, Reality, Hysteria2 and full public WireGuard, alone or in a Chain.
+- A compact in-app card announces new releases; it never blocks connecting.
+- Honest status everywhere: Pause warnings, instant status, guided Chain builder.
+- The whole interface is now in Persian with real RTL layout.
+- Lantern gains a location picker: Smart Location or a country it offers you.
+
+### VLESS, Reality, Hysteria2 and WireGuard
+
+- WireGuard is now a full public protocol, not only Proton: `wg://` links, standard multi-peer `.conf` profiles from the clipboard, and native sing-box/Xray JSON, with key, CIDR, MTU, reserved, keepalive and preshared-key validation.
+- Hysteria2 gains salamander obfs with a required password, up/down bandwidth, port hopping (`mport`, hop interval), default ALPN `h3` and `pinSHA256`.
+- VLESS and Reality validate UUID, flow, fingerprint, packet encoding and the Reality `pbk`/`sid`/`spx` parameters at import; impossible combinations such as WebSocket + Reality are rejected immediately with a clear error.
+- All four protocols appear in the server list with health checks and suspension, connect alone or in a Chain, and work behind the TUN and the local proxy on Android, Windows and Linux. Hysteria2 and WireGuard need UDP, so they can only be the first Chain hop.
+
+### In-app update notice
+
+- When a new stable release is published, the app shows a compact, non-blocking card shortly after launch with the new version and a short summary of the changes. Download opens the official download page, which picks the right file for the platform and architecture; "Later" snoozes the reminder for a day and closing the card silences that version, while the next release shows again.
+- The check runs in the background at most every 6 hours, never slows down entry or connecting, fails silently offline, and sends no user data. It can be turned off in Settings → App updates, where a manual check remains available. Android updates now select the APK matching the device architecture (arm64-v8a, armeabi-v7a, x86_64 or universal).
+
+### Lantern location choice
+
+- Lantern gains a location picker in Connection Mode: Smart Location (the default) or one of the countries Lantern offered this account on the last connection, cached with their cities. The choice is stored by country, applies standalone and as a Chain hop, and changing it reconnects Lantern.
+- Lantern decides which countries each account can use; server selection is officially a Pro feature and a free account sees a smaller list, so a chosen country is never guaranteed. If Lantern no longer offers it, Duru falls back to Smart Location and says so in the log and in Settings instead of failing the connection.
+
+### Honest status everywhere (UI/UX fixes)
+
+- The in-app Pause warning now matches the notification on Android too: "Paused — direct, unprotected" with the same notice as desktop, and "Paused — traffic blocked" under Android lockdown. Pause 5 min, Resume in 5 min and Stay paused are offered on every platform with a live countdown.
+- Tapping Pause or Pause 5 min updates the status immediately instead of showing "Connected" until the next poll.
+- The Internet Kill Switch reads "Inactive · needs System Tunnel" in Local proxy mode instead of a misleading "On".
+- Changing the engine or chain while connected asks before reconnecting; browsing options no longer restarts a live connection.
+- Chains are built step by step (first, second, optional third hop) with impossible combinations disabled and explained, replacing the flat hundred-entry dropdown.
+- First run explains Auto, Local proxy and System Tunnel/System VPN coverage; the dashboard keeps a one-line coverage note. The main connect toggle is a 44px touch target with a power glyph.
+- Disabled test buttons say why, a fresh connection shows "Collecting traffic samples…" instead of an empty chart, and uptime no longer counts paused time.
+- Link contrast passes WCAG and small text uses rem with a 12px floor.
+
+### Persian interface
+
+- The whole interface is now translated to Persian with real RTL layout: dashboard, settings and every panel, Chain builder, subscriptions, Bypass, QR sharing, logs, usage, onboarding, update notice and errors. Protocol and engine names (VLESS, Reality, Hysteria2, WireGuard, Tor, Lantern…) stay in Latin. First run follows the device language; the choice in Settings → Appearance is stored. A test fails if new UI copy ships without a Persian translation.
+
 ## Unreleased · 0.9.10
 
 ### Windows TUN and Tor fixes, fixed desktop window

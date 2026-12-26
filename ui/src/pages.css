@@ -162,7 +162,7 @@
 .hero-sub {
   margin-top: 9px;
   max-width: 46ch;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.65;
   color: var(--text-dim);
 }
@@ -177,7 +177,7 @@
 
 .hero-warn {
   margin-top: 12px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
   color: #fcd34d;
 }
@@ -215,7 +215,7 @@
 .stat strong {
   display: block;
   margin-top: 3px;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -432,7 +432,7 @@
 
 .exit-empty p {
   max-width: 42ch;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: var(--text-dim);
 }
@@ -444,7 +444,7 @@
   gap: 10px;
   padding: 14px 0;
   color: var(--text-dim);
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .exit-loading .spinner {
@@ -476,14 +476,14 @@
   align-items: center;
   gap: 5px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-faint);
   direction: ltr;
 }
 
 .exit-note {
   margin-top: 10px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-faint);
 }
@@ -498,13 +498,13 @@
 
 .exit-error strong {
   display: block;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: #fecdd3;
 }
 
 .exit-error p {
   margin-top: 3px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-dim);
   overflow-wrap: anywhere;
@@ -531,7 +531,7 @@
 }
 
 .kv dt {
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-faint);
   white-space: nowrap;
 }
@@ -542,7 +542,7 @@
   gap: 2px;
   min-width: 0;
   margin: 0;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 550;
 }
 
@@ -551,7 +551,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--text-dim);
 }
 
@@ -596,14 +596,14 @@
 
 .notice-copy strong {
   display: block;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: #fecaca;
 }
 
 .notice-copy p {
   margin-top: 3px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: var(--text-dim);
   overflow-wrap: anywhere;
@@ -659,13 +659,13 @@
 
 .banner-copy strong {
   display: block;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
 .banner-copy p {
   margin-top: 3px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-dim);
 }
@@ -732,7 +732,7 @@
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   outline: none;
 }
 
@@ -778,7 +778,7 @@
   border-radius: 6px;
   background: transparent;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -818,7 +818,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -895,7 +895,7 @@
 
 .log-panel-title {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--text-dim);
 }
 
@@ -939,7 +939,7 @@
   gap: 6px;
   flex: 0 0 auto;
   padding-inline: 4px;
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-faint);
 }
 
@@ -947,7 +947,7 @@
 
 .log-lines {
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.75;
   direction: ltr;
   text-align: left;
@@ -1007,13 +1007,13 @@
 .log-empty {
   padding: 26px 18px;
   text-align: center;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: var(--text-faint);
 }
 
 .log-lines.is-compact {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.65;
 }
 
@@ -1177,7 +1177,7 @@
 
 .bridge-address {
   direction: ltr;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-family: var(--mono, ui-monospace, monospace);
   white-space: nowrap;
   overflow: hidden;
@@ -1185,12 +1185,12 @@
 }
 
 .bridge-source {
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-faint);
 }
 
 .bridge-meta {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--text-faint);
 }
 
@@ -1206,7 +1206,7 @@
   width: 100%;
   min-height: 70px;
   resize: vertical;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -1231,13 +1231,13 @@
 }
 
 .form-label > span {
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 550;
 }
 
 .form-label p {
   margin-top: 3px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-faint);
 }
@@ -1275,7 +1275,7 @@
   border: 1px solid var(--border);
   border-radius: 7px;
   background: rgba(0, 0, 0, 0.26);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--text-dim);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1326,7 +1326,7 @@
 
 .soon-tile strong {
   display: block;
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -1368,12 +1368,12 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: var(--text-dim);
 }
 
 .savebar-extra {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   color: var(--text-faint);
 }
 
@@ -1578,7 +1578,7 @@
 .app-compact .hero-sub {
   max-width: 36ch;
   margin-top: 8px;
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.65;
 }
 
@@ -1651,7 +1651,7 @@
 
 .app-compact .stat strong {
   margin-top: 2px;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
 }
 
 /* ---- exit check + details ------------------------------------------------ */
@@ -1689,7 +1689,7 @@
 
 .app-compact .exit-empty p {
   max-width: none;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.6;
 }
 
@@ -1698,7 +1698,7 @@
 }
 
 .app-compact .exit-note {
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .app-compact .details-card .kv {
@@ -1737,14 +1737,14 @@
 
 .app-compact .details-card .kv dd {
   width: 100%;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   min-width: 0;
 }
 
 .app-compact .details-card .kv dd code {
   max-width: 100%;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 /* ---- banner --------------------------------------------------------------- */
@@ -1765,12 +1765,12 @@
 }
 
 .app-compact .banner-copy strong {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 .app-compact .banner-copy p {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -1781,7 +1781,7 @@
   margin-top: 2px;
   padding: 0 12px;
   border-radius: 11px;
-  font-size: 11.5px;
+  font-size: 0.75rem;
 }
 
 /* ---- activity ------------------------------------------------------------- */
@@ -1823,13 +1823,13 @@
 }
 
 .app-compact .form-label > span {
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
 .app-compact .form-label p {
   margin-top: 2px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -1838,13 +1838,13 @@
 }
 
 .app-compact .field-label {
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-dim);
 }
 
 .app-compact .hint {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }
 
@@ -1886,7 +1886,7 @@
 }
 
 .app-compact .bridge-address {
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .app-compact .savebar {
@@ -1903,7 +1903,7 @@
 .app-compact .savebar-note {
   gap: 4px 6px;
   padding-inline: 2px;
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .app-compact .savebar-actions {
@@ -1938,7 +1938,7 @@
 }
 
 .app-compact .search input {
-  font-size: 12.5px;
+  font-size: 0.7812rem;
 }
 
 .app-compact .level-chips {
@@ -1961,7 +1961,7 @@
   height: 32px;
   padding: 0 11px;
   border-radius: 999px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   gap: 6px;
 }
 
@@ -2008,7 +2008,7 @@
 }
 
 .app-compact .log-panel-title {
-  font-size: 10px;
+  font-size: 0.75rem;
 }
 
 .app-compact .follow-state {
@@ -2020,7 +2020,7 @@
 }
 
 .app-compact .log-lines {
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.7;
 }
 
@@ -2049,7 +2049,7 @@
 }
 
 .app-compact .log-msg {
-  font-size: 10.5px;
+  font-size: 0.75rem;
 }
 
 .app-compact .logs-note {
@@ -2079,7 +2079,7 @@
 
   .app-compact .segmented-item {
     padding: 0 4px;
-    font-size: 10.5px;
+    font-size: 0.75rem;
   }
 }
 
@@ -2132,7 +2132,7 @@
   border-radius: 13px;
   background: rgba(0, 0, 0, 0.18);
   color: var(--text-dim);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { copyText } from "../format";
 import { Icon } from "../icons";
+import { tr } from "../i18n";
 
 export function Spinner({ size = 16 }: { size?: number }) {
   return (
@@ -118,7 +119,7 @@ export function Stepper({
     <div className="stepper">
       <button
         type="button"
-        aria-label="Decrease"
+        aria-label={tr("Decrease")}
         disabled={value <= min}
         onClick={() => onChange(Math.max(min, value - step))}
       >
@@ -127,7 +128,7 @@ export function Stepper({
       <span className="stepper-value">{value}</span>
       <button
         type="button"
-        aria-label="Increase"
+        aria-label={tr("Increase")}
         disabled={value >= max}
         onClick={() => onChange(Math.min(max, value + step))}
       >
@@ -272,7 +273,7 @@ export function ConfirmAction({
         onClick={event => { if (event.target === event.currentTarget) dialog.current?.close(); }}>
         <div>
           <header><strong>{message}</strong></header>
-          <button type="button" onClick={() => dialog.current?.close()}>Cancel</button>
+          <button type="button" onClick={() => dialog.current?.close()}>{tr("Cancel")}</button>
           <button type="button" className="end-session" disabled={disabled}
             onClick={() => { dialog.current?.close(); onConfirm(); }}>
             {label}

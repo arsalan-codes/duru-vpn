@@ -1,4 +1,4 @@
-import type { Key, Translate } from "./i18n";
+import { tr, type Key, type Translate } from "./i18n.ts";
 import type { UiState } from "./types";
 
 export function errorText(error: unknown): string {
@@ -8,7 +8,7 @@ export function errorText(error: unknown): string {
       : error instanceof Error
         ? error.message
         : String(error);
-  return text.replace(/^Error:\s*/i, "").trim() || "unknown error";
+  return text.replace(/^Error:\s*/i, "").trim() || tr("unknown error");
 }
 
 export interface UptimeParts {

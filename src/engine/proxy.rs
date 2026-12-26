@@ -155,6 +155,9 @@ fn classify(input: &str) -> InputKind {
             return InputKind::HttpUrl;
         }
     }
+    if s.to_ascii_lowercase().contains("[interface]") {
+        return InputKind::Links;
+    }
     if s.starts_with(['{', '[']) {
         return InputKind::Json;
     }
@@ -353,10 +356,11 @@ fn config(cfg: &Config, node: &Node, listen: u16) -> Result<Value> {
     out["tag"] = json!("selected");
     let mut carrier = None;
     if let Some(addr) = cfg.upstream {
-        ensure!(
-            !matches!(out["type"].as_str(), Some("hysteria2" | "tuic")),
-            "Place a UDP transport first in your chain"
-        );
+        // UDP transports cannot dial through the previous hop's SOCKS
+        // listener; they must be the entry hop of the chain.
+        if let Some(kind @ ("hysteria2" | "tuic" | "wireguard")) = out["type"].as_str() {
+            bail!("{kind} needs UDP and cannot follow another hop; place it first in your chain");
+        }
         if x {
             out["streamSettings"]["sockopt"]["dialerProxy"] = json!("carrier");
             carrier = Some(
@@ -377,6 +381,17 @@ fn config(cfg: &Config, node: &Node, listen: u16) -> Result<Value> {
         } else {
             out["routing_mark"] = mark;
         }
+    }
+    if !x && out["type"] == "wireguard" {
+        // WireGuard is a sing-box endpoint, not an outbound; the SOCKS
+        // inbound routes into it, behind TUN or local proxy alike.
+        return Ok(json!({
+            "log": {"disabled": true},
+            "inbounds": [{"type":"socks","listen":"127.0.0.1","listen_port":listen}],
+            "endpoints": [out],
+            "outbounds": [{"type":"direct","tag":"direct"}],
+            "route": {"final": "selected"}
+        }));
     }
     let mut outbound = vec![out];
     outbound.extend(carrier);
@@ -538,6 +553,7 @@ pub(super) fn lantern_tun_supported(tun_enabled: bool, windows: bool) -> bool {
 pub(super) fn lantern_env(
     internal: SocketAddr,
     upstream: Option<SocketAddr>,
+    country: Option<&str>,
 ) -> Vec<(&'static str, String)> {
     let mut env = vec![
         ("RADIANCE_SOCKS_ADDRESS", internal.to_string()),
@@ -547,6 +563,12 @@ pub(super) fn lantern_env(
     ];
     if let Some(upstream) = upstream {
         env.push(("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string()));
+    }
+    // The sidecar reads the chosen exit country from here; absent
+    // means Smart Location. The same choice applies standalone and
+    // as a chain hop, since both share the Lantern profile.
+    if let Some(country) = country {
+        env.push(("DURU_LANTERN_COUNTRY", country.to_owned()));
     }
     env
 }
@@ -570,7 +592,11 @@ pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> 
     let mut cmd =
         Command::new(binary(BackendKind::Lantern).context("Radiance is missing from this build")?);
     cmd.arg(dir);
-    for (key, value) in lantern_env(internal, cfg.upstream) {
+    for (key, value) in lantern_env(
+        internal,
+        cfg.upstream,
+        cfg.engine.lantern_country.as_deref(),
+    ) {
         cmd.env(key, value);
     }
     super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None, internal).await
@@ -679,16 +705,20 @@ mod tests {
     #[test]
     fn lantern_chain_hop_dials_through_upstream_socks() {
         let internal: SocketAddr = "127.0.0.1:19090".parse().unwrap();
-        let entry = lantern_env(internal, None);
+        let entry = lantern_env(internal, None, None);
         assert!(
             entry
                 .iter()
                 .all(|(k, _)| *k != "RADIANCE_OUTBOUND_SOCKS_ADDRESS")
         );
+        // No country choice means Smart Location: no env at all.
+        assert!(entry.iter().all(|(k, _)| *k != "DURU_LANTERN_COUNTRY"));
         let upstream: SocketAddr = "127.0.0.1:19091".parse().unwrap();
-        let later = lantern_env(internal, Some(upstream));
+        let later = lantern_env(internal, Some(upstream), Some("DE"));
         assert!(later.contains(&("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string())));
         assert!(later.contains(&("RADIANCE_SOCKS_ADDRESS", internal.to_string())));
+        // The country choice reaches the sidecar in a chain too.
+        assert!(later.contains(&("DURU_LANTERN_COUNTRY", "DE".to_owned())));
     }
     #[tokio::test]
     async fn second_origin_only_runs_when_needed() {
@@ -935,6 +965,7 @@ mod tests {
                 VLESS,
                 "trojan://secret@node.example:443?type=grpc&serviceName=tunnel",
                 "ss://YWVzLTI1Ni1nY206c2VjcmV0@node.example:8443",
+                "vless://c772aeb1-2dbb-41fd-9854-08045cee5d14@node.example:443?security=reality&pbk=CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk&sid=0123abcd&spx=%2F&fp=chrome&sni=www.example.com&flow=xtls-rprx-vision&type=tcp#Reality",
             ] {
                 let feed = import::parse(link, x, None).unwrap();
                 for hop in [None, Some("127.0.0.1:9090".parse().unwrap())] {
@@ -954,6 +985,37 @@ mod tests {
                     assert!(child.wait().unwrap().success());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn udp_protocols_must_be_chain_entry_and_validate() {
+        let mut cfg = setup(false);
+        for link in [
+            "hysteria2://secret@node.example:443?sni=node.example&obfs=salamander&obfs-password=pw&upmbps=50&downmbps=200&mport=20000-30000#Hy2",
+            "wg://AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE%3D@node.example:51820?publickey=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI%3D&address=10.0.0.2/32&mtu=1280&reserved=1,2,3#WG",
+        ] {
+            let feed = import::parse(link, false, None).unwrap();
+            cfg.upstream = None;
+            let conf = config(&cfg, &feed.nodes[0], cfg.socks.listen.port()).unwrap();
+            if feed.nodes[0].out["type"] == "wireguard" {
+                assert_eq!(conf["endpoints"][0]["type"], "wireguard");
+                assert_eq!(conf["route"]["final"], "selected");
+            }
+            if let Ok(bin) = binary(BackendKind::SingBox) {
+                let mut child = std::process::Command::new(&bin)
+                    .args(["check", "-c", "stdin"])
+                    .stdin(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                serde_json::to_writer(child.stdin.take().unwrap(), &conf).unwrap();
+                assert!(child.wait().unwrap().success(), "{link}");
+            }
+            cfg.upstream = Some("127.0.0.1:9090".parse().unwrap());
+            let err = config(&cfg, &feed.nodes[0], cfg.socks.listen.port())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("place it first"), "{err}");
         }
     }
 

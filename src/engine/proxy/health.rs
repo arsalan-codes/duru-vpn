@@ -309,6 +309,13 @@ pub(super) fn endpoint(node: &Node) -> Option<Endpoint> {
             port: u16::try_from(remote["port"].as_u64()?).ok()?,
             udp: matches!(protocol, "hysteria2" | "tuic"),
         })
+    } else if node.out["type"] == "wireguard" {
+        let peer = node.out["peers"].get(0)?;
+        Some(Endpoint {
+            host: peer["address"].as_str()?.to_owned(),
+            port: u16::try_from(peer["port"].as_u64()?).ok()?,
+            udp: true,
+        })
     } else {
         let kind = node.out["type"].as_str()?;
         Some(Endpoint {

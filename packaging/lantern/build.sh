@@ -34,8 +34,9 @@ for patch_file in \
   fi
 done
 mkdir "$src/cmd/duru"
-cp packaging/lantern/main.go packaging/lantern/umask_unix.go \
-  packaging/lantern/umask_windows.go "$src/cmd/duru/"
+cp packaging/lantern/main.go packaging/lantern/location.go \
+  packaging/lantern/umask_unix.go packaging/lantern/umask_windows.go \
+  "$src/cmd/duru/"
 # Report the real app version to Lantern instead of upstream's "dev".
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 [[ -n $version ]]

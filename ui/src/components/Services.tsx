@@ -16,6 +16,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { flag } from "../countries";
 import { isTauri, native } from "../bridge";
 import { UpdateCenter } from "./UpdateCenter";
+import { tr } from "../i18n";
 
 export { native };
 type Catalog = {
@@ -51,6 +52,49 @@ export const library = (
   input = "",
   at = [0, 0],
 ) => native<Catalog>("server_library", { kind, action, input, at });
+
+// servers.ts is a pure module imported directly by the node tests, so it
+// must not import i18n (whose extensionless imports node cannot resolve).
+// Its display labels (statusLabel/reasonLabel/inputKindLabel/agoLabel)
+// are therefore translated here, at the display point; every label they
+// can return has an entry in fa-parts/services.ts.
+function agoText(unixSeconds: number): string {
+  const label = agoLabel(unixSeconds);
+  const match = /^(\d+) (min|h|d) ago$/.exec(label);
+  if (!match) return label === "never" ? tr("never") : tr("just now");
+  const n = match[1];
+  return match[2] === "min"
+    ? tr("{n} min ago", { n })
+    : match[2] === "h"
+      ? tr("{n} h ago", { n })
+      : tr("{n} d ago", { n });
+}
+
+/** Translate a display label produced by servers.ts. The cases are
+ *  spelled out so every dictionary entry is a literal tr() call that
+ *  tests/i18n.test.mjs can see; unknown backend reasons pass through. */
+function labelText(label: string): string {
+  switch (label) {
+    case "Not tested yet": return tr("Not tested yet");
+    case "Checking…": return tr("Checking…");
+    case "Healthy": return tr("Healthy");
+    case "Slow": return tr("Slow");
+    case "Unstable": return tr("Unstable");
+    case "Sleeping": return tr("Sleeping");
+    case "name lookup failed": return tr("name lookup failed");
+    case "server unreachable": return tr("server unreachable");
+    case "TLS failed": return tr("TLS failed");
+    case "handshake failed": return tr("handshake failed");
+    case "no HTTP response": return tr("no HTTP response");
+    case "timed out": return tr("timed out");
+    case "Subscription link": return tr("Subscription link");
+    case "Server JSON": return tr("Server JSON");
+    case "Encoded subscription": return tr("Encoded subscription");
+    case "Single server config": return tr("Single server config");
+    case "Server configs": return tr("Server configs");
+    default: return label;
+  }
+}
 
 function LiveServers({
   kind,
@@ -112,27 +156,29 @@ function LiveServers({
           at: [c.revision, token],
         });
         if (reply.paused) {
-          info("Testing is paused while Pause is on.");
+          info(tr("Testing is paused while Pause is on."));
           break;
         }
         merge(reply);
         done += reply.tested;
         planned = Math.max(planned, done + reply.remaining);
         if (reply.outage) {
-          info("Network unreachable — testing skipped, servers unchanged.");
+          info(tr("Network unreachable — testing skipped, servers unchanged."));
           break;
         }
         if (!reply.remaining) {
           info(
             done
-              ? "Checked " + done + " server" + (done === 1 ? "" : "s") + "."
-              : "All results are fresh.",
+              ? done === 1
+                ? tr("Checked {n} server.", { n: done })
+                : tr("Checked {n} servers.", { n: done })
+              : tr("All results are fresh."),
           );
           break;
         }
-        info("Checking " + done + " of " + planned + "…");
+        info(tr("Checking {done} of {planned}…", { done, planned }));
         if (cancel.current) {
-          info("Testing cancelled after " + done + " servers.");
+          info(tr("Testing cancelled after {n} servers.", { n: done }));
           break;
         }
       }
@@ -156,7 +202,7 @@ function LiveServers({
         at: [i, j],
       });
       merge(reply);
-      if (reply.outage) info("Network unreachable — testing skipped.");
+      if (reply.outage) info(tr("Network unreachable — testing skipped."));
     } catch (e) {
       info(String(e));
     } finally {
@@ -228,25 +274,25 @@ function LiveServers({
           <strong>{name}</strong>
           <small>
             {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
-            List {i + 1} · #{j + 1}
-            {active ? " · Selected" : ""}
+            {tr("List {n}", { n: i + 1 })} · #{j + 1}
+            {active ? " · " + tr("Selected") : ""}
           </small>
           <span>
             {checking === key
-              ? "Checking…"
+              ? tr("Checking…")
               : h
-                ? statusLabel(h.status) +
+                ? labelText(statusLabel(h.status)) +
                   (h.status === "suspended" && h.reason
-                    ? " · " + reasonLabel(h.reason)
+                    ? " · " + labelText(reasonLabel(h.reason))
                     : "") +
                   (h.status === "suspended"
-                    ? " · last worked " + agoLabel(h.last_ok)
+                    ? " · " + tr("last worked {ago}", { ago: agoText(h.last_ok) })
                     : "")
-                : "Pending"}
+                : tr("Pending")}
             {latency != null
-              ? " · Ping " + ping + " ms · Latency " + latency + " ms"
+              ? " · " + tr("Ping {ping} ms · Latency {latency} ms", { ping: String(ping), latency })
               : h && h.status !== "unknown" && h.status !== "suspended" && h.reason
-                ? " · " + reasonLabel(h.reason)
+                ? " · " + labelText(reasonLabel(h.reason))
                 : ""}
           </span>
         </button>
@@ -257,7 +303,7 @@ function LiveServers({
           disabled={busy || testing || checking === key}
           onClick={() => void retest(i, j)}
         >
-          Retest
+          {tr("Retest")}
         </button>
       </div>
     );
@@ -266,34 +312,31 @@ function LiveServers({
   return (
     <>
       <label className="hint">
-        Server choice
+        {tr("Server choice")}
         <select
           className="input"
           disabled={busy}
           value={c.automatic == null ? "inherit" : String(c.automatic)}
           onChange={(e) => run("automatic", e.target.value)}
         >
-          <option value="inherit">Follow connection mode</option>
-          <option value="true">Automatic · fastest healthy</option>
-          <option value="false">Manual · selected server</option>
+          <option value="inherit">{tr("Follow connection mode")}</option>
+          <option value="true">{tr("Automatic · fastest healthy")}</option>
+          <option value="false">{tr("Manual · selected server")}</option>
         </select>
       </label>
       <p className="hint">
-        Auto uses healthy servers only, ranked by response time, variation
-        and failures. Dead servers sleep with growing retry delays instead
-        of being retested constantly. Tap a row to pin it manually; a manual
-        choice always overrides sleeping.
+        {tr("Auto uses healthy servers only, ranked by response time, variation and failures. Dead servers sleep with growing retry delays instead of being retested constantly. Tap a row to pin it manually; a manual choice always overrides sleeping.")}
       </p>
-      {c.feeds.length > 1 && <div className="sub-filters" role="group" aria-label="Filter by list">
-        <button aria-pressed={list === -1} onClick={() => setList(-1)}>All · {total}</button>
+      {c.feeds.length > 1 && <div className="sub-filters" role="group" aria-label={tr("Filter by list")}>
+        <button aria-pressed={list === -1} onClick={() => setList(-1)}>{tr("All · {n}", { n: total })}</button>
         {c.feeds.map((feed, i) => <button key={i} aria-pressed={list === i}
-          onClick={() => setList(i)}>List {i + 1} · {feed.names.length}</button>)}
+          onClick={() => setList(i)}>{tr("List {n} · {count}", { n: i + 1, count: feed.names.length })}</button>)}
       </div>}
       <input
         className="input"
         type="search"
-        placeholder="Find a server or core"
-        aria-label="Find a server"
+        placeholder={tr("Find a server or core")}
+        aria-label={tr("Find a server")}
         value={query}
         onChange={(e) => filter(e.target.value)}
       />
@@ -301,14 +344,14 @@ function LiveServers({
         <select
           className="input"
           value={sort}
-          aria-label="Sort servers"
+          aria-label={tr("Sort servers")}
           onChange={(e) => order(e.target.value)}
         >
-          <option value="best">Best first</option>
-          <option value="ping">Ping</option>
-          <option value="latency">Latency</option>
-          <option value="name">Name</option>
-          <option value="original">Import order</option>
+          <option value="best">{tr("Best first")}</option>
+          <option value="ping">{tr("Ping")}</option>
+          <option value="latency">{tr("Latency")}</option>
+          <option value="name">{tr("Name")}</option>
+          <option value="original">{tr("Import order")}</option>
         </select>
         {testing ? (
           <button
@@ -317,7 +360,7 @@ function LiveServers({
               cancel.current = true;
             }}
           >
-            Cancel testing
+            {tr("Cancel testing")}
           </button>
         ) : (
           <button
@@ -325,22 +368,22 @@ function LiveServers({
             disabled={busy}
             onClick={() => void sweep("round")}
           >
-            Test now
+            {tr("Test now")}
           </button>
         )}
       </div>
       {!!status && <small role="status">{status}</small>}
       <div
         className="server-results"
-        aria-label={kind + " servers"}
+        aria-label={tr("{title} servers", { title: kind === "subscription" ? tr("Subscription") : kind === "xray" ? "Xray" : "sing-box" })}
         role="group"
       >
         {awake.map(renderRow)}
-        {!rows.length && <p>No matching servers</p>}
+        {!rows.length && <p>{tr("No matching servers")}</p>}
         {!!sleeping.length && (
           <details>
             <summary>
-              Sleeping · {sleeping.length} (unreachable, retrying with backoff)
+              {tr("Sleeping · {n} (unreachable, retrying with backoff)", { n: sleeping.length })}
             </summary>
             <button
               type="button"
@@ -348,16 +391,14 @@ function LiveServers({
               disabled={busy || testing}
               onClick={() => void sweep("suspended")}
             >
-              Test all sleeping
+              {tr("Test all sleeping")}
             </button>
             {sleeping.map(renderRow)}
           </details>
         )}
       </div>
       <small className="hint">
-        Ping measures an HTTP round trip through the core. Latency includes
-        TLS verification. A cheap reachability check runs first, so dead
-        servers never start a core.
+        {tr("Ping measures an HTTP round trip through the core. Latency includes TLS verification. A cheap reachability check runs first, so dead servers never start a core.")}
       </small>
     </>
   );
@@ -382,7 +423,7 @@ export function Servers({
   const [manualOpen, setManualOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [clearOffer, setClearOffer] = useState(false);
-  const title = kind === "subscription" ? "Subscription" : kind === "xray" ? "Xray" : "sing-box";
+  const title = kind === "subscription" ? tr("Subscription") : kind === "xray" ? "Xray" : "sing-box";
   useEffect(() => {
     let alive = true;
     library(kind)
@@ -417,10 +458,10 @@ export function Servers({
     fail("");
     setNotice("");
     setClearOffer(false);
-    if (new Blob([text]).size > 2097152) return fail("Input exceeds 2 MiB");
+    if (new Blob([text]).size > 2097152) return fail(tr("Input exceeds 2 MiB"));
     if (classifyInput(text) === "http")
       return fail(
-        "HTTP subscription links are not accepted because they expose the subscription secret. Use the HTTPS link instead.",
+        tr("HTTP subscription links are not accepted because they expose the subscription secret. Use the HTTPS link instead."),
       );
     wait(true);
     try {
@@ -450,12 +491,12 @@ export function Servers({
           : await navigator.clipboard.readText()
       ).trim();
     } catch {
-      fail("Clipboard unavailable. Use manual entry below.");
+      fail(tr("Clipboard unavailable. Use manual entry below."));
       setManualOpen(true);
       return;
     }
     if (!text) {
-      fail("Clipboard is empty. Copy a subscription link or server config first.");
+      fail(tr("Clipboard is empty. Copy a subscription link or server config first."));
       setManualOpen(true);
       return;
     }
@@ -467,12 +508,13 @@ export function Servers({
     if (await run("add", text)) {
       setPreview(undefined);
       setNotice(
-        "Imported " +
-          data.count +
-          " server" +
-          (data.count === 1 ? "" : "s") +
-          (data.skipped ? ", " + data.skipped + " unsupported skipped" : "") +
-          ". Checking them now…",
+        data.skipped
+          ? data.count === 1
+            ? tr("Imported {n} server, {skipped} unsupported skipped. Checking them now…", { n: data.count, skipped: data.skipped })
+            : tr("Imported {n} servers, {skipped} unsupported skipped. Checking them now…", { n: data.count, skipped: data.skipped })
+          : data.count === 1
+            ? tr("Imported {n} server. Checking them now…", { n: data.count })
+            : tr("Imported {n} servers. Checking them now…", { n: data.count }),
       );
       if (source === "clipboard") setClearOffer(true);
     }
@@ -480,40 +522,40 @@ export function Servers({
   return (
     <div className="form-field services">
       <div className="sub-import">
-      <h3><RouteIcon name={kind}/>{kind === "subscription" ? "Add subscription" : title + " servers"}</h3>
+      <h3><RouteIcon name={kind}/>{kind === "subscription" ? tr("Add subscription") : tr("{title} servers", { title })}</h3>
       <button
         type="button"
         className="btn btn-primary"
         disabled={busy}
         onClick={() => void importFromClipboard()}
       >
-        Import from clipboard
+        {tr("Import from clipboard")}
       </button>
       <p className="hint">
-        Copy an HTTPS subscription link or a server config, then tap once.
-        You will see a short preview before anything is saved. Only import
-        trusted sources; profiles and subscription URLs are stored locally.
+        {tr("Copy an HTTPS subscription link or a server config, then tap once. You will see a short preview before anything is saved. Only import trusted sources; profiles and subscription URLs are stored locally.")}
       </p>
       {preview && (
         <div role="status">
           <p>
             <strong>
-              {inputKindLabel(preview.data.kind, preview.data.count)} ·{" "}
-              {preview.data.count} server{preview.data.count === 1 ? "" : "s"}
+              {labelText(inputKindLabel(preview.data.kind, preview.data.count))} ·{" "}
+              {preview.data.count === 1
+                ? tr("{n} server", { n: preview.data.count })
+                : tr("{n} servers", { n: preview.data.count })}
             </strong>
             {!!preview.data.cores.xray && <> · Xray {preview.data.cores.xray}</>}
             {!!preview.data.cores["sing-box"] && (
               <> · sing-box {preview.data.cores["sing-box"]}</>
             )}
             {!!preview.data.skipped && (
-              <> · {preview.data.skipped} unsupported skipped</>
+              <> · {tr("{n} unsupported skipped", { n: preview.data.skipped })}</>
             )}
           </p>
           <p className="hint">{preview.data.names.join(", ")}</p>
           {preview.data.duplicate != null ? (
             <>
               <p role="alert" className="field-error">
-                Already imported. Use Refresh to update this subscription.
+                {tr("Already imported. Use Refresh to update this subscription.")}
               </p>
               <div>
                 {preview.data.remote && (
@@ -523,11 +565,11 @@ export function Servers({
                     onClick={async () => {
                       if (await run("refresh", "", [preview.data.duplicate!, 0])) {
                         setPreview(undefined);
-                        setNotice("Subscription refreshed. Checking servers…");
+                        setNotice(tr("Subscription refreshed. Checking servers…"));
                       }
                     }}
                   >
-                    Refresh it
+                    {tr("Refresh it")}
                   </button>
                 )}{" "}
                 <button
@@ -535,7 +577,7 @@ export function Servers({
                   disabled={busy}
                   onClick={() => setPreview(undefined)}
                 >
-                  Cancel
+                  {tr("Cancel")}
                 </button>
               </div>
             </>
@@ -546,14 +588,14 @@ export function Servers({
                 disabled={busy}
                 onClick={() => void confirmImport()}
               >
-                Import
+                {tr("Import")}
               </button>{" "}
               <button
                 className="btn btn-quiet"
                 disabled={busy}
                 onClick={() => setPreview(undefined)}
               >
-                Cancel
+                {tr("Cancel")}
               </button>
             </div>
           )}
@@ -562,7 +604,7 @@ export function Servers({
       {!!notice && <p role="status">{notice}</p>}
       {clearOffer && (
         <p className="hint">
-          The subscription secret is still in your clipboard.{" "}
+          {tr("The subscription secret is still in your clipboard.")}{" "}
           <button
             type="button"
             className="btn btn-quiet"
@@ -574,13 +616,13 @@ export function Servers({
                   await navigator.clipboard.writeText("");
                 }
                 setClearOffer(false);
-                setNotice("Clipboard cleared.");
+                setNotice(tr("Clipboard cleared."));
               } catch {
-                fail("Could not clear the clipboard here; clear it manually.");
+                fail(tr("Could not clear the clipboard here; clear it manually."));
               }
             }}
           >
-            Clear clipboard
+            {tr("Clear clipboard")}
           </button>
         </p>
       )}
@@ -588,30 +630,30 @@ export function Servers({
         open={manualOpen}
         onToggle={(e) => setManualOpen((e.target as HTMLDetailsElement).open)}
       >
-        <summary>Enter manually or from file</summary>
+        <summary>{tr("Enter manually or from file")}</summary>
         <textarea
           className="input mono"
           disabled={busy}
           rows={2}
           value={input}
-          placeholder="Share links, HTTPS subscription or outbound JSON"
-          aria-label={title + " import"}
+          placeholder={tr("Share links, HTTPS subscription or outbound JSON")}
+          aria-label={tr("{title} import", { title })}
           onChange={(e) => edit(e.target.value)}
           autoComplete="off"
           spellCheck={false}
         />
         <input
           type="file"
-          aria-label={"Load " + title + " file"}
+          aria-label={tr("Load {title} file", { title })}
           onChange={async (e) => {
             const f = e.target.files?.[0];
             e.target.value = "";
             if (!f) return;
-            if (f.size > 2097152) return fail("File exceeds 2 MiB");
+            if (f.size > 2097152) return fail(tr("File exceeds 2 MiB"));
             try {
               await startPreview((await f.text()).trim(), "file");
             } catch {
-              fail("Cannot read file");
+              fail(tr("Cannot read file"));
             }
           }}
         />
@@ -620,14 +662,14 @@ export function Servers({
           disabled={busy || !input.trim()}
           onClick={async () => {
             if (await run("add", input))
-              setNotice("Imported. Checking servers…");
+              setNotice(tr("Imported. Checking servers…"));
           }}
         >
-          {kind === "subscription" ? "Add & use automatically" : "Import and select"}
+          {kind === "subscription" ? tr("Add & use automatically") : tr("Import and select")}
         </button>
       </details>
       </div>
-      {!!state?.feeds.length && <h3>My lists · {state.feeds.length}</h3>}
+      {!!state?.feeds.length && <h3>{tr("My lists · {n}", { n: state.feeds.length })}</h3>}
       {!!state?.feeds.length && (
         <>
           <LiveServers
@@ -640,8 +682,7 @@ export function Servers({
           {state.feeds.map((f, i) => (
             <div className="service-list" key={i}>
               <strong>
-                {f.remote ? "Subscription" : "Local import"} {i + 1} ·{" "}
-                {f.names.length} servers
+                {tr("{kind} {n} · {count} servers", { kind: f.remote ? tr("Subscription") : tr("Local import"), n: i + 1, count: f.names.length })}
               </strong>
               {f.cores && <div className="sub-summary">
                 {["xray", "sing-box"].map(core => {
@@ -650,7 +691,7 @@ export function Servers({
                 })}
               </div>}
               {!!f.skipped && (
-                <p className="hint">{f.skipped} unsupported entries skipped</p>
+                <p className="hint">{tr("{n} unsupported entries skipped", { n: f.skipped })}</p>
               )}
               <div>
                 {f.remote && (
@@ -659,14 +700,14 @@ export function Servers({
                     disabled={busy}
                     onClick={async () => {
                       if (await run("refresh", "", [i, 0]))
-                        setNotice("Subscription refreshed. Checking servers…");
+                        setNotice(tr("Subscription refreshed. Checking servers…"));
                     }}
                   >
-                    Refresh
+                    {tr("Refresh")}
                   </button>
                 )}
-                <ConfirmAction label="Remove list" disabled={busy}
-                  message="Remove this server list from this device?"
+                <ConfirmAction label={tr("Remove list")} disabled={busy}
+                  message={tr("Remove this server list from this device?")}
                   onConfirm={() => void run("remove", "", [i, 0])} />
               </div>
             </div>
@@ -679,12 +720,12 @@ export function Servers({
                 disabled={busy}
                 onChange={(e) => run("fallback", String(e.target.checked))}
               />{" "}
-              Try up to three other servers from the same list if this one fails
+              {tr("Try up to three other servers from the same list if this one fails")}
             </label>
           )}
         </>
       )}
-      {busy && <p role="status">Updating servers…</p>}
+      {busy && <p role="status">{tr("Updating servers…")}</p>}
       {error && (
         <p role="alert" className="field-error">
           {error}
@@ -712,7 +753,7 @@ function useRequest() {
   }
   const notice = (
     <>
-      {busy && <p role="status">Working…</p>}
+      {busy && <p role="status">{tr("Working…")}</p>}
       {error && (
         <p className="field-error" role="alert">
           {error}
@@ -745,11 +786,11 @@ type Login = {
 };
 function protonMetrics(server: ProtonServer) {
   return [
-    server.load != null ? `${server.load}% load` : "Load unknown",
-    server.manual_only && "Manual only",
-    server.latency_ms && `${server.latency_ms} ms`,
-    server.kbps && `${(server.kbps / 1000).toFixed(2)} Mbps`,
-    server.failures > 0 && "Recent failures",
+    server.load != null ? tr("{load}% load", { load: server.load }) : tr("Load unknown"),
+    server.manual_only && tr("Manual only"),
+    server.latency_ms && tr("{n} ms", { n: server.latency_ms }),
+    server.kbps && tr("{n} Mbps", { n: (server.kbps / 1000).toFixed(2) }),
+    server.failures > 0 && tr("Recent failures"),
   ].filter(Boolean).join(" · ");
 }
 
@@ -836,12 +877,9 @@ export function ProtonLogin({
   const choose = () => act(index < 0 ? "auto" : "select");
   return (
     <div className="form-field services">
-      <h3>Proton VPN account</h3>
+      <h3>{tr("Proton VPN account")}</h3>
       <p className="hint">
-        Experimental device sign-in. Approve only your own code at Proton. Your
-        session is stored in an owner-only file on this device and stays signed
-        in until you sign out. Selecting a server saves its WireGuard profile
-        locally until it expires and backs up any manual profile.
+        {tr("Experimental device sign-in. Approve only your own code at Proton. Your session is stored in an owner-only file on this device and stays signed in until you sign out. Selecting a server saves its WireGuard profile locally until it expires and backs up any manual profile.")}
       </p>
       <label className="preference-check">
         <input type="checkbox" checked={proxyOnly} disabled={busy}
@@ -851,47 +889,43 @@ export function ProtonLogin({
             try { localStorage.setItem(proxyPreference, String(checked)); }
             catch { /* The preference still applies for this session. */ }
           }} />
-        Use proxy only for sign-in and server updates
+        {tr("Use proxy only for sign-in and server updates")}
       </label>
       <p className="hint">
-        While connected, opening this list refreshes data older than 15 minutes
-        through your current route. When disconnected, a temporary local proxy
-        can start if direct access fails or proxy-only is checked.
+        {tr("While connected, opening this list refreshes data older than 15 minutes through your current route. When disconnected, a temporary local proxy can start if direct access fails or proxy-only is checked.")}
       </p>
-      {state.guest && <strong>Guest session</strong>}
+      {state.guest && <strong>{tr("Guest session")}</strong>}
       {!state.code && !state.signed_in && (
         <>
           <p className="hint">
-            Guest access requires Proton approval. Duru VPN weighs load and previous
-            connection reliability for eligible free servers and connects when all hops are ready. Place
-            Proton first or immediately after Aether.
+            {tr("Guest access requires Proton approval. Duru VPN weighs load and previous connection reliability for eligible free servers and connects when all hops are ready. Place Proton first or immediately after Aether.")}
           </p>
           <button
             className="btn btn-primary"
             disabled={busy}
             onClick={() => act("guest")}
           >
-            Connect as guest
+            {tr("Connect as guest")}
           </button>
           <button
             className="btn btn-primary"
             disabled={busy}
             onClick={() => act("start")}
           >
-            Get sign-in code
+            {tr("Get sign-in code")}
           </button>
         </>
       )}
       {state.code && (
         <>
-          <strong>Device code</strong>
+          <strong>{tr("Device code")}</strong>
           <pre>{state.code}</pre>
           <button
             className="btn btn-primary"
             disabled={busy}
             onClick={() => run(() => open("account"))}
           >
-            Open Proton sign-in
+            {tr("Open Proton sign-in")}
           </button>
         </>
       )}
@@ -901,24 +935,25 @@ export function ProtonLogin({
           disabled={busy}
           onClick={() => act("poll")}
         >
-          {state.code ? "I approved the code" : "Refresh servers"}
+          {state.code ? tr("I approved the code") : tr("Refresh servers")}
         </button>
       )}
       {notice}
       {servers.length > 0 && !busy && (
         <div className="proton-rank" role="status">
           <strong>
-            {servers.length.toLocaleString()} servers
-            {refreshFailed || !state.refreshed_at ? " · Saved list" : ""}
+            {refreshFailed || !state.refreshed_at
+              ? tr("{n} servers · Saved list", { n: servers.length.toLocaleString() })
+              : tr("{n} servers", { n: servers.length.toLocaleString() })}
           </strong>
           {!!state.refreshed_at && <small>
-            Last updated {new Date(state.refreshed_at * 1000).toLocaleString()}
+            {tr("Last updated {date}", { date: new Date(state.refreshed_at * 1000).toLocaleString() })}
           </small>}
-          {state.via && <small>Last request via {state.via}</small>}
+          {state.via && <small>{tr("Last request via {via}", { via: state.via })}</small>}
           {reportedLoads < servers.length && <small>
             {reportedLoads === 0
-              ? "Live load unavailable. You can still choose a server or use Automatic."
-              : `Load reported for ${reportedLoads.toLocaleString()} servers.`}
+              ? tr("Live load unavailable. You can still choose a server or use Automatic.")
+              : tr("Load reported for {n} servers.", { n: reportedLoads.toLocaleString() })}
           </small>}
         </div>
       )}
@@ -933,7 +968,7 @@ export function ProtonLogin({
               {[
                 installed?.city,
                 installed && protonMetrics(installed),
-                "WireGuard profile installed",
+                tr("WireGuard profile installed"),
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -944,12 +979,12 @@ export function ProtonLogin({
       {servers.length > 0 && (
         <>
           <label className="field-label" htmlFor="proton-server">
-            Proton VPN server
+            {tr("Proton VPN server")}
           </label>
           <input
             className="input"
             type="search"
-            placeholder="Filter by country, city or server name"
+            placeholder={tr("Filter by country, city or server name")}
             value={query}
             onChange={(e) => {
               filter(e.target.value);
@@ -959,26 +994,24 @@ export function ProtonLogin({
           <select
             id="proton-server"
             disabled={busy}
-            aria-label="Proton VPN server"
+            aria-label={tr("Proton VPN server")}
             className="input"
             value={index}
             onChange={(e) => select(Number(e.target.value))}
           >
-            <option value={-1}>⚡ Automatic — best server</option>
+            <option value={-1}>{tr("⚡ Automatic — best server")}</option>
             {options}
           </select>
-          {options.length === 0 && <small>No matching servers.</small>}
+          {options.length === 0 && <small>{tr("No matching servers.")}</small>}
           {highlighted && (
             <div className="proton-rank" aria-live="polite">
-              <strong>{index < 0 ? "Recommended" : "Selected"} · {serverFlag(highlighted)}{highlighted.name}</strong>
+              <strong>{index < 0 ? tr("Recommended") : tr("Selected")} · {serverFlag(highlighted)}{highlighted.name}</strong>
               <small>{protonMetrics(highlighted)}</small>
-              {!!highlighted.measured_at && <small>Measured {new Date(highlighted.measured_at * 1000).toLocaleString()}</small>}
+              {!!highlighted.measured_at && <small>{tr("Measured {date}", { date: new Date(highlighted.measured_at * 1000).toLocaleString() })}</small>}
             </div>
           )}
           <p className="hint">
-            Sorted by load, startup, speed and reliability. Only recently used
-            tunnels show measured response time and a 32 KiB transfer estimate.
-            Choose a server to pin it.
+            {tr("Sorted by load, startup, speed and reliability. Only recently used tunnels show measured response time and a 32 KiB transfer estimate. Choose a server to pin it.")}
           </p>
           <button
             className="btn btn-primary"
@@ -986,8 +1019,8 @@ export function ProtonLogin({
             onClick={choose}
           >
             {index < 0
-              ? "Use best server automatically"
-              : `Use ${servers[index]?.name ?? "this server"}`}
+              ? tr("Use best server automatically")
+              : tr("Use {name}", { name: servers[index]?.name ?? tr("this server") })}
           </button>
         </>
       )}
@@ -996,14 +1029,14 @@ export function ProtonLogin({
         disabled={busy}
         onClick={() => run(() => open("profiles"))}
       >
-        Open Proton WireGuard downloads
+        {tr("Open Proton WireGuard downloads")}
       </button>
       <button
         className="btn btn-quiet"
         disabled={busy}
         onClick={() => act("logout")}
       >
-        Sign out and remove session profile
+        {tr("Sign out and remove session profile")}
       </button>
     </div>
   );
@@ -1061,24 +1094,21 @@ function AutomaticFeedback() {
   }, []);
   return (
     <>
-      <h2>Automatic feedback</h2>
+      <h2>{tr("Automatic feedback")}</h2>
       <p className="hint">
-        When enabled, Duru VPN publishes diagnostics to one public issue in
-        the Duru VPN repository under your GitHub account. Anyone can see your
-        username, platform, version, selected protocols and recent error counts.
-        Raw logs, server names and profiles stay on your device.
+        {tr("When enabled, Duru VPN publishes diagnostics to one public issue in the Duru VPN repository under your GitHub account. Anyone can see your username, platform, version, selected protocols and recent error counts. Raw logs, server names and profiles stay on your device.")}
       </p>
       {state?.enabled ? (
         <>
           <strong>
-            Enabled {state.issue ? "· GitHub #" + state.issue : ""}
+            {state.issue ? tr("Enabled · GitHub #{issue}", { issue: state.issue }) : tr("Enabled")}
           </strong>
           <p role="status">
             {state.failed
-              ? "Upload failed. Check your token and connection. Duru VPN will retry automatically."
+              ? tr("Upload failed. Check your token and connection. Duru VPN will retry automatically.")
               : state.pending || !state.issue
-                ? "Waiting for automatic upload."
-                : "Report up to date."}
+                ? tr("Waiting for automatic upload.")
+                : tr("Report up to date.")}
           </p>
           <button
             className="btn btn-quiet"
@@ -1090,34 +1120,30 @@ function AutomaticFeedback() {
               })
             }
           >
-            Disable and forget token
+            {tr("Disable and forget token")}
           </button>
           <small>
-            Existing public reports remain on GitHub. Revoke the token in GitHub
-            Settings.
+            {tr("Existing public reports remain on GitHub. Revoke the token in GitHub Settings.")}
           </small>
         </>
       ) : (
         <>
           <p className="hint">
-            Use a dedicated, expiring GitHub token permitted to create and edit
-            issues in this repository. Grant only Issues read and write if
-            available. The token is stored unencrypted in an owner-only file on
-            this device.
+            {tr("Use a dedicated, expiring GitHub token permitted to create and edit issues in this repository. Grant only Issues read and write if available. The token is stored unencrypted in an owner-only file on this device.")}
           </p>
           <button
             className="btn btn-quiet"
             onClick={() => run(() => open("tokens"))}
           >
-            GitHub token settings
+            {tr("GitHub token settings")}
           </button>
           <input
             className="input"
             type="password"
             autoComplete="off"
             spellCheck={false}
-            aria-label="GitHub access token"
-            placeholder="GitHub access token"
+            aria-label={tr("GitHub access token")}
+            placeholder={tr("GitHub access token")}
             value={token}
             onChange={(e) => edit(e.target.value)}
           />
@@ -1127,8 +1153,7 @@ function AutomaticFeedback() {
               checked={consent}
               onChange={(e) => agree(e.target.checked)}
             />{" "}
-            I agree to publish these diagnostics automatically when I open
-            Duru VPN, change routes or encounter errors.
+            {tr("I agree to publish these diagnostics automatically when I open Duru VPN, change routes or encounter errors.")}
           </label>
           <button
             className="btn btn-primary"
@@ -1141,19 +1166,18 @@ function AutomaticFeedback() {
               })
             }
           >
-            Enable automatic feedback
+            {tr("Enable automatic feedback")}
           </button>
         </>
       )}
       {state?.preview && (
         <>
-          <strong>Current snapshot</strong>
+          <strong>{tr("Current snapshot")}</strong>
           <pre>{state.preview}</pre>
         </>
       )}
       <p className="hint">
-        Up to eight recent snapshots are grouped together. Updates are limited
-        to once every five minutes and duplicate snapshots are skipped.
+        {tr("Up to eight recent snapshots are grouped together. Updates are limited to once every five minutes and duplicate snapshots are skipped.")}
       </p>
       {notice}
     </>
@@ -1172,11 +1196,9 @@ export function Support({ panel, data }: { panel: number; data: UiState }) {
       {panel === 9 && <AutomaticFeedback />}
       {panel === 10 && (
         <>
-          <h2>Service Access</h2>
+          <h2>{tr("Service Access")}</h2>
           <p className="hint">
-            Connect first. This checks signed-out web access through your
-            current proxy for Google, Gemini, YouTube, ChatGPT and Claude. Your accounts and browser cookies are never
-            used.
+            {tr("Connect first. This checks signed-out web access through your current proxy for Google, Gemini, YouTube, ChatGPT and Claude. Your accounts and browser cookies are never used.")}
           </p>
           <button
             className="btn btn-primary"
@@ -1186,28 +1208,25 @@ export function Support({ panel, data }: { panel: number; data: UiState }) {
               show({ route, codes: await native<[string, number][]>("service_access") });
             })}
           >
-            {busy ? "Testing…" : "Test current route"}
+            {busy ? tr("Testing…") : tr("Test current route")}
           </button>
           <div aria-live="polite">
             {codes?.map(([name, code]) => (
               <div className="access-result" key={name}>
                 <strong><RouteIcon name={name}/>{name}</strong>
                 <span data-ok={code >= 200 && code < 300}>
-                  {code ? "HTTP " + code : "No response"}
+                  {code ? tr("HTTP {code}", { code }) : tr("No response")}
                 </span>
               </div>
             ))}
           </div>
           {codes?.some(([, code]) => code === 403) && (
             <strong>
-              This exit received a refusal. Select another eligible server in
-              Connection Mode, reconnect and test again.
+              {tr("This exit received a refusal. Select another eligible server in Connection Mode, reconnect and test again.")}
             </strong>
           )}
           <p className="hint">
-            An HTTP 403 can come from shared exit IP reputation or region and
-            account restrictions. Check service eligibility. A successful public
-            page check does not guarantee account access.
+            {tr("An HTTP 403 can come from shared exit IP reputation or region and account restrictions. Check service eligibility. A successful public page check does not guarantee account access.")}
           </p>
         </>
       )}

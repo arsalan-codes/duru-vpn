@@ -1,4 +1,5 @@
 import { desktopCounters } from "./traffic";
+import { tr } from "./i18n.ts";
 import { normalizePlatform, trafficPausedFrom } from "./platform";
 import { version as appVersion } from "../package.json";
 import type {
@@ -6,6 +7,7 @@ import type {
   BridgeReport,
   ExitCheck,
   InstalledAppsResponse,
+  LanternLocation,
   Settings,
   ShareStatus,
   Snapshot,
@@ -29,6 +31,7 @@ export interface Backend {
   protonProfileReady(): Promise<boolean>;
   importProtonProfile(profile: string): Promise<void>;
   psiphonProfileReady(): Promise<boolean>;
+  lanternLocations(): Promise<LanternLocation[]>;
   importPsiphonProfile(profile: string, serverList: string): Promise<void>;
   clearLogs(): Promise<void>;
   openConfig(): Promise<void>;
@@ -37,9 +40,9 @@ export interface Backend {
   bridgesUpdate(): Promise<BridgeReport>;
   installedApps(): Promise<InstalledAppsResponse>;
   pauseVpn(): Promise<void>;
-  /** Desktop only: pause direct/unprotected for 5 minutes, then the
-   * backend timer resumes automatically (cancellable by Resume,
-   * indefinite Pause, or Disconnect). */
+  /** Pause direct/unprotected for 5 minutes on every platform, then
+   * auto-resume (cancellable by Resume, indefinite Pause, or
+   * Disconnect). Android lockdown stays fail-closed instead. */
   pauseVpn5Min(): Promise<void>;
   resumeVpn(): Promise<void>;
   shareStatus(): Promise<ShareStatus>;
@@ -138,7 +141,12 @@ const tauriBackend: Backend = {
     state.network = vpn?.network;
     state.lockdown = vpn?.lockdown;
     state.guarded = vpn?.guarded;
+    state.direct = vpn?.direct;
     state.trafficPaused = vpn?.running && vpn.paused;
+    pauseResumeAtMs =
+      state.trafficPaused && vpn?.resumeInMs
+        ? Date.now() + vpn.resumeInMs
+        : null;
     state.sounds = vpn?.sounds;
     if (epoch === attachEpoch && vpn?.running && (state.engine === "stopped" || state.engine === "error")) {
       // The engine died or was stopped while the tunnel was still up. Remove
@@ -150,7 +158,7 @@ const tauriBackend: Backend = {
       vpn && !vpn.running && state.managed && !vpn.stopping
     ) {
       attachedEpoch = 0;
-      mobileAttachError = vpn.error || "Android disconnected the VPN";
+      mobileAttachError = vpn.error || tr("Android disconnected the VPN");
       void stopSystemVpn()
         .catch(() => undefined)
         .then(async () => {
@@ -224,6 +232,7 @@ const tauriBackend: Backend = {
   protonProfileReady: () => call<boolean>("proton_profile_ready"),
   importProtonProfile: profile => call<void>("import_proton_profile", { profile }),
   psiphonProfileReady: () => call<boolean>("psiphon_profile_ready"),
+  lanternLocations: () => call<LanternLocation[]>("lantern_locations"),
   importPsiphonProfile: (profile, serverList) => call<void>("import_psiphon_profile", { profile, serverList }),
   clearLogs: () => call<void>("clear_logs"),
   openConfig: () => call<void>("open_config"),
@@ -255,6 +264,8 @@ const tauriBackend: Backend = {
 interface VpnStatus {
   lockdown?: boolean | null;
   guarded?: boolean | null;
+  direct?: boolean | null;
+  resumeInMs?: number;
   dns?: string;
   paused?: boolean;
   sounds?: boolean;
@@ -432,6 +443,7 @@ const defaultSettings: Settings = {
   psiphon_aggressive: false,
   aether_peer: null,
   aether_exit_loc: null,
+  lantern_country: null,
 };
 
 const BUILTIN_BRIDGE_LINES = [
@@ -599,6 +611,11 @@ function mockSnapshot(): Snapshot | null {
 
 
 function mockState(): UiState {
+  // Browser preview only: ?mobile=1 previews Android, &lockdown=1 its
+  // fail-closed pause, so both pause presentations can be checked.
+  const preview = new URLSearchParams(window.location.search);
+  const previewMobile = preview.get("mobile") === "1";
+  const previewLockdown = previewMobile && preview.get("lockdown") === "1";
   return {
     engine: !mockRunning
       ? "stopped"
@@ -619,9 +636,11 @@ function mockState(): UiState {
     version: appVersion,
     binary_path: "target/debug/duru-vpn",
     demo: true,
-    mobile: false,
-    platform: "linux",
+    mobile: previewMobile,
+    platform: previewMobile ? "android" : "linux",
+    lockdown: previewMobile ? previewLockdown : null,
     trafficPaused: mockRunning && mockPaused,
+    direct: mockRunning && mockPaused && !previewLockdown,
   };
 }
 
@@ -690,12 +709,20 @@ const mockBackend: Backend = {
   async protonProfileReady() { return mockProtonProfile; },
   async importProtonProfile(profile) {
     if (!profile.includes("[Interface]") || !profile.includes("[Peer]") || !profile.includes("PrivateKey")) {
-      throw new Error("Expected a Proton WireGuard profile");
+      throw new Error(tr("Expected a Proton WireGuard profile"));
     }
     mockProtonProfile = true;
   },
   async psiphonProfileReady() {
     return mockPsiphonProfile;
+  },
+  async lanternLocations() {
+    // Simulated cache so the picker can be reviewed in a browser.
+    return [
+      { country_code: "DE", country: "Germany", cities: ["Berlin", "Frankfurt"] },
+      { country_code: "NL", country: "Netherlands", cities: ["Amsterdam"] },
+      { country_code: "US", country: "United States", cities: ["New York"] },
+    ];
   },
   async importPsiphonProfile(profile) {
     const config = JSON.parse(profile);

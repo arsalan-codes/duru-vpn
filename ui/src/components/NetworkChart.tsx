@@ -1,5 +1,6 @@
 import { useId, useState, type PointerEvent } from "react";
 import { lossSummary, MAX_SAMPLE_MS, size, timeWindow, type PlotPoint } from "../traffic";
+import { tr } from "../i18n";
 import "./network-chart.css";
 
 type Metric = "Usage" | "Packets" | "Latency";
@@ -25,16 +26,16 @@ export function NetworkChart({ samples, metric, source, now }: {
   const last = points.length - 1;
   const index = points.findIndex(p => p.at === picked);
   const selected = points[index < 0 ? last : index];
-  if (!selected) return <div className="chart-message">Waiting for a new sample…</div>;
+  if (!selected) return <div className="chart-message">{tr("Waiting for a new sample…")}</div>;
 
   const age = Math.max(0, Math.round((now - selected.at) / 1000));
-  const when = age > 0 ? age + "s ago" : "Now";
-  const name = metric === "Usage" ? "Download" : metric === "Packets" ? "Packets" : "HTTPS latency";
+  const when = age > 0 ? tr("{n}s ago", { n: age }) : tr("Now");
+  const name = metric === "Usage" ? tr("Download") : metric === "Packets" ? tr("Packets") : tr("HTTPS latency");
   const y = (v: number) => 100 - 100 * v / ceiling;
   const secondary = metric === "Usage";
   const legend = [
     { label: name, value: selected.value },
-    ...(secondary ? [{ label: "Upload", value: selected.second ?? 0 }] : []),
+    ...(secondary ? [{ label: tr("Upload"), value: selected.second ?? 0 }] : []),
   ];
   const description = legend.map(l => l.label + " " + format(l.value, metric)).join(", ");
 
@@ -67,7 +68,7 @@ export function NetworkChart({ samples, metric, source, now }: {
         <div
           className="net-trace"
           role="slider"
-          aria-label={metric + " history"}
+          aria-label={metric === "Usage" ? tr("Usage history") : metric === "Packets" ? tr("Packets history") : tr("Latency history")}
           aria-valuemin={0}
           aria-valuemax={last}
           aria-valuenow={index < 0 ? last : index}
@@ -134,7 +135,7 @@ export function NetworkChart({ samples, metric, source, now }: {
               style={{ left: selected.x * 100 + "%", top: y(value) + "%" }} />
           ))}
           <div className="net-axis" aria-hidden="true">
-            {[1, 2/3, 1/3, 0].map(f => <span key={f}>{f ? Math.round(duration * f / 1000) + "s" : "Now"}</span>)}
+            {[1, 2/3, 1/3, 0].map(f => <span key={f}>{f ? tr("{n}s", { n: Math.round(duration * f / 1000) }) : tr("Now")}</span>)}
           </div>
         </div>
       </div>
@@ -147,14 +148,14 @@ export function LossChart({ results }: { results: boolean[] }) {
   return (
     <div className="loss-chart">
       <div className="net-readout">
-        <div><span>UDP loss</span><strong>{percent}%</strong></div>
-        <div><span>Received</span><strong>{results.length - missed} / {results.length}</strong></div>
-        <div className="net-source"><span>DNS probes</span><strong>1.1.1.1</strong></div>
+        <div><span>{tr("UDP loss")}</span><strong>{percent}%</strong></div>
+        <div><span>{tr("Received")}</span><strong>{results.length - missed} / {results.length}</strong></div>
+        <div className="net-source"><span>{tr("DNS probes")}</span><strong>1.1.1.1</strong></div>
       </div>
-      <div className="probe-row" role="list" aria-label="UDP probe results">
+      <div className="probe-row" role="list" aria-label={tr("UDP probe results")}>
         {results.map((ok, i) => (
           <span key={i} role="listitem" data-ok={ok}
-            aria-label={`Probe ${i + 1} ${ok ? "received" : "missed"}`}>
+            aria-label={ok ? tr("Probe {n} received", { n: i + 1 }) : tr("Probe {n} missed", { n: i + 1 })}>
             <b>{ok ? "✓" : "×"}</b>{i + 1}
           </span>
         ))}

@@ -51,6 +51,17 @@ fn client() -> Result<reqwest::Client> {
 // from this repository's metadata, never from a user-supplied download URL.
 const REPOSITORY: &str = "https://api.github.com/repositories/1500838772";
 
+/// Release APK suffix for the running Android architecture, so the update
+/// notice and installer offer the build that matches the device.
+fn android_abi(arch: &str) -> &'static str {
+    match arch {
+        "aarch64" => "arm64-v8a",
+        "arm" => "armeabi-v7a",
+        "x86_64" => "x86_64",
+        _ => "universal",
+    }
+}
+
 fn repository_url(url: &str) -> Result<&str> {
     let name = url
         .strip_prefix("https://github.com/arsalan-codes/")
@@ -87,7 +98,7 @@ fn release_info(release: &Value) -> Result<Value> {
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let rev = option_env!("PKGREL").unwrap_or("1").parse::<u32>()?;
     let file = if cfg!(target_os = "android") {
-        format!("duru-vpn-{v}-arm64-v8a.apk")
+        format!("duru-vpn-{v}-{}.apk", android_abi(std::env::consts::ARCH))
     } else if cfg!(windows) {
         format!("duru-vpn-{v}-{r}-windows-x64.zip")
     } else {
@@ -274,6 +285,9 @@ pub async fn page(page: &str, body: &str) -> Result<String> {
 fn page_url(page: &str, body: &str, repo: &str) -> Result<String> {
     let project;
     let mut url = url::Url::parse(match page {
+        // Official download page: picks the right file for the visitor's
+        // platform and architecture. Fixed URL, never user-supplied.
+        "download" => "https://arsalan-codes.github.io/duru-vpn/",
         "account" => "https://account.proton.me/vpn/tv",
         "tokens" => "https://github.com/settings/personal-access-tokens/new",
         "profiles" => "https://account.protonvpn.com/downloads",
@@ -355,4 +369,21 @@ fn repository_links_follow_renames_and_reject_untrusted_paths() {
     ] {
         assert!(repository_url(url).is_err());
     }
+}
+
+#[test]
+fn download_page_is_the_fixed_official_url() {
+    assert_eq!(
+        page_url("download", "", "").unwrap(),
+        "https://arsalan-codes.github.io/duru-vpn/"
+    );
+    assert!(page_url("download/../evil", "", "").is_err());
+}
+
+#[test]
+fn android_update_asset_matches_device_architecture() {
+    assert_eq!(android_abi("aarch64"), "arm64-v8a");
+    assert_eq!(android_abi("arm"), "armeabi-v7a");
+    assert_eq!(android_abi("x86_64"), "x86_64");
+    assert_eq!(android_abi("riscv64"), "universal");
 }

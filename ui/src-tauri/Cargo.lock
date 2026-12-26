@@ -1648,7 +1648,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "duru-vpn"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "anyhow",
  "arti-client",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "duru-vpn-ui"
-version = "0.9.10"
+version = "0.9.11"
 dependencies = [
  "clap",
  "duru-vpn",

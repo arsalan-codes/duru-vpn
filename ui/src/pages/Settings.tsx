@@ -2,13 +2,19 @@ import { RouteIcon } from "../components/RouteIcon";
 import { ServiceList, PrivacyPanel, BypassSwitch, killState, type Rotation } from "../components/Privacy";
 import { dnsName } from "../privacy";
 import {Psiphon} from "../components/Psiphon";
+import {Lantern} from "../components/Lantern";
 import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
 import { parseListen } from "../format";
 import { Icon } from "../icons";
-import type { Translate } from "../i18n";
+import { tr, type Language, type Translate } from "../i18n";
+import {
+  chainEngineLabel,
+  chainHopOptions,
+  validChain,
+} from "../uiux";
 import type { ThemeMode } from "../theme";
 import { themeLabel } from "../theme";
 import { AppearancePanel } from "../components/Appearance";
@@ -27,25 +33,6 @@ import {
   Switch,
 } from "../components/ui";
 
-const panels = ["Connection Mode","Tor Circuits","Connection Behavior","Local Proxy","Configuration","System Tunnel","Tor Bridges","Bypass","App Updates","Feedback","Service Access","Appearance","Graph Rotation","DNS Service","IP Leak Protection","Internet Kill Switch","About Duru VPN","Pair & Share","Share Duru VPN"];
-const modes = [
-  ["auto","Auto"], ["subscription","Subscriptions"], ["tor","Tor"], ["aether","Aether"],
-  ["psiphon","Psiphon"], ["proton","Proton VPN"], ["lantern","Lantern"], ["chain","Chain"],
-] as const;
-const engines = ["aether","proton","tor","psiphon","subscription","lantern"];
-const routes: string[][] = [];
-for (const first of engines) {
-  for (const second of engines) {
-    if (second === first || (second === "proton" && first !== "aether")) continue;
-    routes.push([first,second]);
-    for (const third of engines) {
-      if (third === first || third === second || (third === "proton" && second !== "aether")) continue;
-      routes.push([first,second,third]);
-    }
-  }
-}
-routes.sort((a,b) => a.length - b.length);
-
 export function SettingsPage({
   onDone, onLogs, initialPanel, onConnectAfterSave,
   t,
@@ -62,6 +49,8 @@ export function SettingsPage({
   theme,
   rotation,
   onTheme,
+  language,
+  onLanguage,
 }: {
   initialPanel: number;
   onConnectAfterSave: () => void;
@@ -71,6 +60,8 @@ export function SettingsPage({
   theme: ThemeMode;
   rotation: Rotation;
   onTheme: (mode: ThemeMode) => void;
+  language: Language;
+  onLanguage: (language: Language) => void;
   data: UiState;
   draft: Settings;
   dirty: boolean;
@@ -82,6 +73,11 @@ export function SettingsPage({
   onOpenConfig: () => void;
   onCopied: (ok: boolean) => void;
 }) {
+  const panels = [tr("Connection Mode"), tr("Tor Circuits"), tr("Connection Behavior"), tr("Local Proxy"), tr("Configuration"), tr("System Tunnel"), tr("Tor Bridges"), tr("Bypass"), tr("App Updates"), tr("Feedback"), tr("Service Access"), tr("Appearance"), tr("Graph Rotation"), tr("DNS Service"), tr("IP Leak Protection"), tr("Internet Kill Switch"), tr("About Duru VPN"), tr("Pair & Share"), tr("Share Duru VPN")];
+  const modes = [
+    ["auto", "Auto"], ["subscription", tr("Subscriptions")], ["tor", "Tor"], ["aether", "Aether"],
+    ["psiphon", "Psiphon"], ["proton", "Proton VPN"], ["lantern", "Lantern"], ["chain", tr("Chain")],
+  ] as const;
   const [websites, setWebsites] = useState(false);
   const [panel,setPanel] = useState(initialPanel);
   useEffect(() => {
@@ -110,6 +106,8 @@ export function SettingsPage({
   const [updating, setUpdating] = useState(false);
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
   const [pending,setPending] = useState<{backend: Settings["backend"]; chain: string[]} | null>(null);
+  const [confirmRoute,setConfirmRoute] = useState<{backend: Settings["backend"]; chain: string[]; label: string} | null>(null);
+  const [builder,setBuilder] = useState<string[] | null>(null);
   const selected = pending?.backend ?? draft.backend;
   const mode = selected === "xray" || selected === "sing-box" ? "subscription" : selected;
   const order = pending?.chain ?? draft.chain;
@@ -129,7 +127,19 @@ export function SettingsPage({
     void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
   }, [panel]);
 
-  function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string) {
+  function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string, confirmed = false) {
+    // Browsing engines must not restart a live connection: while
+    // connected, a route change asks first. Import flows and the
+    // confirmed apply pass through.
+    if (!imported && !confirmed && data.engine === "running" && !data.trafficPaused
+        && (engine !== draft.backend
+          || (engine === "chain" && chain.join() !== draft.chain.join()))) {
+      const label = engine === "chain"
+        ? chain.map(chainEngineLabel).join(" → ")
+        : modes.find(([id]) => id === engine)?.[1] ?? engine;
+      setConfirmRoute({ backend: engine, chain, label });
+      return;
+    }
     setProfileError(null);
     setProfileSetup(false);
     const hops = engine === "chain" ? chain : [engine];
@@ -160,7 +170,7 @@ export function SettingsPage({
     setImporting(true);
     setProfileError(null);
     try {
-      if (file.size > 32768) throw new Error("The profile exceeds 32 KiB.");
+      if (file.size > 32768) throw new Error(tr("The profile exceeds 32 KiB."));
       await backend.importProtonProfile(await file.text());
       setProtonReady(true);
       selectRoute(selected,order,"proton");
@@ -263,10 +273,10 @@ export function SettingsPage({
     if (entry.last_ok === true) {
       const parts = [`${t("bridges.score")} ${entry.score ?? "—"}`];
       if (entry.bootstrap_ms != null) {
-        parts.push(`${t("bridges.bootstrap")} ${(entry.bootstrap_ms / 1000).toFixed(1)}s`);
+        parts.push(tr("{label} {seconds}s", { label: t("bridges.bootstrap"), seconds: (entry.bootstrap_ms / 1000).toFixed(1) }));
       }
       if (entry.latency_ms != null) {
-        parts.push(`${t("bridges.latency")} ${entry.latency_ms}ms`);
+        parts.push(tr("{label} {ms}ms", { label: t("bridges.latency"), ms: entry.latency_ms }));
       }
       return parts.join(" · ");
     }
@@ -285,38 +295,38 @@ export function SettingsPage({
       }}
     >
       <header className="bar">
-        <button disabled={importing} onClick={() => panel < 0 ? onDone() : setPanel(-1)}>{panel < 0 ? "Done" : "‹ Back"}</button>
-        <strong>{panels[panel] ?? "Settings"}</strong>
+        <button disabled={importing} onClick={() => panel < 0 ? onDone() : setPanel(-1)}>{panel < 0 ? t("action.done") : t("action.back")}</button>
+        <strong>{panels[panel] ?? tr("Settings")}</strong>
       </header>
       {panel < 0 && <nav className="preferences">
-        <h3>Connection</h3>
+        <h3>{tr("Connection")}</h3>
         {[0,1,2,6,3,5,4].map(i => data.mobile && i === 5 ? null :
           <button key={i} className="line" onClick={()=>setPanel(i)}>
-            {panels[i]}<span>{i===0 ? modes.find(([id]) => id === mode)?.[1] : i===6 ? draft.bridges_enabled ? "On" : "Off" : i===5 ? draft.tun_enabled ? "On" : "Off" : ""}</span>
+            {panels[i]}<span>{i===0 ? modes.find(([id]) => id === mode)?.[1] : i===6 ? draft.bridges_enabled ? tr("On") : tr("Off") : i===5 ? draft.tun_enabled ? tr("On") : tr("Off") : ""}</span>
             <Icon name="chevronRight" size={17}/>
           </button>)}
-        {windows && <p className="hint">Windows System Tunnel routes every app and requires running Duru VPN as administrator. Without it, only apps using the local proxy at {draft.socks_listen} are covered and other traffic stays direct.</p>}
-        <h3>Privacy</h3>
+        {windows && <p className="hint">{tr("Windows System Tunnel routes every app and requires running Duru VPN as administrator. Without it, only apps using the local proxy at {address} are covered and other traffic stays direct.", { address: draft.socks_listen })}</p>}
+        <h3>{tr("Privacy")}</h3>
         {[
-          { id: 13, value: dnsName(draft) },
-          { id: 14, value: draft.ip_leak_protection ? "On" : "Off" },
-          { id: 15, value: killState(data, draft) },
-          { id: 7, value: !draft.bypass_enabled ? "Off" : data.mobile
-            ? draft.bypass_mode === "only" ? draft.bypass_apps.length + " VPN only" : (draft.bypass_apps.length + (draft.bypass_services?.length ?? 0)) + " selected"
-            : (draft.bypass.length + (draft.bypass_processes?.length ?? 0)) + (draft.bypass_lan ? " + LAN" : " configured") },
+          { id: 13, value: tr(dnsName(draft)) },
+          { id: 14, value: draft.ip_leak_protection ? tr("On") : tr("Off") },
+          { id: 15, value: tr(killState(data, draft)) },
+          { id: 7, value: !draft.bypass_enabled ? tr("Off") : data.mobile
+            ? draft.bypass_mode === "only" ? tr("{n} VPN only", { n: draft.bypass_apps.length }) : tr("{n} selected", { n: draft.bypass_apps.length + (draft.bypass_services?.length ?? 0) })
+            : draft.bypass_lan ? tr("{n} + LAN", { n: draft.bypass.length + (draft.bypass_processes?.length ?? 0) }) : tr("{n} configured", { n: draft.bypass.length + (draft.bypass_processes?.length ?? 0) }) },
         ].map(({id, value}) =>
           <button key={id} className="line" onClick={() => setPanel(id)}>
             {panels[id]}<span>{value}</span><Icon name="chevronRight" size={17}/>
           </button>)}
-        <h3>Sharing</h3>
-        <button className="line" onClick={()=>setPanel(17)}>Pair &amp; Share<span>{draft.share_enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
-        <button className="line" onClick={()=>setPanel(18)}>Share Duru VPN<span>QR code</span><Icon name="chevronRight" size={17}/></button>
-        <h3>Personalization</h3>
-        <button className="line" onClick={()=>setPanel(12)}>Graph Rotation<span>{rotation.enabled ? "On" : "Off"}</span><Icon name="chevronRight" size={17}/></button>
-        <button className="line" onClick={()=>setPanel(11)}>Appearance<span>{themeLabel(theme)}</span><Icon name="chevronRight" size={17}/></button>
-        <h3>Diagnostics and support</h3>
+        <h3>{tr("Sharing")}</h3>
+        <button className="line" onClick={()=>setPanel(17)}>{tr("Pair & Share")}<span>{draft.share_enabled ? tr("On") : tr("Off")}</span><Icon name="chevronRight" size={17}/></button>
+        <button className="line" onClick={()=>setPanel(18)}>{tr("Share Duru VPN")}<span>{tr("QR code")}</span><Icon name="chevronRight" size={17}/></button>
+        <h3>{tr("Personalization")}</h3>
+        <button className="line" onClick={()=>setPanel(12)}>{tr("Graph Rotation")}<span>{rotation.enabled ? tr("On") : tr("Off")}</span><Icon name="chevronRight" size={17}/></button>
+        <button className="line" onClick={()=>setPanel(11)}>{tr("Appearance")}<span>{tr(themeLabel(theme))}</span><Icon name="chevronRight" size={17}/></button>
+        <h3>{tr("Diagnostics and support")}</h3>
         {[10,9,8].map(i=><button key={i} className="line" onClick={()=>setPanel(i)}>{panels[i]}<span/><Icon name="chevronRight" size={17}/></button>)}
-        <button className="line" onClick={onLogs}>View Logs<span/><Icon name="chevronRight" size={17}/></button>
+        <button className="line" onClick={onLogs}>{tr("View Logs")}<span/><Icon name="chevronRight" size={17}/></button>
         <button className="line" onClick={() => setPanel(16)}>
           {panels[16]}<span>{data.version}</span><Icon name="chevronRight" size={17}/>
         </button>
@@ -325,11 +335,34 @@ export function SettingsPage({
         <Notice title={t("notice.attention")}>{data.error}</Notice>
       )}
 
+      {confirmRoute && (
+        <div className="confirm-overlay" role="presentation">
+          <div className="confirm-card" role="alertdialog" aria-modal="true"
+            aria-labelledby="reconnect-title" aria-describedby="reconnect-body">
+            <strong id="reconnect-title">{t("reconnect.title", { route: confirmRoute.label })}</strong>
+            <p id="reconnect-body">{t("reconnect.body")}</p>
+            <div className="confirm-actions">
+              <button type="button" className="btn btn-quiet"
+                onClick={() => setConfirmRoute(null)}>
+                {t("reconnect.keep")}
+              </button>
+              <button type="button" className="btn btn-primary" autoFocus
+                onClick={() => {
+                  const route = confirmRoute;
+                  setConfirmRoute(null);
+                  selectRoute(route.backend, route.chain, undefined, true);
+                }}>
+                {t("reconnect.apply")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <div className="settings-status" role="status">
         <Icon name={saveError ? "alert" : dirty || busy === "save" ? "activity" : "check"} size={16} />
-        <span>{saveError || (busy === "save" ? "Applying settings…" : dirty ? "Applying when you finish editing…" : "Settings are saved automatically")}</span>
+        <span>{saveError || (busy === "save" ? t("settings.applying") : dirty ? t("settings.applyingEdit") : data.engine === "running" && !data.trafficPaused ? t("settings.savedReconnect") : t("settings.savedAuto"))}</span>
         {saveError && dirty && (
-          <button type="button" className="btn btn-quiet" onClick={onDiscard}>Discard changes</button>
+          <button type="button" className="btn btn-quiet" onClick={onDiscard}>{tr("Discard changes")}</button>
         )}
       </div>
       <div className="settings-grid">
@@ -338,19 +371,19 @@ export function SettingsPage({
           <section className="card form-card">
             <div className="card-head">
               <h2>Duru VPN</h2>
-              <Badge>{data.version}{data.demo && " · Browser preview"}</Badge>
+              <Badge>{data.version}{data.demo && tr(" · Browser preview")}</Badge>
             </div>
-            <p>Open-source VPN client for Android, Linux and Windows. Auto races Tor, Aether and the Psiphon, Proton VPN and subscription engines you have configured, using speed, latency and recent failures; Lantern and chains are manual only.</p>
-            <p className="hint">In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.</p>
+            <p>{tr("Open-source VPN client for Android, Linux and Windows. Auto races Tor, Aether and the Psiphon, Proton VPN and subscription engines you have configured, using speed, latency and recent failures; Lantern and chains are manual only.")}</p>
+            <p className="hint">{tr("In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.")}</p>
             <div className="path-row">
               <div>
-                <span className="field-label">Source code · AGPL-3.0-only</span>
+                <span className="field-label">{tr("Source code · AGPL-3.0-only")}</span>
                 <code className="path-value">github.com/arsalan-codes/duru-vpn</code>
               </div>
-              <CopyButton value="https://github.com/arsalan-codes/duru-vpn" label="Copy project link" onResult={onCopied}/>
+              <CopyButton value="https://github.com/arsalan-codes/duru-vpn" label={tr("Copy project link")} onResult={onCopied}/>
             </div>
-            <button className="btn btn-quiet" onClick={() => setPanel(8)}>App Updates</button>
-            <button className="btn btn-quiet" onClick={() => setPanel(9)}>Feedback</button>
+            <button className="btn btn-quiet" onClick={() => setPanel(8)}>{tr("App Updates")}</button>
+            <button className="btn btn-quiet" onClick={() => setPanel(9)}>{tr("Feedback")}</button>
           </section>
         )}
         {panel >= 12 && panel <= 15 && <PrivacyPanel panel={panel} draft={draft} patch={onPatch} data={data} rotation={rotation}/>}
@@ -359,11 +392,11 @@ export function SettingsPage({
           {data.mobile && draft.bypass_enabled && <div className="app-filter-pills bypass-kind">
             {[false, true].map(web => <button key={String(web)} data-active={websites === web || undefined}
               aria-pressed={websites === web} onClick={() => setWebsites(web)}>
-              {web ? "Services" : "Apps"}</button>)}
+              {web ? tr("Services") : tr("Apps")}</button>)}
           </div>}
-          {data.lockdown && <p className="privacy-note">Android is blocking connections outside the VPN. Excluded apps may have no internet access.</p>}
+          {data.lockdown && <p className="privacy-note">{tr("Android is blocking connections outside the VPN. Excluded apps may have no internet access.")}</p>}
         </div>}
-        {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme}/>}
+        {panel === 11 && <AppearancePanel key={panel} mobile={data.mobile} sounds={data.sounds} theme={theme} onChange={onTheme} language={language} onLanguage={onLanguage}/>}
         {panel === 18 && <ShareAppPanel version={data.version} onCopied={onCopied} />}
         {panel === 17 && <PairSharePanel settings={draft} patch={onPatch} platform={data.platform} connected={data.engine === "running" || data.engine === "external"} onCopied={onCopied} />}
         {panel === 0 && (
@@ -380,22 +413,22 @@ export function SettingsPage({
 
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
-            <div className="route-picker" role="group" aria-label="Connection mode">
+            <div className="route-picker" role="group" aria-label={tr("Connection mode")}>
               {modes.map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
-                <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>Experimental</small>}</span>
+                <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>{tr("Experimental")}</small>}</span>
               </button>)}
             </div>
             <p className="hint">
-              {selected === "chain" ? "Choose the entry and exit. Changes apply when all required profiles are ready."
-                : selected === "proton" ? "Use a WireGuard profile from your Proton account."
-                : selected === "lantern" ? "Radiance requests Smart Location with a persistent device ID. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration."
-                : mode === "subscription" ? "Duru chooses Xray or sing-box for each server in a mixed list."
+              {selected === "chain" ? tr("Choose the entry and exit. Changes apply when all required profiles are ready.")
+                : selected === "proton" ? tr("Use a WireGuard profile from your Proton account.")
+                : selected === "lantern" ? tr("Radiance connects with a persistent device ID, to Smart Location or the country chosen below. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration.")
+                : mode === "subscription" ? tr("Duru chooses Xray or sing-box for each server in a mixed list.")
                 : selected === "auto"
-                ? "Races Tor (direct and bridges), Aether, and the Psiphon, Proton VPN and subscription engines you have configured; Lantern and chains are manual only. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing."
+                ? tr("Races Tor (direct and bridges), Aether, and the Psiphon, Proton VPN and subscription engines you have configured; Lantern and chains are manual only. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing.")
                 : selected === "psiphon"
-                  ? "Uses the signed built-in Psiphon list by default. Allow up to three minutes."
+                  ? tr("Uses the signed built-in Psiphon list by default. Allow up to three minutes.")
                   : t(selected === "aether"
                   ? "engine.backend.aetherDesc"
                   : "engine.backend.torDesc")}
@@ -403,72 +436,134 @@ export function SettingsPage({
             </p>
           </div>
 
-          {selected === "chain" && <div className="form-field">
-            <label htmlFor="chain-hops" className="field-label">Engine order</label>
-            <select id="chain-hops" className="input" value={order.join(", ")} disabled={importing}
-              onChange={e=>selectRoute("chain",e.target.value.split(", "))}>
-              <option value="" disabled>Choose a route</option>
-              {routes.map(hops => <option key={hops.join()} value={hops.join(", ")}
-                disabled={(data.platform === "linux" && draft.tun_enabled && hops.join() !== "aether,proton") || (draft.bridges_enabled && hops.indexOf("tor") > 0)}>
-                {hops.map(name=>name === "proton" ? "Proton VPN" : name[0].toUpperCase()+name.slice(1)).join(" → ")}
-              </option>)}
-            </select>
-            <p className="hint">Place subscriptions with TUIC or Hysteria2 first. Proton VPN needs UDP. Place it first or directly after Aether; it cannot follow Lantern. Lantern can be the entry or exit hop; its first connection in a chain can take several minutes. Chains use standalone Aether and select MASQUE when it follows another engine.</p>
-            {draft.bridges_enabled && <p className="hint">Place Tor first when using bridges.</p>}
-            {data.platform === "linux" && <p className="hint">Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.</p>}
-            {windows && <p className="hint">Windows System Tunnel requires administrator. With it off, chains use the local proxy at {draft.socks_listen}.</p>}
-          </div>}
+          {selected === "chain" && (() => {
+            const hops = builder ?? (order.length >= 2 ? order : ["aether", "tor"]);
+            const chainInput = {
+              platform: data.platform,
+              tunEnabled: draft.tun_enabled,
+              bridgesEnabled: draft.bridges_enabled,
+            };
+            const setHop = (position: number, name: string) => {
+              const next = [...hops];
+              if (position === 2 && !name) next.length = 2;
+              else next[position] = name;
+              // Drop later hops that the new choice makes impossible.
+              setBuilder(next.filter((hop, index) =>
+                index <= position || !chainHopOptions({
+                  ...chainInput, position: index, chosen: next.slice(0, index),
+                }).find((option) => option.name === hop)?.disabled));
+            };
+            const hopField = (position: number, label: string) => {
+              const options = chainHopOptions({
+                ...chainInput, position, chosen: hops.slice(0, position),
+              });
+              const chosenNote = options.find(
+                (option) => option.name === hops[position],
+              )?.note;
+              return (
+                <div className="form-field" key={position}>
+                  <label htmlFor={`chain-hop-${position}`} className="field-label">{label}</label>
+                  <select
+                    id={`chain-hop-${position}`}
+                    className="input"
+                    value={hops[position] ?? ""}
+                    disabled={importing}
+                    onChange={(event) => setHop(position, event.target.value)}
+                  >
+                    {position === 2 && <option value="">{t("chain.none")}</option>}
+                    {options.map((option) => (
+                      <option key={option.name} value={option.name} disabled={option.disabled}>
+                        {chainEngineLabel(option.name)}
+                        {option.disabled && option.note ? ` — ${option.note}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {chosenNote && <p className="hint">{chosenNote}</p>}
+                </div>
+              );
+            };
+            const applicable = validChain({ ...chainInput, chain: hops })
+              && hops.join() !== order.join();
+            return (
+              <div className="chain-builder">
+                <p className="hint">
+                  {t("chain.current", {
+                    route: order.map(chainEngineLabel).join(" → ") || "—",
+                  })}
+                </p>
+                {hopField(0, t("chain.first"))}
+                {hopField(1, t("chain.second"))}
+                {hopField(2, t("chain.third"))}
+                <p className="hint">{tr("Place subscriptions with TUIC, Hysteria2 or WireGuard first; they need UDP and cannot follow another hop. Proton VPN needs UDP. Place it first or directly after Aether; it cannot follow Lantern. Lantern can be the entry or exit hop; its first connection in a chain can take several minutes. Chains use standalone Aether and select MASQUE when it follows another engine.")}</p>
+                {draft.bridges_enabled && <p className="hint">{tr("Place Tor first when using bridges.")}</p>}
+                {data.platform === "linux" && <p className="hint">{tr("Linux system tunneling supports Aether → Proton VPN. Other chains use the local proxy.")}</p>}
+                {windows && <p className="hint">{tr("Windows System Tunnel requires administrator. With it off, chains use the local proxy at {address}.", { address: draft.socks_listen })}</p>}
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={importing || !applicable}
+                  onClick={() => { setBuilder(null); selectRoute("chain", hops); }}
+                >
+                  {tr("Use {route}", { route: hops.map(chainEngineLabel).join(" → ") })}
+                </button>
+              </div>
+            );
+          })()}
           {selected === "lantern" && data.platform === "linux" && draft.tun_enabled &&
-            <p role="alert" className="field-error">Turn off System Tunnel to test Lantern in local proxy mode.</p>}
+            <p role="alert" className="field-error">{tr("Turn off System Tunnel to test Lantern in local proxy mode.")}</p>}
           {proxyKinds.map(kind=>(selected === "chain" ? includes(kind) : kind === mode) && <Servers key={kind} kind={kind} changed={ok=>{
             available(old=>({...old,[kind]:ok}));
             if(ok) selectRoute(selected === "chain" ? selected : kind,order,kind);
-            else { setPending({backend:selected,chain:order}); setProfileError("Import another list before connecting."); }
+            else { setPending({backend:selected,chain:order}); setProfileError(tr("Import another list before connecting.")); }
           }}/>)}
           {includes("proton") && <div className="form-field">
             {pending && protonReady && <>
-              <p className="hint">Your current route stays connected while you choose a Proton server.</p>
+              <p className="hint">{tr("Your current route stays connected while you choose a Proton server.")}</p>
               <button type="button" className="btn btn-quiet" disabled={importing}
-                onClick={() => selectRoute(selected, order, "proton")}>Use installed Proton profile</button>
+                onClick={() => selectRoute(selected, order, "proton")}>{tr("Use installed Proton profile")}</button>
             </>}
             <ProtonLogin connected={data.engine === "running"} changed={(ready,quick)=>{
               if(ready){setProtonReady(true);if(selectRoute(selected,order,"proton") && quick) onConnectAfterSave()}
               else void backend.protonProfileReady().then(setProtonReady).catch(()=>setProtonReady(false))
             }}/>
-            <label htmlFor="proton-profile" className="field-label">{protonReady ? "Replace Proton VPN profile" : "Proton VPN profile"}</label>
-            {protonReady && <p className="hint">Profile installed. Import another file to change servers.</p>}
-            <p className="hint">In your Proton VPN account, open Downloads → WireGuard configuration. Generate a full-tunnel profile and choose its .conf file here.</p>
+            <label htmlFor="proton-profile" className="field-label">{protonReady ? tr("Replace Proton VPN profile") : tr("Proton VPN profile")}</label>
+            {protonReady && <p className="hint">{tr("Profile installed. Import another file to change servers.")}</p>}
+            <p className="hint">{tr("In your Proton VPN account, open Downloads → WireGuard configuration. Generate a full-tunnel profile and choose its .conf file here.")}</p>
             <input id="proton-profile" type="file" accept=".conf,text/plain,application/octet-stream" disabled={importing}
               onChange={e=>{const file=e.target.files?.[0]; e.target.value=""; if(file) void importProton(file);}}/>
-            <p className="hint">Your private key stays in a local file.</p>
-            {selected === "proton" && <button className="btn btn-quiet" disabled={importing} onClick={()=>selectRoute("chain",["aether","proton"])}>Use Aether → Proton VPN</button>}
+            <p className="hint">{tr("Your private key stays in a local file.")}</p>
+            {selected === "proton" && <button className="btn btn-quiet" disabled={importing} onClick={()=>selectRoute("chain",["aether","proton"])}>{tr("Use Aether → Proton VPN")}</button>}
           </div>}
           {profileError && <p className="field-error" role="alert">{profileError}</p>}
+          {selected === "auto" && !includes("psiphon") && (
+            <p className="hint">{t("psiphon.autoNote")}</p>
+          )}
           {(includes("psiphon") || selected === "auto") && <Psiphon settings={draft} patch={onPatch}/>}
+          {includes("lantern") && <Lantern settings={draft} patch={onPatch} connected={data.engine === "running"}/>}
           {includes("psiphon") && (
             <div className="form-field">
               <button className="btn btn-quiet" onClick={async()=>{
                 try {await native("default_psiphon");setProfileReady(true);selectRoute(selected,order,"psiphon");}
                 catch(e){setProfileError(String(e))}
-              }}>Use built-in list and back up custom profile</button>
+              }}>{tr("Use built-in list and back up custom profile")}</button>
               {profileReady && !profileSetup ? (
                 <button type="button" className="btn btn-quiet" onClick={() => setProfileSetup(true)}>
-                  Use a custom Psiphon profile
+                  {tr("Use a custom Psiphon profile")}
                 </button>
               ) : (
                 <>
-                  <label className="field-label" htmlFor="psiphon-profile">Provider profile (JSON)</label>
-                  <input type="file" accept=".json,application/json" aria-label="Choose a provider JSON file"
+                  <label className="field-label" htmlFor="psiphon-profile">{tr("Provider profile (JSON)")}</label>
+                  <input type="file" accept=".json,application/json" aria-label={tr("Choose a provider JSON file")}
                     onChange={async e=>{const file=e.target.files?.[0]; if(file && file.size<=2097152) setProviderConfig(await file.text());}}/>
                   <textarea id="psiphon-profile" className="input mono" rows={4} spellCheck={false}
                     autoComplete="off" value={providerConfig} onChange={(event) => setProviderConfig(event.target.value)} />
-                  <label className="field-label" htmlFor="psiphon-servers">Embedded server list (optional)</label>
+                  <label className="field-label" htmlFor="psiphon-servers">{tr("Embedded server list (optional)")}</label>
                   <textarea id="psiphon-servers" className="input mono" rows={3} spellCheck={false}
                     autoComplete="off" value={serverList} onChange={(event) => setServerList(event.target.value)} />
-                  <p className="hint">Use configuration and server entries from a provider you trust. They are stored on this device.</p>
+                  <p className="hint">{tr("Use configuration and server entries from a provider you trust. They are stored on this device.")}</p>
                   <button type="button" className="btn btn-primary" disabled={importing || !providerConfig.trim()}
                     onClick={() => void importProfile()}>
-                    {importing ? "Importing…" : selected === "chain" ? "Import Psiphon profile" : "Import and use Psiphon"}
+                    {importing ? tr("Importing…") : selected === "chain" ? tr("Import Psiphon profile") : tr("Import and use Psiphon")}
                   </button>
 
                 </>
@@ -716,7 +811,7 @@ export function SettingsPage({
               maxLength={2}
               spellCheck={false}
               autoComplete="off"
-              placeholder="auto"
+              placeholder={tr("auto")}
               value={draft.exit_country ?? ""}
               onChange={(event) =>
                 onPatch({
@@ -931,7 +1026,7 @@ export function SettingsPage({
           <div className="card-head">
             <div>
               <h2>{t("tun.title")}</h2>
-              <p>{windows ? "Route every app on this PC through the VPN (sing-box / Wintun), not only proxy-aware ones." : t("tun.subtitle")}</p>
+              <p>{windows ? tr("Route every app on this PC through the VPN (sing-box / Wintun), not only proxy-aware ones.") : t("tun.subtitle")}</p>
             </div>
             <span className="card-icon">
               <Icon name="route" size={17} />
@@ -942,7 +1037,7 @@ export function SettingsPage({
             <div className="form-row">
               <div className="form-label">
                 <span>{t("tun.enable")}</span>
-                <p>{windows ? "Requires running Duru VPN as administrator. Without System Tunnel, only apps using the local proxy are covered." : t("tun.enable.desc")}</p>
+                <p>{windows ? tr("Requires running Duru VPN as administrator. Without System Tunnel, only apps using the local proxy are covered.") : t("tun.enable.desc")}</p>
               </div>
               <Switch
                 checked={draft.tun_enabled}
@@ -954,7 +1049,7 @@ export function SettingsPage({
             <div className="form-row">
               <div className="form-label">
                 <span>{t("tun.killSwitch")}</span>
-                <p>{windows ? "Block traffic outside the System Tunnel while it is up, including during route failures." : t("tun.killSwitch.desc")}</p>
+                <p>{windows ? tr("Block traffic outside the System Tunnel while it is up, including during route failures.") : t("tun.killSwitch.desc")}</p>
               </div>
               <Switch
                 checked={draft.tun_kill_switch}
@@ -966,12 +1061,12 @@ export function SettingsPage({
           </div>
 
           {windows && !draft.tun_enabled && (
-            <p className="hint">Local proxy mode: set your browser or app to SOCKS5 at {draft.socks_listen} and enable proxy DNS in the browser. Other traffic stays direct.</p>
+            <p className="hint">{tr("Local proxy mode: set your browser or app to SOCKS5 at {address} and enable proxy DNS in the browser. Other traffic stays direct.", { address: draft.socks_listen })}</p>
           )}
           {draft.tun_enabled && tunCapError && (
             <p className="field-error">
               <Icon name="alert" size={13} />
-              {windows ? "System Tunnel did not start. Run Duru VPN as administrator, then reconnect." : t("tun.failed")}
+              {windows ? tr("System Tunnel did not start. Run Duru VPN as administrator, then reconnect.") : t("tun.failed")}
             </p>
           )}
         </section>
@@ -989,8 +1084,8 @@ export function SettingsPage({
           <section className="card form-card bypass-card">
             <div className="card-head">
               <div>
-                <h2>Network Bypass</h2>
-                <p>Keep local networks and chosen IP ranges outside the System Tunnel.</p>
+                <h2>{tr("Network Bypass")}</h2>
+                <p>{tr("Keep local networks and chosen IP ranges outside the System Tunnel.")}</p>
               </div>
               <span className="card-icon">
                 <Icon name="route" size={17} />
@@ -998,18 +1093,18 @@ export function SettingsPage({
             </div>
             <div className="form-row">
               <div className="form-label">
-                <span>Bypass local networks</span>
-                <p>Reach printers, routers and LAN devices directly.</p>
+                <span>{tr("Bypass local networks")}</span>
+                <p>{tr("Reach printers, routers and LAN devices directly.")}</p>
               </div>
               <Switch
-                label="Bypass local networks"
+                label={tr("Bypass local networks")}
                 checked={draft.bypass_lan}
                 onChange={(bypass_lan) => onPatch({ bypass_lan })}
               />
             </div>
             <div className="form-field">
               <label htmlFor="cidrs" className="field-label">
-                IP addresses or CIDRs · one per line
+                {tr("IP addresses or CIDRs · one per line")}
               </label>
               <textarea
                 className="input mono"
@@ -1033,8 +1128,7 @@ export function SettingsPage({
                 }
               />
               <p className="hint">
-                Applies when System Tunnel is enabled. Private ranges are
-                controlled by the switch above.
+                {tr("Applies when System Tunnel is enabled. Private ranges are controlled by the switch above.")}
               </p>
             </div>
           </section>
@@ -1057,9 +1151,9 @@ export function SettingsPage({
           </div>
 
           <div className="bridge-summary" aria-live="polite">
-            <div><strong>{bridgeReport ? entries.length : "—"}</strong>Total bridges</div>
-            <div><strong>{bridgeReport ? healthy : "—"}</strong>Verified · 24h</div>
-            <div><strong>{bridgeReport?.fresh ?? "—"}</strong>From feeds</div>
+            <div><strong>{bridgeReport ? entries.length : "—"}</strong>{tr("Total bridges")}</div>
+            <div><strong>{bridgeReport ? healthy : "—"}</strong>{tr("Verified · 24h")}</div>
+            <div><strong>{bridgeReport?.fresh ?? "—"}</strong>{tr("From feeds")}</div>
           </div>
           <div className="tun-grid">
             <div className="form-row">
@@ -1164,7 +1258,7 @@ export function SettingsPage({
                         {t("bridges.updateInterval")}
                       </span>
                       <span className="field-value mono">
-                        {Math.round(draft.bridges_update_interval_s / 3600)} h
+                        {tr("{n} h", { n: Math.round(draft.bridges_update_interval_s / 3600) })}
                       </span>
                     </div>
                     <Stepper
@@ -1182,7 +1276,7 @@ export function SettingsPage({
                         {t("bridges.monitorInterval")}
                       </span>
                       <span className="field-value mono">
-                        {Math.round(draft.bridges_monitor_interval_s / 60)} m
+                        {tr("{n} m", { n: Math.round(draft.bridges_monitor_interval_s / 60) })}
                       </span>
                     </div>
                     <Stepper
@@ -1249,7 +1343,7 @@ export function SettingsPage({
                       dir="ltr"
                       spellCheck={false}
                       autoComplete="off"
-                      placeholder="auto"
+                      placeholder={tr("auto")}
                       value={draft.bridges_fetch_country ?? ""}
                       aria-label={t("bridges.fetchCountry")}
                       onChange={(event) =>
@@ -1271,7 +1365,7 @@ export function SettingsPage({
                     {bridgeReport?.feed_at
                       ? t("bridges.feedStatus", {
                           count: bridgeReport.fresh,
-                          source: bridgeReport.feed_source || "network",
+                          source: bridgeReport.feed_source || tr("network"),
                           country: bridgeReport.feed_country
                             ? ` (${bridgeReport.feed_country})`
                             : "",
@@ -1356,14 +1450,14 @@ export function SettingsPage({
               )}
 
               <div className="bridge-filter">
-                <input type="search" className="input" placeholder="Search bridges"
-                  aria-label="Search bridges" value={query} onChange={event => setQuery(event.target.value)} />
-                <select className="input" aria-label="Bridge health" value={scope}
+                <input type="search" className="input" placeholder={tr("Search bridges")}
+                  aria-label={tr("Search bridges")} value={query} onChange={event => setQuery(event.target.value)} />
+                <select className="input" aria-label={tr("Bridge health")} value={scope}
                   onChange={event => setScope(event.target.value)}>
-                  <option value="all">All ({entries.length})</option>
-                  <option value="verified">Verified · 24h</option>
-                  <option value="new">Untested</option>
-                  <option value="failed">Unavailable</option>
+                  <option value="all">{tr("All ({n})", { n: entries.length })}</option>
+                  <option value="verified">{tr("Verified · 24h")}</option>
+                  <option value="new">{tr("Untested")}</option>
+                  <option value="failed">{tr("Unavailable")}</option>
                 </select>
               </div>
               <div
@@ -1410,7 +1504,7 @@ export function SettingsPage({
                           </code>
                           <span className="bridge-source">
                             {entry.source === "fresh" && entry.provider
-                              ? ({bridgedb: "BridgeDB", onionoo: "Onionoo relay", builtin: "Moat built-in"}[entry.provider] ?? entry.provider)
+                              ? ({bridgedb: "BridgeDB", onionoo: tr("Onionoo relay"), builtin: tr("Moat built-in")}[entry.provider] ?? entry.provider)
                               : t(
                               entry.source === "builtin"
                                 ? "bridges.builtin"
@@ -1420,7 +1514,7 @@ export function SettingsPage({
                             )}
                           </span>
                           {(autoChosen || selected) && (
-                            <Badge tone="good">{selected ? "Pinned" : "Auto pick"}</Badge>
+                            <Badge tone="good">{selected ? tr("Pinned") : tr("Auto pick")}</Badge>
                           )}
                         </span>
                         <span
@@ -1439,7 +1533,7 @@ export function SettingsPage({
                         </span>
                         {!!entry.attempts && (
                           <span className="bridge-history">
-                            {entry.successes}/{entry.attempts} successful · {ageMinutes(entry.probed_at)}m ago
+                            {tr("{successes}/{attempts} successful · {age}m ago", { successes: entry.successes ?? 0, attempts: entry.attempts, age: ageMinutes(entry.probed_at) })}
                           </span>
                         )}
                       </span>
@@ -1447,8 +1541,8 @@ export function SettingsPage({
                   );
                 })}
                 {!matching.length && (
-                  <p className="hint">{!bridgeReport ? readError ? "Report unavailable" : "Loading bridges…"
-                    : entries.length ? "No matching bridges" : t("bridges.empty")}</p>
+                  <p className="hint">{!bridgeReport ? readError ? tr("Report unavailable") : tr("Loading bridges…")
+                    : entries.length ? tr("No matching bridges") : t("bridges.empty")}</p>
                 )}
               </div>
 

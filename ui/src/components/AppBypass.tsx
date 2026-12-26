@@ -11,14 +11,10 @@ import { readPreference, savePreference } from "../privacy";
 import { backend, native } from "../bridge";
 import { Icon } from "../icons";
 import type { AppBypassMode, InstalledApp } from "../types";
+import { tr } from "../i18n";
 import { Badge, Segmented, Spinner, Switch } from "./ui";
 
 let catalogCache: InstalledApp[] | null = null;
-
-const MODE_OPTIONS: Array<{ value: AppBypassMode; label: string }> = [
-  { value: "exclude", label: "Bypass selected" },
-  { value: "only", label: "Only selected" },
-];
 
 interface RowApp extends InstalledApp {
   missing?: boolean;
@@ -64,9 +60,9 @@ function AppRow({
         <small>{app.package}</small>
       </span>
       {app.missing ? (
-        <Badge tone="warn">Not installed</Badge>
+        <Badge tone="warn">{tr("Not installed")}</Badge>
       ) : app.system ? (
-        <span className="app-badge-system">System</span>
+        <span className="app-badge-system">{tr("System")}</span>
       ) : null}
       <span className="app-check" aria-hidden="true">
         <Icon name="check" size={13} />
@@ -110,7 +106,7 @@ export function AppBypassPanel({
         const result = await native<{granted: boolean; recent?: string[]}>("vpn_privacy", {action: "suggestions"});
         if (id === revision) { setUsage(result); setUsageError(""); }
       } catch {
-        if (id === revision) { setUsage(null); setUsageError("Unable to read usage statistics."); }
+        if (id === revision) { setUsage(null); setUsageError(tr("Unable to read usage statistics.")); }
       }
     }
     void refresh();
@@ -218,16 +214,16 @@ export function AppBypassPanel({
     const value = manual.trim();
     if (!validPackageName(value)) {
       setManualError(
-        "Enter a valid Android package ID such as com.example.app.",
+        tr("Enter a valid Android package ID such as com.example.app."),
       );
       return;
     }
     if (selectedSet.has(value)) {
-      setManualError("That package is already selected.");
+      setManualError(tr("That package is already selected."));
       return;
     }
     if (atLimit) {
-      setManualError(`You can select up to ${MAX_BYPASS_APPS} apps.`);
+      setManualError(tr("You can select up to {n} apps.", { n: MAX_BYPASS_APPS }));
       return;
     }
     onApps(normalizePackages([...apps, value]));
@@ -239,7 +235,7 @@ export function AppBypassPanel({
   const rowCount = missing.length + visible.length;
 
   return (
-    <section className="card form-card app-bypass-card" aria-label="App Bypass">
+    <section className="card form-card app-bypass-card" aria-label={tr("App Bypass")}>
       <div className="app-bypass-toolbar">
         <div className="app-search">
           <Icon name="search" size={15} />
@@ -247,8 +243,8 @@ export function AppBypassPanel({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search apps or package IDs"
-            aria-label="Search apps or package IDs"
+            placeholder={tr("Search apps or package IDs")}
+            aria-label={tr("Search apps or package IDs")}
             spellCheck={false}
             autoComplete="off"
           />
@@ -256,7 +252,7 @@ export function AppBypassPanel({
             <button
               type="button"
               className="app-search-clear"
-              aria-label="Clear search"
+              aria-label={tr("Clear search")}
               onClick={() => setQuery("")}
             >
               <Icon name="x" size={12} />
@@ -266,8 +262,8 @@ export function AppBypassPanel({
         <button
           type="button"
           className="icon-btn app-refresh"
-          aria-label="Refresh installed apps"
-          title="Refresh installed apps"
+          aria-label={tr("Refresh installed apps")}
+          title={tr("Refresh installed apps")}
           disabled={loading}
           onClick={() => void load(true)}
         >
@@ -277,29 +273,29 @@ export function AppBypassPanel({
 
       {mode === "exclude" && <>
         <div className="line usage-permission">
-          <div>Bypass Suggestions</div>
-          <Switch label="Bypass Suggestions" checked={suggestions} onChange={value => {
+          <div>{tr("Bypass Suggestions")}</div>
+          <Switch label={tr("Bypass Suggestions")} checked={suggestions} onChange={value => {
             savePreference("suggestions", value);
             setSuggestions(value);
           }}/>
         </div>
-        <p className="hint">Based on seven days of local app usage. Only apps you select are excluded.</p>
+        <p className="hint">{tr("Based on seven days of local app usage. Only apps you select are excluded.")}</p>
         {suggestions && usage?.granted === false &&
           <button className="line privacy-link" onClick={() => {
             void native("vpn_privacy", {action: "usage"}).catch(err => setUsageError(String(err)));
-          }}>Allow usage access for Duru VPN <Icon name="chevronRight" size={16}/></button>}
+          }}>{tr("Allow usage access for Duru VPN")} <Icon name="chevronRight" size={16}/></button>}
         {usageError && <p role="status" className="field-error">{usageError}</p>}
       </>}
-      {mode === "only" && <p className="hint">Only selected apps use the VPN. Other apps connect directly.</p>}
+      {mode === "only" && <p className="hint">{tr("Only selected apps use the VPN. Other apps connect directly.")}</p>}
       <div className="app-bypass-filters">
-        <div className="app-filter-pills" role="group" aria-label="App filter">
+        <div className="app-filter-pills" role="group" aria-label={tr("App filter")}>
           <button
             type="button"
             data-active={filter === "all" || undefined}
             aria-pressed={filter === "all"}
             onClick={() => setFilter("all")}
           >
-            All apps
+            {tr("All apps")}
           </button>
           <button
             type="button"
@@ -307,7 +303,7 @@ export function AppBypassPanel({
             aria-pressed={filter === "selected"}
             onClick={() => setFilter("selected")}
           >
-            Selected · {apps.length}
+            {tr("Selected · {n}", { n: apps.length })}
           </button>
         </div>
         <label className="app-system-toggle">
@@ -316,14 +312,14 @@ export function AppBypassPanel({
             checked={showSystem}
             onChange={(event) => setShowSystem(event.target.checked)}
           />
-          <span>System apps</span>
+          <span>{tr("System apps")}</span>
         </label>
       </div>
 
       <div
         className="app-list"
         role="group"
-        aria-label="Installed applications"
+        aria-label={tr("Installed applications")}
         aria-busy={loading}
       >
         {loading && !catalog ? (
@@ -339,14 +335,14 @@ export function AppBypassPanel({
         ) : error && !catalog ? (
           <div className="app-state app-state-error" role="alert">
             <Icon name="alert" size={20} />
-            <strong>Couldn’t load installed apps</strong>
+            <strong>{tr("Couldn’t load installed apps")}</strong>
             <p>{error}</p>
             <button
               type="button"
               className="btn btn-ghost btn-small"
               onClick={() => void load(true)}
             >
-              Try again
+              {tr("Try again")}
             </button>
           </div>
         ) : (
@@ -358,7 +354,7 @@ export function AppBypassPanel({
               </div>
             )}
             {(missing.length + chosen.length > 0) &&
-              <h3 className="privacy-section">Selected ({missing.length + chosen.length})</h3>}
+              <h3 className="privacy-section">{tr("Selected ({n})", { n: missing.length + chosen.length })}</h3>}
             {missing.map((pkg) => (
               <AppRow
                 key={`missing:${pkg}`}
@@ -374,9 +370,9 @@ export function AppBypassPanel({
               />
             ))}
             {chosen.map(app => <AppRow key={app.package} app={app} checked onToggle={() => toggle(app.package)} />)}
-            {suggested.length > 0 && <h3 className="privacy-section">Suggested</h3>}
+            {suggested.length > 0 && <h3 className="privacy-section">{tr("Suggested")}</h3>}
             {suggested.map(app => <AppRow key={app.package} app={app} checked={false} onToggle={() => toggle(app.package)} />)}
-            {others.length > 0 && <h3 className="privacy-section">Available ({others.length})</h3>}
+            {others.length > 0 && <h3 className="privacy-section">{tr("Available ({n})", { n: others.length })}</h3>}
             {others.map((app) => (
               <AppRow
                 key={app.package}
@@ -390,15 +386,15 @@ export function AppBypassPanel({
                 <Icon name="search" size={20} />
                 <strong>
                   {catalog && catalog.length === 0
-                    ? "No installed apps found"
+                    ? tr("No installed apps found")
                     : filter === "selected" && apps.length === 0
-                      ? "No apps selected yet"
-                      : "No apps match your search"}
+                      ? tr("No apps selected yet")
+                      : tr("No apps match your search")}
                 </strong>
                 <p>
                   {filter === "selected" && apps.length === 0
-                    ? "Switch to All apps and pick the apps you want to configure."
-                    : "Try a different name or package ID, or add a package manually below."}
+                    ? tr("Switch to All apps and pick the apps you want to configure.")
+                    : tr("Try a different name or package ID, or add a package manually below.")}
                 </p>
               </div>
             )}
@@ -413,7 +409,7 @@ export function AppBypassPanel({
           disabled={!canSelectVisible || loading}
           onClick={selectVisible}
         >
-          Select shown
+          {tr("Select shown")}
         </button>
         <button
           type="button"
@@ -421,32 +417,35 @@ export function AppBypassPanel({
           disabled={!apps.length}
           onClick={() => onApps([])}
         >
-          Clear all
+          {tr("Clear all")}
         </button>
         {atLimit && (
           <span className="field-warn">
-            Limit of {MAX_BYPASS_APPS} apps reached.
+            {tr("Limit of {n} apps reached.", { n: MAX_BYPASS_APPS })}
           </span>
         )}
       </div>
 
       <div className="app-bypass-mode">
-        <span className="field-label">Split-tunnel mode</span>
+        <span className="field-label">{tr("Split-tunnel mode")}</span>
         <Segmented
           value={mode}
-          options={MODE_OPTIONS}
+          options={[
+            { value: "exclude", label: tr("Bypass selected") },
+            { value: "only", label: tr("Only selected") },
+          ]}
           onChange={(value) => onMode(value)}
         />
         <p className="hint">
           {mode === "only"
-            ? "Only selected apps are routed through the VPN. Every other app, including Duru VPN, uses your normal connection."
-            : "Selected apps use your normal internet connection outside the VPN. Every other app is routed through Duru VPN."}
+            ? tr("Only selected apps are routed through the VPN. Every other app, including Duru VPN, uses your normal connection.")
+            : tr("Selected apps use your normal internet connection outside the VPN. Every other app is routed through Duru VPN.")}
         </p>
       </div>
 
       <div className="app-manual">
         <label htmlFor="app-manual-package" className="field-label">
-          Add package ID manually
+          {tr("Add package ID manually")}
         </label>
         <div className="app-manual-row">
           <input
@@ -474,7 +473,7 @@ export function AppBypassPanel({
             disabled={!manual.trim()}
             onClick={addManual}
           >
-            Add
+            {tr("Add")}
           </button>
         </div>
         {manualError && (
@@ -483,8 +482,7 @@ export function AppBypassPanel({
           </p>
         )}
         <p className="hint">
-          Use this for apps hidden from the list. Changes save automatically
-          and restart a connected VPN.
+          {tr("Use this for apps hidden from the list. Changes save automatically and restart a connected VPN.")}
         </p>
       </div>
     </section>

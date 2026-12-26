@@ -3,11 +3,12 @@ import { native } from "../components/Services";
 import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
-import { engineInfo, formatUptime } from "../format";
-import { backend, pauseResumeAt } from "../bridge";
-import { formatPauseCountdown, PAUSE_DIRECT_WARNING } from "../platform";
+import { engineInfo } from "../format";
+import { pauseResumeAt } from "../bridge";
+import { formatPauseCountdown } from "../platform";
+import { connectedSeconds, formatConnectedTime, pauseKind } from "../uiux";
 import { Icon } from "../icons";
-import type { Translate } from "../i18n";
+import { tr, type Translate } from "../i18n";
 import type { Busy, ExitCheck, Settings, UiState } from "../types";
 
 interface DashboardProps {
@@ -22,7 +23,7 @@ interface DashboardProps {
   onMode: (mode: Settings["backend"]) => void;
   onStart: () => void;
   onStop: () => void;
-  onPause: (action: "pause" | "resume") => void;
+  onPause: (action: "pause" | "pause5" | "resume") => Promise<boolean>;
   onReconnect: () => void;
   onNewConnection: () => void;
   onTest: () => void;
@@ -65,33 +66,99 @@ export function Dashboard({
   const active = connected || connecting;
   const manual = !!data.trafficPaused && !stopping;
   const paused = manual || (connecting && data.snapshot?.state === "paused");
-  // Desktop Pause is direct and unprotected; Android keeps its own
-  // pause semantics, so the warning and timed pause are desktop-only.
-  const desktop = !data.mobile;
-  const [pauseError, setPauseError] = useState<string | null>(null);
+  // Pause is direct and unprotected on Android, Windows and Linux
+  // alike; only Android lockdown stays fail-closed. The warning and
+  // the timed pause therefore show on every platform.
+  const kind = pauseKind({
+    mobile: data.mobile,
+    lockdown: data.lockdown,
+    direct: data.direct,
+  });
+  const blocked = kind === "blocked";
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const resumeAt = manual && desktop ? pauseResumeAt() : null;
+  const resumeAt = manual ? pauseResumeAt() : null;
   const countdown = formatPauseCountdown(resumeAt, nowMs);
   useEffect(() => {
-    if (!resumeAt) return;
+    if (!resumeAt && !manual) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [resumeAt]);
-  const pause5 = () => {
-    setPauseError(null);
-    void backend.pauseVpn5Min().catch((error: unknown) => {
-      setPauseError(
-        error instanceof Error ? error.message : "Could not pause for 5 minutes",
-      );
+  }, [resumeAt, manual]);
+  // Optimistic pause/resume: the moment the user taps, traffic is
+  // already going direct (or blocked), so the UI must stop saying
+  // "Connected" immediately instead of waiting for the next poll.
+  const [transition, setTransition] = useState<"pausing" | "resuming" | null>(null);
+  useEffect(() => {
+    if (transition === "pausing" && manual) setTransition(null);
+    if (transition === "resuming" && !manual) setTransition(null);
+    if (!transition) return;
+    const timer = window.setTimeout(() => setTransition(null), 15000);
+    return () => window.clearTimeout(timer);
+  }, [transition, manual]);
+  const runPause = (action: "pause" | "pause5" | "resume") => {
+    setTransition(action === "resume" ? "resuming" : "pausing");
+    void onPause(action).then((ok) => {
+      if (!ok) setTransition(null);
     });
+  };
+  const pause5 = () => runPause("pause5");
+  // Uptime excludes paused time: after Resume it must not claim the
+  // direct/blocked pause was protected connection time.
+  const pausedTotal = useRef(0);
+  const pauseStarted = useRef<number | null>(null);
+  const sessionKey = data.snapshot?.started_at ?? null;
+  const lastSession = useRef<number | null>(null);
+  if (lastSession.current !== sessionKey) {
+    lastSession.current = sessionKey;
+    pausedTotal.current = 0;
+    pauseStarted.current = null;
+  }
+  useEffect(() => {
+    if (manual && pauseStarted.current == null) {
+      pauseStarted.current = Date.now();
+    } else if (!manual && pauseStarted.current != null) {
+      pausedTotal.current += Date.now() - pauseStarted.current;
+      pauseStarted.current = null;
+    }
+  }, [manual]);
+  const uptime = formatConnectedTime(
+    connectedSeconds({
+      startedAt: sessionKey,
+      pausedMs:
+        pausedTotal.current +
+        (manual && pauseStarted.current != null
+          ? nowMs - pauseStarted.current
+          : 0),
+      nowMs,
+    }),
+    {
+      na: t("uptime.na"),
+      hm: t("uptime.hm"),
+      ms: t("uptime.ms"),
+      s: t("uptime.s"),
+    },
+  );
+  const [onboarded, setOnboarded] = useState(() => {
+    try {
+      return localStorage.getItem("duru-vpn.onboarded") === "1";
+    } catch {
+      return true;
+    }
+  });
+  const dismissOnboarding = () => {
+    setOnboarded(true);
+    try {
+      localStorage.setItem("duru-vpn.onboarded", "1");
+    } catch {
+      /* Dismissal still applies for this session. */
+    }
   };
   const options = connected || manual;
   const actions = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     if (!options) actions.current?.close();
   }, [options]);
-  const state = paused ? "paused" : connected ? "connected" : connecting ? "connecting" : "offline";
+  const state = transition === "pausing" || paused ? "paused" : connected ? "connected" : connecting ? "connecting" : "offline";
   const bridge = data.snapshot?.bridges;
   const aetherMode = data.snapshot?.aether_mode ?? data.settings.aether_mode;
   const engine = data.snapshot?.backend ?? data.settings.backend;
@@ -167,8 +234,8 @@ export function Dashboard({
               : name.charAt(0).toUpperCase() + name.slice(1),
           )
           .join(" → ")
-      : engine === "lantern" ? "Lantern · Beta"
-      : engine === "subscription" ? "Subscriptions"
+      : engine === "lantern" ? tr("Lantern · Beta")
+      : engine === "subscription" ? tr("Subscriptions")
       : engine === "xray"
         ? "Xray"
         : engine === "sing-box"
@@ -188,32 +255,39 @@ export function Dashboard({
                           : "engine.mode.aether",
                     )
                   : automatic && !info.ready
-                    ? "Automatic"
+                    ? tr("Automatic")
                     : bridge?.active
-                      ? `Tor via ${bridge.transports.join(", ") || "bridge"}`
-                      : "Direct Tor";
+                      ? tr("Tor via {transports}", { transports: bridge.transports.join(", ") || tr("bridge") })
+                      : tr("Direct Tor");
   const host = data.snapshot?.socks ?? data.settings.socks_listen;
-  const status = manual && desktop
-    ? "Paused — direct, unprotected"
-    : paused ? "Paused" : applying
-    ? "Applying settings"
-    : stopping
-      ? "Disconnecting"
-      : connected
-        ? "Connected"
-        : connecting
-          ? "Connecting"
-          : "Disconnected";
+  const status =
+    transition === "pausing"
+      ? t("status.pausing")
+      : transition === "resuming"
+        ? t("status.resuming")
+        : manual
+          ? t(blocked ? "status.pausedBlocked" : "status.pausedDirect")
+          : paused
+            ? t(blocked ? "status.pausedBlocked" : "status.pausedDirect")
+            : applying
+              ? t("status.applying")
+              : stopping
+                ? t("status.disconnecting")
+                : connected
+                  ? t("status.connected")
+                  : connecting
+                    ? t("status.connecting")
+                    : t("status.disconnected");
   const [details, setDetails] = useState(false);
-  const action = manual ? "Resume or disconnect" : applying
-    ? "Applying…"
+  const action = manual ? t("status.tapResume") : applying
+    ? t("status.applying")
     : stopping
-      ? "Disconnecting…"
+      ? t("status.disconnecting")
       : connecting
-        ? "Cancel"
+        ? t("action.cancel")
         : connected
-          ? "Connection options"
-          : "Connect";
+          ? t("pause.options")
+          : t("action.connect");
   const toggle = options ? () => actions.current?.showModal() : active ? onStop : onStart;
   const choose = (action: () => void) => {
     actions.current?.close();
@@ -226,52 +300,48 @@ export function Dashboard({
       <dialog ref={actions} className="connection-options" aria-labelledby="connection-options-title"
         onClick={(event) => { if (event.target === event.currentTarget) actions.current?.close(); }}>
         <div>
-          <header><strong id="connection-options-title">Connection options</strong>
-            <button aria-label="Close" onClick={() => actions.current?.close()}>×</button>
+          <header><strong id="connection-options-title">{t("pause.options")}</strong>
+            <button aria-label={t("action.close")} onClick={() => actions.current?.close()}>×</button>
           </header>
-          <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause(manual ? "resume" : "pause"))}>
+          <button disabled={!!busy || settingsPending} onClick={() => choose(() => runPause(manual ? "resume" : "pause"))}>
             <Icon name={manual ? "play" : "pause"} size={20} />
-            <span>{manual ? "Resume" : "Pause"}<small>{manual
+            <span>{manual ? t("pause.resume") : t("pause.pause")}<small>{manual
               ? countdown
-                ? `Direct and unprotected now · auto-resumes in ${countdown} · tap to resume now`
-                : desktop
-                  ? "Direct and unprotected now · send traffic through the VPN again"
-                  : "Send traffic through the VPN again"
-              : desktop
-                ? "Go direct and unprotected, engine stays ready to resume"
-                : "Pause the VPN and keep the engine ready to resume"}</small></span>
+                ? t("pause.resumeIn", { time: countdown })
+                : t(blocked ? "pause.resumeBlocked" : "pause.resumeDirect")
+              : t(blocked ? "pause.goBlocked" : "pause.goDirect")}</small></span>
           </button>
-          {!manual && desktop && (
+          {!manual && (
             <button disabled={!!busy || settingsPending} onClick={() => choose(pause5)}>
               <Icon name="pause" size={20} />
-              <span>Pause 5 min<small>Direct and unprotected for 5 minutes, then resume automatically</small></span>
+              <span>{t("pause.five")}<small>{t(blocked ? "pause.fiveBlocked" : "pause.fiveDirect")}</small></span>
             </button>
           )}
-          {manual && desktop && !countdown && (
+          {manual && !countdown && (
             <button disabled={!!busy || settingsPending} onClick={() => choose(pause5)}>
               <Icon name="pause" size={20} />
-              <span>Resume in 5 min<small>Stay direct and unprotected, then resume automatically</small></span>
+              <span>{t("pause.resumeInFive")}<small>{t(blocked ? "pause.stayBlocked" : "pause.stayDirect")}</small></span>
             </button>
           )}
-          {manual && desktop && countdown && (
-            <button disabled={!!busy || settingsPending} onClick={() => choose(() => onPause("pause"))}>
+          {manual && countdown && (
+            <button disabled={!!busy || settingsPending} onClick={() => choose(() => runPause("pause"))}>
               <Icon name="pause" size={20} />
-              <span>Stay paused<small>Cancel auto-resume and stay direct and unprotected</small></span>
+              <span>{t("pause.stayPaused")}<small>{t(blocked ? "pause.cancelAutoBlocked" : "pause.cancelAutoDirect")}</small></span>
             </button>
           )}
           {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onReconnect)}>
-            <Icon name="refresh" size={20} /><span>Reconnect<small>Restart with your current settings</small></span>
+            <Icon name="refresh" size={20} /><span>{tr("Reconnect")}<small>{tr("Restart with your current settings")}</small></span>
           </button>}
           <button className="end-session" onClick={() => choose(onStop)}>
-            <Icon name="power" size={20} /><span>Disconnect<small>Stop the current session</small></span>
+            <Icon name="power" size={20} /><span>{t("action.disconnect")}<small>{tr("Stop the current session")}</small></span>
           </button>
           {!manual && <button disabled={!!busy || settingsPending} onClick={() => choose(onNewConnection)}>
-            <Icon name="route" size={20} /><span>New connection<small>Choose another route or server</small></span>
+            <Icon name="route" size={20} /><span>{tr("New connection")}<small>{tr("Choose another route or server")}</small></span>
           </button>}
         </div>
       </dialog>
       <header className="bar">
-        <button aria-label="Settings" onClick={onOpenSettings}>
+        <button aria-label={tr("Settings")} onClick={onOpenSettings}>
           <Icon name="menu" size={24} />
         </button>
         <span className="brand">Duru VPN</span>
@@ -283,10 +353,10 @@ export function Dashboard({
           onClick={toggle}
         >
           <span>
-            {(connecting && !paused) || stopping || applying ? (
+            {transition || (connecting && !paused) || stopping || applying ? (
               <Spinner size={16} />
             ) : (
-              <Icon name={manual ? "play" : connected ? "shield" : "chevronRight"} size={17} />
+              <Icon name={manual ? "play" : connected ? "shield" : "power"} size={17} />
             )}
           </span>
         </button>
@@ -294,42 +364,63 @@ export function Dashboard({
       <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
         <strong aria-live="polite">{status}</strong>
         <span>
-          {manual
-            ? desktop
-              ? countdown
-                ? `Direct and unprotected · resumes in ${countdown} · tap to resume or disconnect`
-                : "Direct and unprotected · tap to resume or disconnect"
-              : "Paused · Tap to resume or disconnect"
-            : connected
-            ? (location ? flag(location.country) + " " : "") +
-              route +
-              " · " +
-              formatUptime(t, data.snapshot?.started_at)
-            : paused ? "Waiting for internet · Cancel" : connecting
-              ? (info.blocked
-                  ? "Taking longer than usual"
-                  : automatic
-                    ? "Testing routes"
-                    : route) + " · Cancel"
-              : settingsPending
-                ? "Applying settings…"
-                : "Tap to connect"}
+          {transition === "pausing"
+            ? t(blocked ? "status.pausingBlocked" : "status.pausingDirect")
+            : transition === "resuming"
+              ? t("status.resuming")
+              : manual
+                ? countdown
+                  ? t(blocked ? "status.blockedResumes" : "status.directResumes", { time: countdown })
+                  : t(blocked ? "status.blockedTap" : "status.directTap")
+                : connected
+                  ? (location ? flag(location.country) + " " : "") +
+                    route +
+                    " · " +
+                    uptime
+                  : paused ? tr("Waiting for internet · Cancel") : connecting
+                    ? info.blocked
+                      ? tr("Taking longer than usual · Cancel")
+                      : automatic
+                        ? tr("Testing routes · Cancel")
+                        : tr("{route} · Cancel", { route })
+                    : settingsPending
+                      ? t("settings.applying")
+                      : t("status.tapConnect")}
         </span>
       </button>
-      {manual && desktop && (
-        <Notice title="Paused — direct internet">
-          {PAUSE_DIRECT_WARNING}
+      {manual && (
+        <Notice title={t(blocked ? "pause.noticeBlocked" : "pause.noticeDirect")}>
+          {t(blocked ? "pause.warningBlocked" : "pause.warningDirect")}
           {countdown
-            ? ` The VPN resumes automatically in ${countdown}; Resume or Disconnect cancels that.`
-            : " Resume when you want protection again."}
-          {" "}Open connections were closed so apps reconnect directly.
+            ? " " + t("pause.autoResume", { time: countdown })
+            : " " + t("pause.resumeWhen")}
+          {!blocked && " " + t("pause.connectionsClosed")}
         </Notice>
       )}
-      {pauseError && (
-        <Notice title="Pause needs attention">{pauseError}</Notice>
+      {!onboarded && (
+        <section className="onboarding" aria-label={t("onboard.title")}>
+          <strong>{t("onboard.title")}</strong>
+          <p>{t("onboard.auto")}</p>
+          <p>{data.mobile
+            ? t("onboard.systemVpn")
+            : data.settings.tun_enabled
+              ? t("onboard.systemTunnel")
+              : t("onboard.localProxy")}</p>
+          {!data.mobile && !data.settings.tun_enabled && (
+            <p>{t("onboard.systemTunnel")}</p>
+          )}
+          <div className="onboarding-actions">
+            <button className="btn btn-primary" onClick={dismissOnboarding}>
+              {t("onboard.gotIt")}
+            </button>
+            <button className="btn btn-quiet" onClick={() => { dismissOnboarding(); onOpenSettings(); }}>
+              {t("onboard.openMode")}
+            </button>
+          </div>
+        </section>
       )}
       {data.error && (
-        <Notice title="Connection needs attention">{data.error}</Notice>
+        <Notice title={tr("Connection needs attention")}>{data.error}</Notice>
       )}
       <Traffic
         rotate={rotate && visible}
@@ -349,14 +440,15 @@ export function Dashboard({
           {exitError}
         </p>
       )}
-      <h2>Connection</h2>
+      <h2>{tr("Connection")}</h2>
       <button className="line" onClick={onOpenSettings}>
         <i>
           <Icon name="route" size={20} />
         </i>
         <div>
-          <strong>{automatic ? "Automatic" : route}</strong>
-          <small>{mode} · Connection Mode</small>
+          <strong>{automatic ? tr("Automatic") : route}</strong>
+          <small>{tr("{mode} · Connection Mode", { mode: mode === "Local proxy" ? tr("Local proxy") : tr("System VPN") })}</small>
+          <small>{t(mode === "Local proxy" ? "coverage.localProxy" : "coverage.system")}</small>
         </div>
         <Icon name="chevronRight" size={17} />
       </button>
@@ -366,7 +458,7 @@ export function Dashboard({
           disabled={applying}
           onClick={() => onMode("auto")}
         >
-          Use Auto
+          {tr("Use Auto")}
         </button>
       )}
       <button
@@ -377,26 +469,26 @@ export function Dashboard({
         <i>
           <Icon name="shield" size={19} />
         </i>
-        Connection details
+        {tr("Connection details")}
         <span>
           {connected && location
             ? country(location.country)
             : connected && exit
               ? exit.ip
-              : mode}
+              : mode === "Local proxy" ? tr("Local proxy") : tr("System VPN")}
         </span>
         <Icon name={details ? "chevronDown" : "chevronRight"} size={17} />
       </button>
       {connected && location && (
         <div className="line exit-ip">
           <div>
-            <strong>Exit IP</strong>
+            <strong>{tr("Exit IP")}</strong>
             <small>{country(location.country)} · Cloudflare</small>
           </div>
           <span>{location.ip}</span>
           <CopyButton
             value={location.ip}
-            label="Copy exit IP"
+            label={tr("Copy exit IP")}
             onResult={onCopied}
           />
         </div>
@@ -406,7 +498,7 @@ export function Dashboard({
           SOCKS5<span>{host}</span>
           <CopyButton
             value={host}
-            label="Copy proxy address"
+            label={tr("Copy proxy address")}
             onResult={onCopied}
           />
         </div>
@@ -415,12 +507,12 @@ export function Dashboard({
         <i>
           <Icon name="terminal" size={18} />
         </i>
-        View Logs
+        {tr("View Logs")}
         <span />
         <Icon name="chevronRight" size={17} />
       </button>
       <footer>
-        {data.demo ? "Browser preview" : "Duru VPN " + data.version} · {mode}
+        {data.demo ? tr("Browser preview") : "Duru VPN " + data.version} · {mode === "Local proxy" ? tr("Local proxy") : tr("System VPN")}
       </footer>
     </div>
   );

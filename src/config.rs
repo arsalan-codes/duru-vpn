@@ -257,6 +257,11 @@ pub struct EngineConfig {
     pub psiphon_aggressive: bool,
     /// Optional override for the Duru VPN Psiphon sidecar.
     pub psiphon_binary: Option<PathBuf>,
+    /// Preferred Lantern exit country (ISO 3166-1 alpha-2, e.g. "DE").
+    /// Empty/absent means Smart Location. Lantern decides which
+    /// countries an account is offered, so an unavailable choice
+    /// falls back to Smart Location at connect time.
+    pub lantern_country: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -281,6 +286,7 @@ impl Default for EngineConfig {
             psiphon_protocol: "auto".into(),
             psiphon_aggressive: false,
             psiphon_binary: None,
+            lantern_country: None,
         }
     }
 }
@@ -1012,6 +1018,13 @@ impl Config {
             .aether_binary
             .take()
             .filter(|path| !path.as_os_str().is_empty());
+        self.engine.lantern_country = clean_opt(self.engine.lantern_country.take())
+            .map(|code| code.trim().to_ascii_uppercase());
+        if let Some(code) = &self.engine.lantern_country {
+            if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_uppercase()) {
+                bail!("engine.lantern_country must be a two-letter country code such as DE");
+            }
+        }
         if self.status.interval_s == 0 {
             bail!("status.interval_s must be at least 1");
         }
@@ -1329,6 +1342,24 @@ bypass_apps = [" com.example.app ", "", "com.example.app", "org.mozilla.firefox"
         let mut cfg: Config = toml::from_str("[tor]\nexit_country = \"\"\n").unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.tor.exit_country, None);
+    }
+
+    #[test]
+    fn lantern_country_is_validated_and_normalized() {
+        let mut cfg: Config =
+            toml::from_str("[engine]\nbackend = \"lantern\"\nlantern_country = \" de \"\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.engine.lantern_country.as_deref(), Some("DE"));
+
+        let mut cfg: Config =
+            toml::from_str("[engine]\nbackend = \"lantern\"\nlantern_country = \"deu\"\n").unwrap();
+        assert!(cfg.validate().is_err());
+
+        // Absent or empty means Smart Location.
+        let mut cfg: Config =
+            toml::from_str("[engine]\nbackend = \"lantern\"\nlantern_country = \"\"\n").unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.engine.lantern_country, None);
     }
 
     #[test]

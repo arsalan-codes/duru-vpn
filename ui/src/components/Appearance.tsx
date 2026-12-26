@@ -3,30 +3,13 @@ import { Switch } from "./ui";
 import { native } from "../bridge";
 import { saveSounds, soundsEnabled } from "../sounds";
 import { Icon } from "../icons";
+import { translate as t, tr, type Language } from "../i18n";
 import {
   resolveTheme,
   themeLabel,
   type ThemeMode,
   type ResolvedTheme,
 } from "../theme";
-
-const OPTIONS: { mode: ThemeMode; label: string; description: string }[] = [
-  {
-    mode: "light",
-    label: "Speedify Light",
-    description: "Crisp white cards, soft ice-blue surfaces and azure accents.",
-  },
-  {
-    mode: "dark",
-    label: "Speedify Dark",
-    description: "Deep navy panels with glowing blue-to-cyan highlights.",
-  },
-  {
-    mode: "system",
-    label: "Follow system",
-    description: "Switch automatically with your device appearance.",
-  },
-];
 
 function Preview({ mode }: { mode: ThemeMode }) {
   if (mode === "system") {
@@ -75,11 +58,15 @@ export function AppearancePanel({
   mobile,
   sounds,
   onChange,
+  language,
+  onLanguage,
 }: {
   theme: ThemeMode;
   mobile: boolean;
   sounds?: boolean;
   onChange: (mode: ThemeMode) => void;
+  language: Language;
+  onLanguage: (language: Language) => void;
 }) {
   const [enabled, setEnabled] = useState(() => mobile ? sounds ?? true : soundsEnabled());
   const [saving, setSaving] = useState(false);
@@ -92,24 +79,59 @@ export function AppearancePanel({
       else saveSounds(value);
       setEnabled(value);
     } catch {
-      setError("Could not save your sound preference.");
+      setError(tr("Could not save your sound preference."));
     } finally { setSaving(false); }
   }
   const resolved: ResolvedTheme = resolveTheme(theme);
+  const OPTIONS: { mode: ThemeMode; label: string; description: string }[] = [
+    {
+      mode: "light",
+      label: tr("Speedify Light"),
+      description: tr("Crisp white cards, soft ice-blue surfaces and azure accents."),
+    },
+    {
+      mode: "dark",
+      label: tr("Speedify Dark"),
+      description: tr("Deep navy panels with glowing blue-to-cyan highlights."),
+    },
+    {
+      mode: "system",
+      label: tr("Follow system"),
+      description: tr("Switch automatically with your device appearance."),
+    },
+  ];
   return (
     <section className="card form-card services appearance-panel">
       <div className="appearance-head">
-        <h2>Theme &amp; appearance</h2>
+        <h2>{tr("Theme & appearance")}</h2>
         <p className="hint">
-          Changes apply immediately on this device.
+          {tr("Changes apply immediately on this device.")}
         </p>
       </div>
       <div className="preference-row">
-        <div><strong>Connection sounds</strong><small>Play a short chime on connect and disconnect.</small></div>
-        <Switch label="Connection sounds" checked={enabled} disabled={saving} onChange={toggleSound}/>
+        <div><strong>{tr("Connection sounds")}</strong><small>{tr("Play a short chime on connect and disconnect.")}</small></div>
+        <Switch label={tr("Connection sounds")} checked={enabled} disabled={saving} onChange={toggleSound}/>
       </div>
       {error && <p className="field-error" role="alert">{error}</p>}
-      <div className="theme-options" role="radiogroup" aria-label="Application theme">
+      <div className="preference-row">
+        <div><strong>{t("language.title")}</strong><small>{t("language.note")}</small></div>
+        <div className="language-options" role="radiogroup" aria-label={t("language.title")}>
+          {(["en", "fa"] as const).map((option) => (
+            <button
+              key={option}
+              type="button"
+              role="radio"
+              aria-checked={language === option}
+              aria-pressed={language === option}
+              data-active={language === option || undefined}
+              onClick={() => onLanguage(option)}
+            >
+              {t(option === "fa" ? "language.fa" : "language.en")}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="theme-options" role="radiogroup" aria-label={tr("Application theme")}>
         {OPTIONS.map((option) => {
           const active = theme === option.mode;
           return (
@@ -130,7 +152,7 @@ export function AppearancePanel({
                   {active && (
                     <span className="theme-active">
                       <Icon name="check" size={12} />
-                      Active
+                      {tr("Active")}
                     </span>
                   )}
                 </strong>
@@ -142,20 +164,20 @@ export function AppearancePanel({
       </div>
       <div className="theme-palette-card">
         <div>
-          <strong>Speedify palette</strong>
+          <strong>{tr("Speedify palette")}</strong>
           <small>
             {theme === "system"
-              ? `Following system · currently ${themeLabel(resolved)}`
-              : `${themeLabel(theme)} theme active`}
-            {" · "}dashboard, settings, logs, updater and notifications follow
-            the selected theme.
+              ? tr("Following system · currently {theme}", { theme: tr(themeLabel(resolved)) })
+              : tr("{theme} theme active", { theme: tr(themeLabel(theme)) })}
+            {" · "}
+            {tr("dashboard, settings, logs, updater and notifications follow the selected theme.")}
           </small>
         </div>
         <div className="theme-swatches" aria-hidden="true">
-          <span style={{ background: "#0a8cff" }} title="Azure" />
-          <span style={{ background: "#00c2ff" }} title="Cyan" />
-          <span style={{ background: "#10c9a6" }} title="Teal" />
-          <span style={{ background: "#06162a" }} title="Navy" />
+          <span style={{ background: "#0a8cff" }} title={tr("Azure")} />
+          <span style={{ background: "#00c2ff" }} title={tr("Cyan")} />
+          <span style={{ background: "#10c9a6" }} title={tr("Teal")} />
+          <span style={{ background: "#06162a" }} title={tr("Navy")} />
         </div>
       </div>
     </section>

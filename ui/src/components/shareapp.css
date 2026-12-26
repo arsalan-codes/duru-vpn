@@ -39,7 +39,7 @@
 }
 .share-app-qr-card span {
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.45;
 }
 .share-app-link-row {
@@ -55,7 +55,7 @@
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   color: var(--text);
 }
 .share-app-actions {
@@ -76,6 +76,6 @@
   flex-direction: column;
   gap: 6px;
   color: var(--text-dim);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.55;
 }

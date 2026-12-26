@@ -341,6 +341,8 @@ struct Settings {
     aether_peer: Option<String>,
     #[serde(default)]
     aether_exit_loc: Option<String>,
+    #[serde(default)]
+    lantern_country: Option<String>,
 }
 
 fn default_psiphon_protocol() -> String { "auto".into() }
@@ -451,6 +453,7 @@ impl Default for Settings {
             aether_quick_reconnect: true,
             aether_peer: None,
             aether_exit_loc: None,
+            lantern_country: None,
         }
     }
 }
@@ -821,6 +824,12 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
+        settings.lantern_country = engine
+            .get("lantern_country")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|value| value.len() == 2 && value.bytes().all(|c| c.is_ascii_alphabetic()))
+            .map(|value| value.to_ascii_uppercase());
     }
 
     if let Some(tun) = root.get("tun") {
@@ -1787,6 +1796,20 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
                 engine.remove("aether_exit_loc");
             }
         }
+        // Smart Location is the absence of the key, like the other
+        // optional engine choices.
+        let lantern_country = settings
+            .lantern_country
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| value.len() == 2 && value.bytes().all(|c| c.is_ascii_alphabetic()))
+            .map(|value| value.to_ascii_uppercase());
+        match lantern_country {
+            Some(code) => engine["lantern_country"] = value(code),
+            None => {
+                engine.remove("lantern_country");
+            }
+        }
 
         let tun = ensure_table(&mut document, "tun")?;
         tun["enabled"] = value(settings.tun_enabled);
@@ -2518,6 +2541,39 @@ fn import_proton_profile(profile: String) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Countries Lantern offered on the last connection, cached by the
+/// sidecar in `<data_dir>/lantern/locations.json` (country and city
+/// only, no server tags). Empty until Lantern has connected once.
+#[tauri::command(async)]
+fn lantern_locations() -> Result<serde_json::Value, String> {
+    let cfg = load_engine_config()?;
+    let path = cfg.paths.data_dir.join("lantern").join("locations.json");
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Ok(serde_json::json!([]));
+    };
+    // A torn or stale cache must never break the picker: only
+    // well-formed two-letter entries reach the UI.
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!([]));
+    let entries: Vec<serde_json::Value> = parsed
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| {
+                    item.get("country_code")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|code| {
+                            code.len() == 2 && code.bytes().all(|c| c.is_ascii_uppercase())
+                        })
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(serde_json::Value::Array(entries))
+}
+
 #[tauri::command(async)]
 fn psiphon_profile_ready() -> Result<bool, String> {
     let config = load_engine_config()?;
@@ -2754,6 +2810,7 @@ pub fn run() {
             tools::exit_location,
             import_proton_profile,
             psiphon_profile_ready,
+            lantern_locations,
             import_psiphon_profile,
             vpn_start,
             vpn_stop,
@@ -2888,6 +2945,7 @@ mod tests {
             aether_quick_reconnect: false,
             aether_peer: Some("162.159.192.1:2408".to_owned()),
             aether_exit_loc: Some("!IR,RU".to_owned()),
+            lantern_country: Some("de".to_owned()),
         };
 
         write_settings(&path, &settings).unwrap();
@@ -2952,16 +3010,21 @@ mod tests {
         assert!(!read.aether_quick_reconnect);
         assert_eq!(read.aether_peer.as_deref(), Some("162.159.192.1:2408"));
         assert_eq!(read.aether_exit_loc.as_deref(), Some("!IR,RU"));
+        // Stored normalized; clearing it removes the key (Smart).
+        assert_eq!(read.lantern_country.as_deref(), Some("DE"));
+        assert_eq!(parsed["engine"]["lantern_country"].as_str(), Some("DE"));
 
         // Saving with no custom lines or selection removes those keys.
         let mut cleared = read.clone();
         cleared.bridge_lines.clear();
         cleared.bridges_selected = None;
+        cleared.lantern_country = None;
         write_settings(&path, &cleared).unwrap();
         let parsed: toml::Value =
             toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(parsed["tor"].get("bridges").is_none());
         assert!(parsed["bridges"].get("selected").is_none());
+        assert!(parsed["engine"].get("lantern_country").is_none());
 
         let valid = fs::read_to_string(&path).unwrap();
         cleared.socks_listen = "0.0.0.0:19050".to_owned();

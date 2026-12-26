@@ -1,3 +1,4 @@
+import { tr } from "./i18n.ts";
 import type { Platform, Snapshot } from "./types";
 
 /**
@@ -112,40 +113,40 @@ export function updateCopy(platform: Platform): {
 } {
   if (platform === "android") {
     return {
-      installing: "Opening the Android installer",
-      done: "Installer opened",
-      hint: "Android will ask you to approve the APK.",
-      action: "Download and install",
-      finished: "Follow the Android installer to finish the update.",
+      installing: tr("Opening the Android installer"),
+      done: tr("Installer opened"),
+      hint: tr("Android will ask you to approve the APK."),
+      action: tr("Download and install"),
+      finished: tr("Follow the Android installer to finish the update."),
     };
   }
   if (platform === "windows") {
     return {
-      installing: "Preparing the portable ZIP",
-      done: "Update downloaded",
-      hint: "Windows updates ship as a portable ZIP: download it, disconnect, then extract it over your current Duru VPN folder.",
-      action: "Download portable ZIP",
+      installing: tr("Preparing the portable ZIP"),
+      done: tr("Update downloaded"),
+      hint: tr("Windows updates ship as a portable ZIP: download it, disconnect, then extract it over your current Duru VPN folder."),
+      action: tr("Download portable ZIP"),
       finished:
-        "Extract the downloaded ZIP over your current Duru VPN folder, then restart Duru VPN.",
+        tr("Extract the downloaded ZIP over your current Duru VPN folder, then restart Duru VPN."),
     };
   }
   return {
-    installing: "Installing with pacman",
-    done: "Update installed",
-    hint: "In-app install requires Arch Linux, polkit and administrator approval. On other distributions, download the package or archive from the Releases page instead.",
-    action: "Download and install",
-    finished: "Installed. Restart Duru VPN to use the new version.",
+    installing: tr("Installing with pacman"),
+    done: tr("Update installed"),
+    hint: tr("In-app install requires Arch Linux, polkit and administrator approval. On other distributions, download the package or archive from the Releases page instead."),
+    action: tr("Download and install"),
+    finished: tr("Installed. Restart Duru VPN to use the new version."),
   };
 }
 
 /** Loss tab explanation when the current exit cannot carry UDP probes. */
 export function lossUnavailableMessage(exitEngine: string | undefined): string {
   if (!exitEngine || exitEngine === "auto") {
-    return "UDP loss testing needs an Aether or Proton exit. Auto is not on one right now — connect, or choose Aether or Proton VPN in Connection Mode.";
+    return tr("UDP loss testing needs an Aether or Proton exit. Auto is not on one right now — connect, or choose Aether or Proton VPN in Connection Mode.");
   }
   const label =
     exitEngine === "proton"
       ? "Proton VPN"
       : exitEngine.charAt(0).toUpperCase() + exitEngine.slice(1);
-  return `UDP loss testing needs an Aether or Proton exit; ${label} does not carry the UDP probes. Choose Aether or Proton VPN in Connection Mode to run it.`;
+  return tr("UDP loss testing needs an Aether or Proton exit; {label} does not carry the UDP probes. Choose Aether or Proton VPN in Connection Mode to run it.", { label });
 }

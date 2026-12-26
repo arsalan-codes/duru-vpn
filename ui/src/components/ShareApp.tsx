@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import { copyText } from "../format";
 import { Icon } from "../icons";
 import { LATEST_RELEASE_URL, SHARE_APP_URL } from "../shareapp";
+import { tr } from "../i18n";
 import { CopyButton } from "./ui";
 import "./shareapp.css";
 
@@ -48,7 +49,7 @@ export function ShareAppPanel({
   async function share() {
     const payload = {
       title: "Duru VPN",
-      text: "Download the latest Duru VPN for your phone:",
+      text: tr("Download the latest Duru VPN for your phone:"),
       url: SHARE_APP_URL,
     };
     try {
@@ -65,21 +66,19 @@ export function ShareAppPanel({
       onCopied(ok);
       setShareNote(
         ok
-          ? "Share sheet unavailable here, so the link was copied instead."
-          : "Could not share or copy here; use the copy button next to the link.",
+          ? tr("Share sheet unavailable here, so the link was copied instead.")
+          : tr("Could not share or copy here; use the copy button next to the link."),
       );
     }
   }
 
   return (
-    <section className="card form-card share-app" aria-label="Share Duru VPN">
+    <section className="card form-card share-app" aria-label={tr("Share Duru VPN")}>
       <div className="card-head">
         <div>
-          <h2>Share Duru VPN</h2>
+          <h2>{tr("Share Duru VPN")}</h2>
           <p>
-            Let a friend scan this code to download the latest version for
-            their own phone. The page picks the right APK for their device
-            architecture, so the code stays correct for every future release.
+            {tr("Let a friend scan this code to download the latest version for their own phone. The page picks the right APK for their device architecture, so the code stays correct for every future release.")}
           </p>
         </div>
         <span className="card-icon">
@@ -92,23 +91,23 @@ export function ShareAppPanel({
           <img
             className="share-app-qr"
             src={qr}
-            alt={`QR code linking to ${SHARE_APP_URL}`}
+            alt={tr("QR code linking to {url}", { url: SHARE_APP_URL })}
           />
         ) : (
           <div className="share-app-qr-placeholder" aria-hidden="true">
             <Icon name="share" size={28} />
           </div>
         )}
-        <strong>Scan to download Duru VPN</strong>
+        <strong>{tr("Scan to download Duru VPN")}</strong>
         <span>
-          Latest release, matched to the scanning phone
-          {version ? ` · you run ${version}` : ""}
+          {version
+            ? tr("Latest release, matched to the scanning phone · you run {version}", { version })
+            : tr("Latest release, matched to the scanning phone")}
         </span>
       </div>
       {qrError && (
         <p className="field-error" role="alert">
-          The QR code could not be generated here; share the link below
-          instead.
+          {tr("The QR code could not be generated here; share the link below instead.")}
         </p>
       )}
 
@@ -116,7 +115,7 @@ export function ShareAppPanel({
         <code dir="ltr">{SHARE_APP_URL}</code>
         <CopyButton
           value={SHARE_APP_URL}
-          label="Copy download link"
+          label={tr("Copy download link")}
           onResult={onCopied}
         />
       </div>
@@ -124,7 +123,7 @@ export function ShareAppPanel({
       <div className="share-app-actions">
         <button type="button" className="btn btn-primary" onClick={() => void share()}>
           <Icon name="share" size={15} />
-          Share link
+          {tr("Share link")}
         </button>
         <a
           className="btn btn-ghost"
@@ -133,25 +132,20 @@ export function ShareAppPanel({
           rel="noreferrer"
         >
           <Icon name="external" size={15} />
-          Latest release on GitHub
+          {tr("Latest release on GitHub")}
         </a>
       </div>
       {shareNote && <p className="hint">{shareNote}</p>}
 
       <ul className="share-app-notes">
         <li>
-          The code contains only the public download link — no account, no
-          settings, nothing about you.
+          {tr("The code contains only the public download link — no account, no settings, nothing about you.")}
         </li>
         <li>
-          Downloads come straight from the official GitHub release, with
-          sizes and SHA256 checksums shown on the page.
+          {tr("Downloads come straight from the official GitHub release, with sizes and SHA256 checksums shown on the page.")}
         </li>
         <li>
-          Android will warn about installing an app from outside the Play
-          Store and ask your friend to allow installs from their browser.
-          That is expected for a direct APK; they can turn the permission
-          back off afterwards.
+          {tr("Android will warn about installing an app from outside the Play Store and ask your friend to allow installs from their browser. That is expected for a direct APK; they can turn the permission back off afterwards.")}
         </li>
       </ul>
     </section>

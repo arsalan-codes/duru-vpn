@@ -5,11 +5,18 @@ import { backend, closeWindow, deferWindowClose, isTauri } from "./bridge";
 
 import { useAutomaticFeedback } from "./components/Services";
 import { Titlebar } from "./components/Titlebar";
+import { UpdateNotice } from "./components/UpdateNotice";
 import { Spinner, Toast } from "./components/ui";
 import { engineInfo, errorText, parseListen } from "./format";
 import { sameSettingsExceptShare } from "./pairshare";
 import { Icon } from "./icons";
-import { translate as t } from "./i18n";
+import {
+  applyLanguage,
+  storedLanguage,
+  translate as t,
+  tr,
+  type Language,
+} from "./i18n";
 import {
   applyTheme,
   saveTheme,
@@ -49,6 +56,11 @@ export default function App() {
   const [dirty, setDirty] = useState(false);
   const [rotate, setRotate] = useState(() => readPreference("rotation"));
   const [theme, setTheme] = useState<ThemeMode>(() => storedTheme());
+  const [language, setLanguage] = useState<Language>(() => storedLanguage());
+
+  useEffect(() => {
+    applyLanguage(language);
+  }, [language]);
 
   useEffect(() => {
     applyTheme(theme);
@@ -175,15 +187,22 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  async function controlVpn(action: "pause" | "resume") {
+  async function controlVpn(
+    action: "pause" | "pause5" | "resume",
+  ): Promise<boolean> {
     stateEpoch.current++;
     try {
       if (action === "pause") await backend.pauseVpn();
+      else if (action === "pause5") await backend.pauseVpn5Min();
       else await backend.resumeVpn();
+      return true;
     } catch (error) {
       showToast("error", errorText(error));
+      return false;
     } finally {
       stateEpoch.current++;
+      // Refresh immediately: after Pause 5 min the UI must not keep
+      // saying "Connected" until the next poll.
       await refresh();
     }
   }
@@ -276,7 +295,7 @@ export default function App() {
           result.is_tor ? t("toast.exitOk") : t("toast.exitBad"),
         );
       } else {
-        showToast("ok", backendKind === "aether" ? t("toast.exitWarpOk") : "Exit check passed.");
+        showToast("ok", backendKind === "aether" ? t("toast.exitWarpOk") : tr("Exit check passed."));
       }
     } catch (error) {
       if (actionSeq.current !== seq) return;
@@ -311,13 +330,13 @@ export default function App() {
   const listen = draft && parseListen(draft.socks_listen);
   const validation = listen && (
     data?.mobile && draft?.bypass_enabled && draft.bypass_mode === "only" && !draft.bypass_apps.length
-      ? "Select at least one app in Only selected mode."
+      ? tr("Select at least one app in Only selected mode.")
       : !listen.ok
-      ? "Enter a valid listening address and port."
+      ? tr("Enter a valid listening address and port.")
       : (draft?.backend === "aether" && !listen.loopback)
-        ? "Aether requires a loopback listening address."
+        ? tr("Aether requires a loopback listening address.")
         : (draft && ["proton","chain","psiphon","subscription","lantern","xray","sing-box"].includes(draft.backend) && !["127.0.0.1", "localhost"].includes(listen.host))
-          ? "This mode requires the SOCKS listener on 127.0.0.1."
+          ? tr("This mode requires the SOCKS listener on 127.0.0.1.")
           : null
   );
 
@@ -352,7 +371,7 @@ export default function App() {
           setDirty(false);
         }
         if (current?.trafficPaused) {
-          showToast("info", "Settings saved for the next connection. The paused tunnel is unchanged.");
+          showToast("info", tr("Settings saved for the next connection. The paused tunnel is unchanged."));
         } else if (restart || (connectRevision.current === revision && draftRevision.current === revision && current?.engine !== "external")) {
           setExit(null);
           setExitError(null);
@@ -361,10 +380,10 @@ export default function App() {
             await backend.startEngine();
             if (connectRevision.current === revision) setPage("dashboard");
           } catch (error) {
-            showToast("error", `Settings saved. Reconnect failed. ${errorText(error)}`);
+            showToast("error", tr("Settings saved. Reconnect failed. {error}", { error: errorText(error) }));
           }
         } else if (current?.engine === "external") {
-          showToast("info", "Settings saved. Restart the external engine to apply them.");
+          showToast("info", tr("Settings saved. Restart the external engine to apply them."));
         }
         stateEpoch.current++;
         await refresh();
@@ -483,7 +502,7 @@ export default function App() {
       <div className="app-body">
         <main className="main">
           {page === "logs" && <header className="bar">
-            <button onClick={()=>setPage("dashboard")}>Done</button><strong>Logs</strong>
+            <button onClick={()=>setPage("dashboard")}>{t("action.done")}</button><strong>{tr("Logs")}</strong>
           </header>}
           <div
             className={`page-body${page === "logs" ? " page-body-logs" : ""}`}
@@ -534,6 +553,8 @@ export default function App() {
                 } }}
                 theme={theme}
                 onTheme={changeTheme}
+                language={language}
+                onLanguage={setLanguage}
               />
             )}
             {page === "logs" && (
@@ -547,6 +568,8 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      <UpdateNotice version={data.version} demo={data.demo} />
 
       {toast && (
         <div className="toast-wrap" key={toast.id}>

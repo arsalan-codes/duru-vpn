@@ -38,7 +38,7 @@ try {
     $global:LASTEXITCODE = 0
     $cmdDir = Join-Path $src 'cmd\duru'
     New-Item -ItemType Directory $cmdDir | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot 'main.go'), (Join-Path $PSScriptRoot 'umask_unix.go'), (Join-Path $PSScriptRoot 'umask_windows.go') $cmdDir
+    Copy-Item (Join-Path $PSScriptRoot 'main.go'), (Join-Path $PSScriptRoot 'location.go'), (Join-Path $PSScriptRoot 'umask_unix.go'), (Join-Path $PSScriptRoot 'umask_windows.go') $cmdDir
     # Report the real app version to Lantern instead of upstream's "dev".
     $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value

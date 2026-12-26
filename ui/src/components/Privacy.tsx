@@ -5,7 +5,9 @@ import { native } from "../bridge";
 import { Icon } from "../icons";
 import { Switch } from "./ui";
 import { dnsName, resolvers, validResolver } from "../privacy";
+import { killSwitchLabel } from "../uiux";
 import type { Settings, UiState } from "../types";
+import { tr } from "../i18n";
 import "./privacy.css";
 
 type Patch = (settings: Partial<Settings>) => void;
@@ -24,21 +26,21 @@ function Options({ enabled, recommended, change }: {
   enabled: boolean; recommended?: boolean; change: (enabled: boolean) => void;
 }) {
   return <div className="privacy-options">
-    <Choice label={recommended ? "On (Recommended)" : "On"} selected={enabled} choose={() => !enabled && change(true)} />
-    <Choice label="Off" selected={!enabled} choose={() => enabled && change(false)} />
+    <Choice label={recommended ? tr("On (Recommended)") : tr("On")} selected={enabled} choose={() => !enabled && change(true)} />
+    <Choice label={tr("Off")} selected={!enabled} choose={() => enabled && change(false)} />
   </div>;
 }
 
 export function BypassSwitch({ settings, patch }: { settings: Settings; patch: Patch }) {
   return <>
     <div className="line">
-      <div>Bypass</div>
-      <Switch label="Bypass" checked={settings.bypass_enabled}
+      <div>{tr("Bypass")}</div>
+      <Switch label={tr("Bypass")} checked={settings.bypass_enabled}
         onChange={bypass_enabled => patch({ bypass_enabled })} />
     </div>
     <p className="privacy-note">{settings.bypass_enabled
-      ? "Direct connections can reveal your IP. Only exclude services you trust."
-      : "All split routes are off. Your selection is saved for later."}</p>
+      ? tr("Direct connections can reveal your IP. Only exclude services you trust.")
+      : tr("All split routes are off. Your selection is saved for later.")}</p>
   </>;
 }
 
@@ -63,46 +65,52 @@ function DnsPanel({ draft, patch }: {draft: Settings; patch: Patch}) {
   return <>
     <div className="privacy-options">
       {resolvers.map(({ name: label, ip, detail }) => <Choice key={label}
-        label={ip ? label : "Auto (Recommended)"}
-        detail={ip ? ip + " · " + detail : detail}
+        label={ip ? label : tr("Auto (Recommended)")}
+        detail={ip ? ip + " · " + tr(detail) : tr(detail)}
         selected={label === name} choose={() => select(ip)} />)}
-      <Choice label="Custom" detail="Use a DNS server by IP address" selected={name === "Custom"}
+      <Choice label={tr("Custom")} detail={tr("Use a DNS server by IP address")} selected={name === "Custom"}
         choose={() => setCustom(true)} />
       {custom && <div className="resolver-input">
-        <label htmlFor="resolver">DNS server IPv4 address</label>
+        <label htmlFor="resolver">{tr("DNS server IPv4 address")}</label>
         <input id="resolver" className="input mono" inputMode="decimal" autoComplete="off"
-          placeholder="e.g. 1.0.0.1" maxLength={15} value={address} autoFocus
+          placeholder={tr("e.g. 1.0.0.1")} maxLength={15} value={address} autoFocus
           aria-invalid={!valid && !!address}
           onChange={e => setAddress(e.target.value)}
           onBlur={apply} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
-        {!valid && <small role="status">Enter a valid IPv4 address. {name} remains selected.</small>}
+        {!valid && <small role="status">{tr("Enter a valid IPv4 address. {name} remains selected.", { name: tr(name) })}</small>}
       </div>}
     </div>
-    <p className="privacy-note">A selected resolver receives standard DNS queries over TCP through the tunnel. It must accept TCP on port 53. If it is unreachable, choose Auto.</p>
-    <p className="privacy-note">Private DNS and apps with built-in encrypted DNS may use a different resolver.</p>
-    {name === "Direct" && <p className="privacy-note">Your configuration specifies direct DNS. Choose Auto to keep name resolution inside the route.</p>}
+    <p className="privacy-note">{tr("A selected resolver receives standard DNS queries over TCP through the tunnel. It must accept TCP on port 53. If it is unreachable, choose Auto.")}</p>
+    <p className="privacy-note">{tr("Private DNS and apps with built-in encrypted DNS may use a different resolver.")}</p>
+    {name === "Direct" && <p className="privacy-note">{tr("Your configuration specifies direct DNS. Choose Auto to keep name resolution inside the route.")}</p>}
   </>;
 }
 
 export function killState(data: UiState, draft: Settings) {
-  if (!data.mobile) return draft.tun_kill_switch ? "On" : "Off";
-  return data.lockdown == null ? "Check Android" : data.lockdown ? "On" : "Off";
+  // In Local proxy mode the desktop kill switch guards nothing, so it
+  // must not read as plain "On" in the settings list.
+  return killSwitchLabel({
+    mobile: data.mobile,
+    tunEnabled: draft.tun_enabled,
+    killSwitch: draft.tun_kill_switch,
+    lockdown: data.lockdown,
+  });
 }
 
 function AndroidLockdown({ data }: { data: UiState }) {
   const [error, setError] = useState("");
   return <>
     <div className="privacy-options">
-      <div className="line"><div>Block connections without VPN</div><span>{killState(data, data.settings)}</span></div>
+      <div className="line"><div>{tr("Block connections without VPN")}</div><span>{tr(killState(data, data.settings))}</span></div>
       <button className="line privacy-link" onClick={() => {
         setError("");
         void native("vpn_privacy", { action: "vpn" }).catch(err => setError(String(err)));
-      }}>Open Android VPN settings <Icon name="chevronRight" size={17}/></button>
+      }}>{tr("Open Android VPN settings")} <Icon name="chevronRight" size={17}/></button>
     </div>
     {error && <p role="alert" className="field-error">{error}</p>}
-    <p className="privacy-note">Open the gear next to Duru VPN. Enable Always-on VPN, then Block connections without VPN. To turn the kill switch off, disable blocking there.</p>
-    <p className="privacy-note">Android enforces this even if Duru VPN stops. Internet access may stay blocked until you connect manually, including after a reboot. Bypassed apps may also lose access.</p>
-    {data.lockdown == null && <p className="privacy-note">Connect on Android 10 or later to verify the system setting here. On older versions, check Android settings.</p>}
+    <p className="privacy-note">{tr("Open the gear next to Duru VPN. Enable Always-on VPN, then Block connections without VPN. To turn the kill switch off, disable blocking there.")}</p>
+    <p className="privacy-note">{tr("Android enforces this even if Duru VPN stops. Internet access may stay blocked until you connect manually, including after a reboot. Bypassed apps may also lose access.")}</p>
+    {data.lockdown == null && <p className="privacy-note">{tr("Connect on Android 10 or later to verify the system setting here. On older versions, check Android settings.")}</p>}
   </>;
 }
 
@@ -112,25 +120,27 @@ export function PrivacyPanel({ panel, draft, patch, data, rotation }: {
   return <section className="privacy-panel">
     {panel === 12 ? <>
       <Options enabled={rotation.enabled} change={rotation.change} />
-      <p className="privacy-note">Show the next available graph every 20 seconds while connected. Rotation pauses when you inspect a sample, open Bypass or leave the dashboard.</p>
-      <p className="privacy-note">Latency uses an HTTPS check through the tunnel. Loss appears after you run a UDP test.</p>
+      <p className="privacy-note">{tr("Show the next available graph every 20 seconds while connected. Rotation pauses when you inspect a sample, open Bypass or leave the dashboard.")}</p>
+      <p className="privacy-note">{tr("Latency uses an HTTPS check through the tunnel. Loss appears after you run a UDP test.")}</p>
     </> : <>
-      {!data.mobile && !draft.tun_enabled && <p className="privacy-note">Enable System Tunnel to apply these settings. Local proxy mode only covers apps that use the proxy.</p>}
+      {!data.mobile && !draft.tun_enabled && <p className="privacy-note">{tr("Enable System Tunnel to apply these settings. Local proxy mode only covers apps that use the proxy.")}</p>}
       {panel === 13 && <DnsPanel draft={draft} patch={patch}/>}
       {panel === 14 && <>
         <Options enabled={draft.ip_leak_protection} recommended change={ip_leak_protection => patch({ip_leak_protection})}/>
         <p className="privacy-note">{data.mobile
-          ? "Keep IPv4 and IPv6 inside the VPN and prevent apps from explicitly switching to a physical network. Off lets apps request a direct network."
-          : "Block DNS and IPv6 packets that escape the System Tunnel. Turning this off keeps the standard routing rules."}</p>
-        <p className="privacy-note">Explicit bypass rules still apply. Use Internet Kill Switch for additional protection.</p>
+          ? tr("Keep IPv4 and IPv6 inside the VPN and prevent apps from explicitly switching to a physical network. Off lets apps request a direct network.")
+          : tr("Block DNS and IPv6 packets that escape the System Tunnel. Turning this off keeps the standard routing rules.")}</p>
+        <p className="privacy-note">{tr("Explicit bypass rules still apply. Use Internet Kill Switch for additional protection.")}</p>
         {data.guarded != null && data.guarded !== draft.ip_leak_protection &&
-          <p className="privacy-note">Current tunnel protection is {data.guarded ? "on" : "off"}. Changes take effect on reconnect.</p>}
+          <p className="privacy-note">{data.guarded
+            ? tr("Current tunnel protection is on. Changes take effect on reconnect.")
+            : tr("Current tunnel protection is off. Changes take effect on reconnect.")}</p>}
       </>}
       {panel === 15 && (data.mobile ? <AndroidLockdown data={data}/> : <>
         <Options enabled={draft.tun_kill_switch} recommended change={tun_kill_switch => patch({tun_kill_switch})}/>
         <p className="privacy-note">{data.platform === "windows"
-          ? "Block traffic outside the Windows System Tunnel while it is up, including during route failures. Engine traffic, DHCP and configured bypass ranges and processes remain allowed. Disconnect removes the rules. System Tunnel requires administrator."
-          : "Block traffic outside the System Tunnel with nftables while its rules are installed, including during route failures. Engine traffic, DHCP and configured exclusions remain allowed. Disconnect removes the rules."}</p>
+          ? tr("Block traffic outside the Windows System Tunnel while it is up, including during route failures. Engine traffic, DHCP and configured bypass ranges and processes remain allowed. Disconnect removes the rules. System Tunnel requires administrator.")
+          : tr("Block traffic outside the System Tunnel with nftables while its rules are installed, including during route failures. Engine traffic, DHCP and configured exclusions remain allowed. Disconnect removes the rules.")}</p>
       </>)}
     </>}
   </section>;
@@ -147,22 +157,23 @@ export function ServiceList({ draft, patch, lockdown }: {
   const disabled = draft.tun_dns !== "virtual" || draft.bypass_mode === "only" || lockdown === true;
   return <section className="privacy-panel">
     <div className="resolver-input">
-      <input className="input" type="search" aria-label="Search services" placeholder="Search services or domains"
+      <input className="input" type="search" aria-label={tr("Search services")} placeholder={tr("Search services or domains")}
         value={query} onChange={event => setQuery(event.target.value)} />
     </div>
-    <p className="privacy-note">Selected domains and subdomains use direct DNS and web connections on TCP ports 80 and 443. This can reveal your IP. Shared IPs, QUIC and names hidden by encrypted DNS stay on the VPN.</p>
-    <p className="privacy-note" role="status">{disabled ? "Service bypass is inactive. " : ""}
-      Requires Android 10+, Auto DNS, Bypass selected mode and Android blocking off. Reconnect after changing Android blocking.</p>
+    <p className="privacy-note">{tr("Selected domains and subdomains use direct DNS and web connections on TCP ports 80 and 443. This can reveal your IP. Shared IPs, QUIC and names hidden by encrypted DNS stay on the VPN.")}</p>
+    <p className="privacy-note" role="status">{disabled
+      ? tr("Service bypass is inactive. Requires Android 10+, Auto DNS, Bypass selected mode and Android blocking off. Reconnect after changing Android blocking.")
+      : tr("Requires Android 10+, Auto DNS, Bypass selected mode and Android blocking off. Reconnect after changing Android blocking.")}</p>
     {[true, false].map(selected => {
       const rows = matches.filter(([name]) => names.includes(name) === selected);
       return rows.length > 0 && <div key={String(selected)}>
-        <h3 className="privacy-section">{selected ? "Selected" : "Available"} ({rows.length})</h3>
+        <h3 className="privacy-section">{selected ? tr("Selected ({n})", { n: rows.length }) : tr("Available ({n})", { n: rows.length })}</h3>
         {rows.map(([name, domains]) =>
           <Choice key={name} selected={selected} label={<><RouteIcon name={name}/>{name}</>} detail={domains.join(" · ")}
             choose={() => patch({ bypass_services: selected ? names.filter(item => item !== name) : [...names, name] })} />
         )}
       </div>;
     })}
-    {!matches.length && <p className="privacy-note">No matching services</p>}
+    {!matches.length && <p className="privacy-note">{tr("No matching services")}</p>}
   </section>;
 }

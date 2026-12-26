@@ -340,14 +340,14 @@ kbd,
 }
 
 .side-status-label {
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   font-weight: 600;
 }
 
 .side-status-uptime {
   margin-inline-start: auto;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 0.75rem;
   color: var(--text-faint);
   direction: ltr;
   font-variant-numeric: tabular-nums;
@@ -356,7 +356,7 @@ kbd,
 .side-status-sub {
   position: relative;
   z-index: 1;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-dim);
   display: -webkit-box;
@@ -441,7 +441,7 @@ kbd,
   border-radius: 10px;
   background: transparent;
   color: var(--text-dim);
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
@@ -511,7 +511,7 @@ kbd,
 .side-proxy-row code {
   flex: 1;
   min-width: 0;
-  font-size: 11px;
+  font-size: 0.75rem;
   color: #cfcfdc;
   direction: ltr;
   unicode-bidi: isolate;
@@ -567,7 +567,7 @@ kbd,
 
 .page-head p {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: 0.75rem;
   color: var(--text-dim);
 }
 
@@ -588,7 +588,7 @@ kbd,
   border: 1px solid var(--border);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.03);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 550;
   color: var(--text-dim);
   white-space: nowrap;
@@ -612,7 +612,7 @@ kbd,
   padding: 0 16px;
   border: 1px solid transparent;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   font-weight: 550;
   letter-spacing: 0.005em;
   white-space: nowrap;
@@ -679,7 +679,7 @@ kbd,
   height: 32px;
   padding: 0 12px;
   border-radius: 9px;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   gap: 6px;
 }
 
@@ -710,7 +710,7 @@ kbd,
   border: 0;
   background: transparent;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -757,7 +757,7 @@ kbd,
 .card-head p {
   margin-top: 4px;
   max-width: 48ch;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-dim);
 }
@@ -772,7 +772,7 @@ kbd,
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.04);
   color: var(--text-dim);
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -859,7 +859,7 @@ kbd,
   border-radius: 8px;
   background: transparent;
   color: var(--text-dim);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s, color 0.15s, box-shadow 0.15s;
@@ -918,7 +918,7 @@ kbd,
   min-width: 34px;
   text-align: center;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -931,7 +931,7 @@ kbd,
   border-radius: 10px;
   background: rgba(0, 0, 0, 0.25);
   color: var(--text);
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   outline: none;
   transition: border-color 0.15s, box-shadow 0.15s;
 }
@@ -942,7 +942,7 @@ kbd,
 }
 
 .input.mono {
-  font-size: 12px;
+  font-size: 0.75rem;
 }
 
 select.input {
@@ -991,7 +991,7 @@ select.input option {
 }
 
 .field-label {
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 550;
 }
 
@@ -1003,13 +1003,13 @@ select.input option {
 }
 
 .field-value {
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: var(--text-dim);
 }
 
 .hint {
   margin-top: 8px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-faint);
 }
@@ -1020,7 +1020,7 @@ select.input option {
   align-items: flex-start;
   gap: 6px;
   margin-top: 8px;
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
 }
 
@@ -1039,7 +1039,7 @@ select.input option {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   line-height: 1.6;
   color: var(--text-faint);
 }
@@ -1069,7 +1069,7 @@ select.input option {
   box-shadow: 0 22px 50px -14px rgba(0, 0, 0, 0.85);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
-  font-size: 11.5px;
+  font-size: 0.75rem;
   color: var(--text);
 }
 
@@ -1108,7 +1108,7 @@ select.input option {
 }
 
 .boot-card p {
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.65;
   color: var(--text-dim);
 }
@@ -1219,7 +1219,7 @@ select.input option {
 
 
 .app-mobile .page-head p {
-  font-size: 11px;
+  font-size: 0.75rem;
 }
 
 .app-mobile .page-body {
@@ -1312,7 +1312,7 @@ select.input option {
   border-radius: 13px;
   background: transparent;
   color: var(--text-faint);
-  font-size: 10px;
+  font-size: 0.75rem;
   font-weight: 550;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
@@ -1454,7 +1454,7 @@ button {
 
 .app-compact .page-head p {
   margin-top: 3px;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   line-height: 1.5;
   color: var(--text-dim);
 }
@@ -1469,7 +1469,7 @@ button {
   gap: 7px;
   border-color: var(--border);
   background: rgba(255, 255, 255, 0.045);
-  font-size: 11px;
+  font-size: 0.75rem;
   font-weight: 600;
 }
 
@@ -1599,7 +1599,7 @@ button {
   border-radius: 16px;
   background: transparent;
   color: var(--text-faint);
-  font-size: 10.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
   transition: color 0.18s, background 0.18s, transform 0.12s;
@@ -1669,7 +1669,7 @@ button {
   padding: 11px 14px;
   border-radius: 16px;
   background: rgba(20, 20, 30, 0.96);
-  font-size: 12px;
+  font-size: 0.75rem;
   line-height: 1.45;
   box-shadow: 0 18px 42px -14px rgba(0, 0, 0, 0.9);
 }
@@ -1695,7 +1695,7 @@ button {
 
 .card-head p {
   margin-top: 3px;
-  font-size: 11px;
+  font-size: 0.75rem;
   line-height: 1.55;
   color: var(--text-dim);
 }
@@ -1714,7 +1714,7 @@ button {
   padding: 0 16px;
   gap: 8px;
   border-radius: 13px;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
   font-weight: 600;
   letter-spacing: 0;
   transition: transform 0.12s var(--ease), background 0.15s,
@@ -1729,7 +1729,7 @@ button {
   height: 36px;
   padding: 0 12px;
   border-radius: 11px;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   gap: 6px;
 }
 
@@ -1790,7 +1790,7 @@ button {
 .link-btn {
   gap: 5px;
   padding: 4px 2px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--violet);
 }
@@ -1801,7 +1801,7 @@ button {
   border-radius: 12px;
   background: rgba(0, 0, 0, 0.24);
   border-color: var(--border);
-  font-size: 12.5px;
+  font-size: 0.7812rem;
 }
 
 .input:focus {
@@ -1844,7 +1844,7 @@ textarea.input {
   min-width: 0;
   padding: 0 8px;
   border-radius: 10px;
-  font-size: 11.5px;
+  font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -1873,7 +1873,7 @@ textarea.input {
 
 .stepper-value {
   min-width: 36px;
-  font-size: 12.5px;
+  font-size: 0.7812rem;
 }
 
 .switch {
@@ -1899,7 +1899,7 @@ textarea.input {
   height: 24px;
   padding: 0 9px;
   gap: 5px;
-  font-size: 10px;
+  font-size: 0.75rem;
 }
 
 .notice {

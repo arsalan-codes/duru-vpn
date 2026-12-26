@@ -191,6 +191,15 @@ export interface Settings {
   psiphon_aggressive: boolean;
   aether_peer: string | null;
   aether_exit_loc: string | null;
+  /** Preferred Lantern exit country; null means Smart Location. */
+  lantern_country: string | null;
+}
+
+/** One country Lantern offered on the last connection. */
+export interface LanternLocation {
+  country_code: string;
+  country?: string;
+  cities?: string[];
 }
 
 export type Counters = {
@@ -210,6 +219,8 @@ export type LinkInfo = Partial<Counters> & {name: string; label: string; primary
 export interface UiState {
   lockdown?: boolean | null;
   guarded?: boolean | null;
+  /** Paused with the TUN removed: traffic is direct and unprotected. */
+  direct?: boolean | null;
   trafficPaused?: boolean;
   sounds?: boolean;
   engine: EngineState;

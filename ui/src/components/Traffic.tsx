@@ -7,6 +7,7 @@ import type { Busy, ExitCheck, UiState } from "../types";
 import { Icon } from "../icons";
 import { backend } from "../bridge";
 import { lossUnavailableMessage } from "../platform";
+import { language, translate as t, tr } from "../i18n";
 import {
   day,
   hasStats,
@@ -48,19 +49,19 @@ function Tabs({
   value,
   select,
 }: {
-  names: string[];
+  names: Array<{ value: string; label: string }>;
   value: string;
   select: (value: string) => void;
 }) {
   return (
     <div className="tabs">
-      {names.map((name) => (
+      {names.map((item) => (
         <button
-          key={name}
-          aria-pressed={name === value}
-          onClick={() => select(name)}
+          key={item.value}
+          aria-pressed={item.value === value}
+          onClick={() => select(item.value)}
         >
-          {name}
+          {item.label}
         </button>
       ))}
     </div>
@@ -84,7 +85,7 @@ function Streams({ data, session }: { data: UiState; session: string }) {
   const rows = tab === "Active" ? log.active : log.completed;
   return (
     <>
-      <h2>Streams</h2>
+      <h2>{tr("Streams")}</h2>
       <div className="tabs">
         {["Active", "Completed"].map((name) => (
           <button
@@ -95,7 +96,7 @@ function Streams({ data, session }: { data: UiState; session: string }) {
               setTab(name);
             }}
           >
-            {name === "Active" ? log.active.length : log.count} {name}
+            {name === "Active" ? tr("{n} Active", { n: log.active.length }) : tr("{n} Completed", { n: log.count })}
           </button>
         ))}
       </div>
@@ -107,10 +108,10 @@ function Streams({ data, session }: { data: UiState; session: string }) {
           <div>
             <strong>
               {session && !data.streams
-                ? "Stream counters unavailable"
-                : "No " + tab.toLowerCase() + " streams"}
+                ? tr("Stream counters unavailable")
+                : tab === "Active" ? tr("No active streams") : tr("No completed streams")}
             </strong>
-            <small>Sampled local proxy connections</small>
+            <small>{tr("Sampled local proxy connections")}</small>
           </div>
         </div>
       )}
@@ -120,17 +121,17 @@ function Streams({ data, session }: { data: UiState; session: string }) {
             <Icon name="activity" size={18} />
           </i>
           <div>
-            <strong>{new Date(item.start).toLocaleTimeString("en-GB")}</strong>
-            <small>SOCKS5 · {item.end ? "Completed" : "Active"}</small>
+            <strong>{new Date(item.start).toLocaleTimeString(language() === "fa" ? "fa-IR" : "en-GB")}</strong>
+            <small>{item.end ? tr("SOCKS5 · Completed") : tr("SOCKS5 · Active")}</small>
           </div>
           <span>
-            {Math.floor(((item.end ?? Date.now()) - item.start) / 1000)} s
+            {tr("{n} s", { n: Math.floor(((item.end ?? Date.now()) - item.start) / 1000) })}
           </span>
         </div>
       ))}
       {rows.length > 2 && (
         <button className="line link" onClick={() => setOpen(!open)}>
-          {open ? "Show fewer" : "View recent streams"}
+          {open ? tr("Show fewer") : tr("View recent streams")}
         </button>
       )}
     </>
@@ -195,7 +196,7 @@ export function Traffic({
   const preferred = links.find((item) => item.name === monitor);
   const network = preferred && hasStats(preferred) ? preferred : data.network;
   const available = network && network.available !== false;
-  const scope = network?.tunnel ? "VPN tunnel" : network?.name ?? "Interface";
+  const scope = network?.tunnel ? tr("VPN tunnel") : network?.name ?? tr("Interface");
   const exitEngine =
     data.settings.backend === "chain"
       ? data.settings.chain.at(-1)
@@ -304,23 +305,26 @@ export function Traffic({
     };
   }, [rotate, session, data.trafficPaused, inspecting, testing, tab, interaction, hasCounters, hasPackets, hasLoss]);
   function graph() {
-    if (data.trafficPaused) return "Traffic paused · Session totals preserved";
-    if (!connected) return "Connect to see live statistics";
+    if (data.trafficPaused) return tr("Traffic paused · Session totals preserved");
+    if (!connected) return tr("Connect to see live statistics");
     if (tab === "Loss") {
       if (!udp) return lossUnavailableMessage(exitEngine);
-      if (testing === "Loss") return "Testing UDP packet loss…";
-      return loss.length ? <LossChart results={loss} /> : "Run a UDP loss test below";
+      if (testing === "Loss") return tr("Testing UDP packet loss…");
+      return loss.length ? <LossChart results={loss} /> : tr("Run a UDP loss test below");
     }
     if (tab === "Latency") {
-      if (traceFailed) return "Latency unavailable · Retrying…";
+      if (traceFailed) return tr("Latency unavailable · Retrying…");
       if (!latency.length || now - latency[latency.length - 1].at > 15000)
-        return data.demo ? "Run an exit check below" : "Measuring exit latency…";
-      return <NetworkChart metric="Latency" source={data.demo ? "Preview" : "Cloudflare"}
+        return data.demo ? tr("Run an exit check below") : tr("Measuring exit latency…");
+      return <NetworkChart metric="Latency" source={data.demo ? tr("Preview") : "Cloudflare"}
         samples={latency} now={now} />;
     }
-    if (!available) return "Interface counters unavailable";
-    if (tab === "Packets" && network.packetStats === false) return "Packet counters unavailable on this device";
-    if (!current) return "Collecting traffic samples…";
+    if (!available) return tr("Interface counters unavailable");
+    if (tab === "Packets" && network.packetStats === false) return tr("Packet counters unavailable on this device");
+    // A fresh connection has one or two samples: the chart would be a
+    // flat line on the floor, so say samples are being collected
+    // until there is a real series to draw.
+    if (!current || points.length < 3) return t("usage.collecting");
     const packets = tab === "Packets";
     const samples = points
       .filter(p => current.at - p.at <= 60000 && p.seconds * 1000 <= MAX_SAMPLE_MS)
@@ -331,6 +335,13 @@ export function Traffic({
   }
   const content = tab === "Bypass" ? null : graph();
   const disabled = !!data.trafficPaused || !connected || busy !== null || !!testing;
+  const disabledReason = data.trafficPaused
+    ? t("disabled.whilePaused")
+    : !connected
+      ? t("disabled.afterConnect")
+      : busy !== null || testing
+        ? t("disabled.whileBusy")
+        : null;
   const bypass = data.mobile ? [
     ...data.settings.bypass_apps,
     ...(data.settings.bypass_mode === "only" ? [] : data.settings.bypass_services ?? []),
@@ -341,11 +352,15 @@ export function Traffic({
       : range === "5 min"
         ? points.reduce(sum, empty)
         : period(history, range, new Date());
+  const rangeLabels: Record<string, string> = {
+    Today: tr("Today"), Week: tr("Week"), Month: tr("Month"),
+    "All time": tr("All time"), "5 min": tr("5 min"), Session: tr("Session"),
+  };
   return (
     <>
-      <section className="network-panel" aria-label="Network activity">
+      <section className="network-panel" aria-label={tr("Network activity")}>
         <Tabs
-          names={["Usage", "Latency", "Loss", "Packets", "Bypass"]}
+          names={[{ value: "Usage", label: tr("Usage") }, { value: "Latency", label: tr("Latency") }, { value: "Loss", label: tr("Loss") }, { value: "Packets", label: tr("Packets") }, { value: "Bypass", label: tr("Bypass") }]}
           value={tab}
           select={name => { setTab(name); setInteraction(n => n + 1); setInspecting(false); }}
         />
@@ -361,18 +376,17 @@ export function Traffic({
               <strong>
                 {data.mobile
                   ? data.settings.bypass_mode === "only"
-                    ? "VPN-only apps"
-                    : "Apps and services"
-                  : "Bypass ranges and processes"}
+                    ? tr("VPN-only apps")
+                    : tr("Apps and services")
+                  : tr("Bypass ranges and processes")}
               </strong>
               <span>
-                {data.settings.bypass_enabled === false ? "Off · selections saved" : bypass.length
-                  ? `${bypass.length} configured`
-                  : "None configured"}
+                {data.settings.bypass_enabled === false ? tr("Off · selections saved") : bypass.length
+                  ? tr("{n} configured", { n: bypass.length })
+                  : tr("None configured")}
               </span>
               <button className="manage" onClick={onBypass}>
-                {"Manage bypass"} (
-                {bypass.length}) ›
+                {tr("Manage bypass ({n}) ›", { n: bypass.length })}
               </button>
             </div>
           ) : typeof content === "string" ? (
@@ -393,10 +407,14 @@ export function Traffic({
             <Icon name="activity" size={18} />
           </i>
           <div>
-            <strong>{testing === "Loss" ? "Testing…" : "Test UDP loss"}</strong>
-            <small>10 DNS probes via the tunnel to 1.1.1.1</small>
+            <strong>{testing === "Loss" ? tr("Testing…") : tr("Test UDP loss")}</strong>
+            <small>
+              {disabled && disabledReason
+                ? disabledReason
+                : tr("10 DNS probes via the tunnel to 1.1.1.1")}
+            </small>
           </div>
-          <span>{lossPercent == null ? "Run" : lossPercent + "% missed"}</span>
+          <span>{lossPercent == null ? tr("Run") : tr("{n}% missed", { n: lossPercent })}</span>
         </button>
       )}
       {links.map((link) => (
@@ -415,17 +433,17 @@ export function Traffic({
             <div>
               <strong>{link.label}</strong>
               <small>
-                {link.primary ? "Primary" : "Secondary"} · {link.name}
+                {link.primary ? tr("Primary · {name}", { name: link.name }) : tr("Secondary · {name}", { name: link.name })}
               </small>
             </div>
             <span>
               {network?.name === link.name && current
                 ? size(current.down) + "/s"
                 : link.metered
-                  ? "Metered"
+                  ? tr("Metered")
                   : link.validated === false
-                    ? "Unverified"
-                    : "Details"}
+                    ? tr("Unverified")
+                    : tr("Details")}
             </span>
             <Icon name="chevronRight" size={15} />
           </button>
@@ -434,8 +452,7 @@ export function Traffic({
               {hasStats(link) ? (
                 <>
                   <p>
-                    Since interface start · ↓ {size(link.rx)} · ↑{" "}
-                    {size(link.tx)} · {link.dropped ?? 0} dropped
+                    {tr("Since interface start · ↓ {rx} · ↑ {tx} · {n} dropped", { rx: size(link.rx), tx: size(link.tx), n: link.dropped ?? 0 })}
                   </p>
                   <button
                     className="manage"
@@ -444,38 +461,40 @@ export function Traffic({
                     }
                   >
                     {monitor === link.name
-                      ? "Monitor default interface"
-                      : "Monitor " + link.name}
+                      ? tr("Monitor default interface")
+                      : tr("Monitor {name}", { name: link.name })}
                   </button>
                 </>
               ) : (
                 <p>
-                  {link.metered ? "Metered" : "Unmetered"} ·{" "}
-                  {link.validated
-                    ? "Internet validated"
-                    : "Validation unavailable"}
-                  . The chart counts VPN tunnel traffic across links.
+                  {tr("{metered} · {validation}. The chart counts VPN tunnel traffic across links.", {
+                    metered: link.metered ? tr("Metered") : tr("Unmetered"),
+                    validation: link.validated ? tr("Internet validated") : tr("Validation unavailable"),
+                  })}
                 </p>
               )}
             </div>
           )}
         </div>
       ))}
-      <button className="line" onClick={onTest} disabled={disabled}>
+      <button className="line" onClick={onTest} disabled={disabled}
+        aria-describedby={disabled && disabledReason ? "exit-test-reason" : undefined}>
         <i>
           <Icon name="globe" size={19} />
         </i>
         <div>
-          <strong>Check exit latency</strong>
-          <small>
-            {connected && (exit || location)
-              ? (exit?.ip ?? location?.ip)
-              : route}
+          <strong>{tr("Check exit latency")}</strong>
+          <small id={disabled && disabledReason ? "exit-test-reason" : undefined}>
+            {disabled && disabledReason
+              ? disabledReason
+              : connected && (exit || location)
+                ? (exit?.ip ?? location?.ip)
+                : route}
           </small>
         </div>
         <span>
           {busy === "test"
-            ? "Testing…"
+            ? tr("Testing…")
             : connected && !data.trafficPaused && (exit || location)
               ? (exit?.latency_ms ?? location?.latency_ms) + " ms"
               : "—"}
@@ -485,6 +504,7 @@ export function Traffic({
       <button
         className="line"
         disabled={disabled}
+        aria-describedby={disabled && disabledReason ? "speed-test-reason" : undefined}
         onClick={() => void run("Speed")}
       >
         <i>
@@ -492,9 +512,13 @@ export function Traffic({
         </i>
         <div>
           <strong>
-            {testing === "Speed" ? "Testing download…" : "Test download speed"}
+            {testing === "Speed" ? tr("Testing download…") : tr("Test download speed")}
           </strong>
-          <small>1 MB via the tunnel from Cloudflare</small>
+          <small id={disabled && disabledReason ? "speed-test-reason" : undefined}>
+            {disabled && disabledReason
+              ? disabledReason
+              : tr("1 MB via the tunnel from Cloudflare")}
+          </small>
         </div>
         <span>{speed ? speed.toFixed(2) + " Mbps" : "—"}</span>
       </button>
@@ -503,9 +527,9 @@ export function Traffic({
           {error}
         </p>
       )}
-      <h2>Statistics</h2>
+      <h2>{tr("Statistics")}</h2>
       <Tabs
-        names={["Today", "Week", "Month", "All time"]}
+        names={[{ value: "Today", label: tr("Today") }, { value: "Week", label: tr("Week") }, { value: "Month", label: tr("Month") }, { value: "All time", label: tr("All time") }]}
         value={range}
         select={setRange}
       />
@@ -518,9 +542,9 @@ export function Traffic({
           <Icon name="activity" size={19} />
         </i>
         <div>
-          <strong>Observed traffic · {range}</strong>
+          <strong>{tr("Observed traffic · {range}", { range: rangeLabels[range] ?? range })}</strong>
           <small>
-            {available ? scope : "Counters unavailable"} · observed while connected
+            {tr("{scope} · observed while connected", { scope: available ? scope : tr("Counters unavailable") })}
           </small>
         </div>
         <span>{size(stats.rx + stats.tx)}</span>
@@ -528,17 +552,17 @@ export function Traffic({
       </button>
       {showTotals && (
         <div className="link-detail">
-          <Tabs names={["5 min", "Session"]} value={range} select={setRange} />
+          <Tabs names={[{ value: "5 min", label: tr("5 min") }, { value: "Session", label: tr("Session") }]} value={range} select={setRange} />
           <p>
-            ↓ {size(stats.rx)} · ↑ {size(stats.tx)} · {stats.packets} packets
+            {tr("↓ {rx} · ↑ {tx} · {n} packets", { rx: size(stats.rx), tx: size(stats.tx), n: stats.packets })}
           </p>
           <p>
             {network?.tunnel
-              ? "Counts IP packets through the VPN, excluding bypassed traffic and tunnel overhead."
-              : "Includes all traffic on the monitored interface."} History combines monitored sources and can include device totals from older versions.
+              ? tr("Counts IP packets through the VPN, excluding bypassed traffic and tunnel overhead.")
+              : tr("Includes all traffic on the monitored interface.")} {tr("History combines monitored sources and can include device totals from older versions.")}
           </p>
-          <ConfirmAction label="Clear history" className="manage"
-            message="Clear daily traffic history?" onConfirm={() => setHistory({})} />
+          <ConfirmAction label={tr("Clear history")} className="manage"
+            message={tr("Clear daily traffic history?")} onConfirm={() => setHistory({})} />
         </div>
       )}
     </>

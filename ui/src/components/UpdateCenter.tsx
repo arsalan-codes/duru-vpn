@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { isTauri, native, onUpdateProgress } from "../bridge";
 import { updateCopy } from "../platform";
 import { Icon } from "../icons";
+import { language, tr } from "../i18n";
+import { Switch } from "./ui";
+import {
+  loadNoticeState,
+  recordCheckResult,
+  saveNoticeState,
+} from "../updatenotice";
 import type {
   UpdateHistoryItem,
   UpdateInfo,
@@ -19,7 +26,7 @@ function message(error: unknown): string {
   if (error && typeof error === "object" && "message" in error) {
     return String((error as { message: unknown }).message);
   }
-  return "Something went wrong. Try again.";
+  return tr("Something went wrong. Try again.");
 }
 
 function formatBytes(bytes?: number): string {
@@ -38,7 +45,7 @@ function formatDate(value?: string): string {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(language() === "fa" ? "fa-IR" : undefined, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -48,10 +55,10 @@ function formatDate(value?: string): string {
 function formatAge(at: number | null): string {
   if (!at) return "";
   const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000));
-  if (seconds < 10) return "just now";
-  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 10) return tr("just now");
+  if (seconds < 60) return tr("{n}s ago", { n: seconds });
   const minutes = Math.floor(seconds / 60);
-  return minutes < 60 ? `${minutes}m ago` : `${Math.floor(minutes / 60)}h ago`;
+  return minutes < 60 ? tr("{n}m ago", { n: minutes }) : tr("{n}h ago", { n: Math.floor(minutes / 60) });
 }
 
 function inline(text: string, prefix: string): ReactNode[] {
@@ -78,7 +85,7 @@ function ReleaseNotes({ notes }: { notes?: string }) {
   if (!text) {
     return (
       <p className="update-hint">
-        No release notes were published for this version.
+        {tr("No release notes were published for this version.")}
       </p>
     );
   }
@@ -164,11 +171,11 @@ function ReleaseCard({
         {date && <span className="update-release-date">{date}</span>}
         {!date && <span className="update-release-date" />}
         {item.current && (
-          <span className="update-release-badge">Installed</span>
+          <span className="update-release-badge">{tr("Installed")}</span>
         )}
         {latest && !item.current && (
           <span className="update-release-badge update-release-badge-new">
-            Latest
+            {tr("Latest")}
           </span>
         )}
         <Icon name={open ? "chevronDown" : "chevronRight"} size={16} />
@@ -187,13 +194,13 @@ function demoInfo(version: string): UpdateInfo {
   const date = (days: number) =>
     new Date(now - days * 86_400_000).toISOString();
   const notes = [
-    "## Highlights",
-    "- **Revamped updater** with live download percentage and stage tracking",
-    "- Release history with an inline changelog",
+    tr("## Highlights"),
+    tr("- **Revamped updater** with live download percentage and stage tracking"),
+    tr("- Release history with an inline changelog"),
     "",
-    "## Fixes",
-    "- `Aether -> Proton` chains survive transient agent restrictions (86104)",
-    "- The compact shell now spans the full window width on the right edge",
+    tr("## Fixes"),
+    tr("- `Aether -> Proton` chains survive transient agent restrictions (86104)"),
+    tr("- The compact shell now spans the full window width on the right edge"),
     "",
     "```",
     "duru-vpn core --config /etc/duru-vpn/config.toml",
@@ -222,19 +229,19 @@ function demoInfo(version: string): UpdateInfo {
         published_at: date(1),
         current: true,
         notes:
-          "- Proton guest enrollment and server directory fixes\n- Reliable session refresh on HTTP 401",
+          tr("- Proton guest enrollment and server directory fixes\n- Reliable session refresh on HTTP 401"),
       },
       {
         tag: "v0.8.2-1",
         name: "Duru VPN v0.8.2-1",
         published_at: date(2),
-        notes: "- Android TV device sign-in identity fix",
+        notes: tr("- Android TV device sign-in identity fix"),
       },
       {
         tag: "v0.8.1-1",
         name: "Duru VPN v0.8.1-1",
         published_at: date(3),
-        notes: "- Accepted external-vpn identity for device sign-in",
+        notes: tr("- Accepted external-vpn identity for device sign-in"),
       },
     ],
   };
@@ -248,6 +255,14 @@ export function UpdateCenter({ data }: { data: UiState }) {
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [autoCheck, setAutoCheck] = useState(
+    () => loadNoticeState().autoCheck,
+  );
+
+  const changeAutoCheck = useCallback((value: boolean) => {
+    setAutoCheck(value);
+    saveNoticeState({ ...loadNoticeState(), autoCheck: value });
+  }, []);
   const alive = useRef(true);
   const checkingRef = useRef(false);
 
@@ -297,6 +312,10 @@ export function UpdateCenter({ data }: { data: UiState }) {
           result = await native<UpdateInfo>("check_update");
         }
         if (!alive.current) return;
+        // Keep the startup notice in sync with manual checks.
+        saveNoticeState(
+          recordCheckResult(loadNoticeState(), result, Date.now()),
+        );
         cached = { info: result, at: Date.now() };
         setInfo(result);
         setCheckedAt(cached.at);
@@ -389,15 +408,15 @@ export function UpdateCenter({ data }: { data: UiState }) {
   const percent = Math.max(0, Math.min(100, Math.round(progress?.percent ?? 0)));
   const copy = updateCopy(data.platform);
   const stageLabels: Record<string, string> = {
-    downloading: "Downloading update",
-    verifying: "Verifying checksum and release digest",
+    downloading: tr("Downloading update"),
+    verifying: tr("Verifying checksum and release digest"),
     installing: copy.installing,
     done: copy.done,
   };
   const steps = [
-    { key: "downloading", label: "Download" },
-    { key: "verifying", label: "Verify" },
-    { key: "installing", label: "Install" },
+    { key: "downloading", label: tr("Download") },
+    { key: "verifying", label: tr("Verify") },
+    { key: "installing", label: tr("Install") },
   ];
   const activeStep =
     stage === "done" || stage === "verifying" || stage === "installing"
@@ -415,14 +434,14 @@ export function UpdateCenter({ data }: { data: UiState }) {
           ? "ok"
           : "muted";
   const pillText = checking
-    ? "Checking…"
+    ? tr("Checking…")
     : installing
       ? `${percent}%`
       : info?.available
-        ? "Update available"
+        ? tr("Update available")
         : info
-          ? "Up to date"
-          : "Not checked";
+          ? tr("Up to date")
+          : tr("Not checked");
 
   return (
     <div className="update-center">
@@ -432,10 +451,10 @@ export function UpdateCenter({ data }: { data: UiState }) {
             <Icon name="download" size={20} />
           </span>
           <div className="update-hero-copy">
-            <h2>App updates</h2>
+            <h2>{tr("App updates")}</h2>
             <p>
-              Installed <strong>Duru VPN {data.version}</strong>
-              {checkedAt ? ` · checked ${formatAge(checkedAt)}` : ""}
+              {tr("Installed Duru VPN")} <strong>{data.version}</strong>
+              {checkedAt ? tr(" · checked {age}", { age: formatAge(checkedAt) }) : ""}
             </p>
           </div>
           <span className="update-pill" data-tone={pillTone}>
@@ -451,7 +470,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
             onClick={() => void check(true)}
           >
             <Icon name="download" size={15} />
-            {checking ? "Checking…" : info ? "Check again" : "Check for updates"}
+            {checking ? tr("Checking…") : info ? tr("Check again") : tr("Check for updates")}
           </button>
           <button
             type="button"
@@ -460,8 +479,21 @@ export function UpdateCenter({ data }: { data: UiState }) {
             disabled={!isTauri}
           >
             <Icon name="external" size={14} />
-            Releases page
+            {tr("Releases page")}
           </button>
+        </div>
+        <div className="update-auto">
+          <div className="update-auto-copy">
+            <strong>{tr("Check automatically")}</strong>
+            <p>
+              {tr("Show a small notice in the app when a new version is out. Checked at most every 6 hours; no personal data is sent.")}
+            </p>
+          </div>
+          <Switch
+            checked={autoCheck}
+            onChange={changeAutoCheck}
+            label={tr("Check for updates automatically")}
+          />
         </div>
       </div>
 
@@ -497,9 +529,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
           </div>
           <ReleaseNotes notes={info.notes} />
           <p className="update-hint">
-            Disconnect before installing. {copy.hint}{" "}
-            Every download is verified against SHA256SUMS and the GitHub release
-            digest before the installer opens.
+            {tr("Disconnect before installing. {hint} Every download is verified against SHA256SUMS and the GitHub release digest before the installer opens.", { hint: copy.hint })}
           </p>
           {!installing && stage !== "done" && (
             <div className="update-install">
@@ -520,13 +550,13 @@ export function UpdateCenter({ data }: { data: UiState }) {
       {progress && (
         <div className="update-progress" role="status" aria-live="polite">
           <div className="update-progress-head">
-            <span>{stageLabels[stage] ?? "Working…"}</span>
+            <span>{stageLabels[stage] ?? tr("Working…")}</span>
             <strong>{percent}%</strong>
           </div>
           <div
             className="update-bar"
             role="progressbar"
-            aria-label="Update progress"
+            aria-label={tr("Update progress")}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
@@ -566,12 +596,12 @@ export function UpdateCenter({ data }: { data: UiState }) {
       )}
 
       <div className="update-history">
-        <h3>Release history</h3>
+        <h3>{tr("Release history")}</h3>
         {history.length === 0 && (
           <p className="update-hint">
             {checking
-              ? "Loading release history…"
-              : "Check for updates to load the changelog."}
+              ? tr("Loading release history…")
+              : tr("Check for updates to load the changelog.")}
           </p>
         )}
         {history.map((item, index) => (

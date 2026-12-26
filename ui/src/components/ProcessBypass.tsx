@@ -9,6 +9,7 @@ import {
   validProcessName,
 } from "../platform";
 import type { Platform } from "../types";
+import { tr } from "../i18n";
 
 /**
  * Desktop per-process bypass editor bound to tun.bypass_processes.
@@ -68,13 +69,13 @@ export function ProcessBypassPanel({
     if (!validProcessName(name)) {
       setManualError(
         platform === "windows"
-          ? "Enter a process name such as firefox.exe (no path, no spaces)."
-          : "Enter a process name such as firefox (no path, no spaces).",
+          ? tr("Enter a process name such as firefox.exe (no path, no spaces).")
+          : tr("Enter a process name such as firefox (no path, no spaces)."),
       );
       return;
     }
     if (selectedKeys.has(name.toLowerCase())) {
-      setManualError("That process is already bypassed.");
+      setManualError(tr("That process is already bypassed."));
       return;
     }
     onProcesses(addProcess(selected, name));
@@ -83,14 +84,14 @@ export function ProcessBypassPanel({
   }
 
   return (
-    <section className="card form-card bypass-card" aria-label="Process bypass">
+    <section className="card form-card bypass-card" aria-label={tr("Process bypass")}>
       <div className="card-head">
         <div>
-          <h2>Process Bypass</h2>
+          <h2>{tr("Process Bypass")}</h2>
           <p>
             {platform === "windows"
-              ? "These processes connect directly, outside the Windows System Tunnel."
-              : "Saved for the Windows System Tunnel and future Linux support; it does not change Linux routing yet."}
+              ? tr("These processes connect directly, outside the Windows System Tunnel.")
+              : tr("Saved for the Windows System Tunnel and future Linux support; it does not change Linux routing yet.")}
           </p>
         </div>
         <span className="card-icon">
@@ -100,17 +101,17 @@ export function ProcessBypassPanel({
 
       {selected.length > 0 && (
         <div className="form-field">
-          <span className="field-label">Bypassed processes ({selected.length})</span>
+          <span className="field-label">{tr("Bypassed processes ({n})", { n: selected.length })}</span>
           {selected.map((name) => (
             <div className="line" key={name.toLowerCase()}>
               <span className="mono">{name}</span>
               <button
                 type="button"
                 className="btn btn-quiet btn-sm"
-                aria-label={`Remove ${name} from process bypass`}
+                aria-label={tr("Remove {name} from process bypass", { name })}
                 onClick={() => onProcesses(removeProcess(selected, name))}
               >
-                Remove
+                {tr("Remove")}
               </button>
             </div>
           ))}
@@ -119,7 +120,7 @@ export function ProcessBypassPanel({
 
       <div className="form-field">
         <label htmlFor="bypass-process-manual" className="field-label">
-          Add a process by name
+          {tr("Add a process by name")}
         </label>
         <div className="line">
           <input
@@ -142,36 +143,37 @@ export function ProcessBypassPanel({
             }}
           />
           <button type="button" className="btn btn-quiet" onClick={addManual}>
-            Add
+            {tr("Add")}
           </button>
         </div>
         {manualError && (
           <p className="field-error" role="alert">{manualError}</p>
         )}
         <p className="hint">
-          Matching is by process name{platform === "windows" ? " including .exe" : ""}.
-          Applies when System Tunnel is enabled; reconnect after changing it.
+          {platform === "windows"
+            ? tr("Matching is by process name including .exe. Applies when System Tunnel is enabled; reconnect after changing it.")
+            : tr("Matching is by process name. Applies when System Tunnel is enabled; reconnect after changing it.")}
         </p>
       </div>
 
       <div className="form-field">
         <label htmlFor="bypass-process-search" className="field-label">
-          Running processes
+          {tr("Running processes")}
         </label>
         <input
           id="bypass-process-search"
           className="input"
           type="search"
-          placeholder="Search running processes"
+          placeholder={tr("Search running processes")}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
         {running === null ? (
-          <p className="hint">Loading running processes…</p>
+          <p className="hint">{tr("Loading running processes…")}</p>
         ) : loadError ? (
-          <p className="hint">Could not list running processes ({loadError}). Add a name manually above.</p>
+          <p className="hint">{tr("Could not list running processes ({error}). Add a name manually above.", { error: loadError })}</p>
         ) : visible.length === 0 ? (
-          <p className="hint">No running processes match.</p>
+          <p className="hint">{tr("No running processes match.")}</p>
         ) : (
           visible.slice(0, 80).map((name) => {
             const checked = selectedKeys.has(name.toLowerCase());
@@ -181,7 +183,7 @@ export function ProcessBypassPanel({
                 <input
                   type="checkbox"
                   checked={checked}
-                  aria-label={`Bypass ${name}`}
+                  aria-label={tr("Bypass {name}", { name })}
                   onChange={() =>
                     onProcesses(
                       checked
@@ -195,7 +197,7 @@ export function ProcessBypassPanel({
           })
         )}
         {visible.length > 80 && (
-          <p className="hint">Showing the first 80 matches; search to narrow the list.</p>
+          <p className="hint">{tr("Showing the first 80 matches; search to narrow the list.")}</p>
         )}
       </div>
     </section>
