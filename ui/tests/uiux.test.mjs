@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -134,4 +135,15 @@ test("uptime excludes paused time", () => {
   assert.equal(formatConnectedTime(300, labels), "5m 0s");
   assert.equal(formatConnectedTime(9, labels), "9s");
   assert.equal(formatConnectedTime(null, labels), "—");
+});
+
+test("language switch keeps one fixed layout direction and Estedad font", () => {
+  const i18n = readFileSync(new URL("../src/i18n.ts", import.meta.url), "utf8");
+  assert.ok(i18n.includes('document.documentElement.dir = "ltr"'));
+  assert.ok(!i18n.includes('"rtl"'));
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  assert.ok(css.includes('"Estedad"'));
+  assert.ok(css.includes("estedad-arabic-wght.woff2"));
+  const connection = readFileSync(new URL("../src/connection.css", import.meta.url), "utf8");
+  assert.ok(!connection.includes('[dir="rtl"]'));
 });

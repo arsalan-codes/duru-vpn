@@ -8,6 +8,19 @@
   font-display: swap;
 }
 
+/* Estedad (OFL-1.1, aminabedi68/Estedad) — Persian/Arabic subset,
+   variable weight, bundled so Persian works offline. Latin and digits
+   keep Inter, which is listed after Estedad only for fa below. */
+@font-face {
+  font-family: "Estedad";
+  src: url("/fonts/estedad-arabic-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF,
+    U+FE70-FEFF, U+200C-200F;
+}
+
 @font-face {
   font-family: "Inter";
   src: url("/fonts/inter-latin-wght-normal.woff2") format("woff2");
@@ -1941,4 +1954,19 @@ textarea.input {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* Persian: Estedad for Persian glyphs, Inter stays for Latin/digits.
+   Layout direction is fixed LTR in both languages; plaintext bidi
+   keeps each Persian sentence reading right-to-left internally
+   without mirroring rows, controls or charts. */
+html[data-language="fa"] body {
+  font-family: "Estedad", "Inter", ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: 0;
+}
+html[data-language="fa"] :where(p, h1, h2, h3, h4, li, label, button, span, strong, small, summary, td, th) {
+  unicode-bidi: plaintext;
+}
+html[data-language="fa"] :where(input, textarea, select) {
+  font-family: "Estedad", "Inter", ui-sans-serif, system-ui, sans-serif;
 }

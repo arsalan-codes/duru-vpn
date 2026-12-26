@@ -261,6 +261,7 @@ export interface UpdateInfo {
   available: boolean;
   current?: string;
   file: string;
+  kind?: string;
   digest?: string;
   size?: number;
   name?: string;
@@ -275,4 +276,14 @@ export interface UpdateProgress {
   downloaded?: number;
   total?: number;
   percent?: number;
+  speed_bps?: number;
+  resumed_from?: number;
+  restarted?: boolean;
+}
+
+export interface PendingDownload {
+  tag: string;
+  file: string;
+  downloaded: number;
+  total: number;
 }

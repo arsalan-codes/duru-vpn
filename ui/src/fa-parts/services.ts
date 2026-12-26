@@ -127,7 +127,6 @@ export const dict: Record<string, string> = {
   "Add & use automatically": "افزودن و استفاده خودکار",
   "Import and select": "وارد کن و انتخاب کن",
   "My lists · {n}": "فهرست‌های من · {n}",
-  "{kind} {n} · {count} servers": "{kind} {n} · {count} سرور",
   "Local import": "واردشده محلی",
   "{n} unsupported entries skipped": "{n} مورد پشتیبانی‌نشده رد شد",
   Refresh: "به‌روزرسانی",

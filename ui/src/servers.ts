@@ -24,7 +24,46 @@ export type Health = {
   latency: number | null;
   score: number;
 };
-export type Feed = { cores?: string[]; names: string[]; skipped: number; remote: boolean };
+export type Usage = { upload: number; download: number; total: number; expire: number };
+export type Feed = {
+  cores?: string[];
+  protocols?: string[];
+  names: string[];
+  skipped: number;
+  remote: boolean;
+  title?: string | null;
+  updated_at?: number;
+  update_interval_h?: number | null;
+  support_url?: string | null;
+  web_page_url?: string | null;
+  usage?: Usage | null;
+};
+
+/** Used/remaining/percent for a subscription usage header. */
+export function usageSummary(usage?: Usage | null) {
+  if (!usage) return null;
+  const used = usage.upload + usage.download;
+  const unlimited = usage.total <= 0;
+  return {
+    used,
+    total: usage.total,
+    remaining: unlimited ? null : Math.max(0, usage.total - used),
+    percent: unlimited ? null : Math.min(100, Math.round((used / usage.total) * 100)),
+    expire: usage.expire,
+  };
+}
+
+/** "expired" | "soon" (<= 3 days) | "ok" | "none" for an expiry stamp. */
+export function expiryState(expire: number, now = Date.now() / 1000) {
+  if (!expire) return "none" as const;
+  if (expire <= now) return "expired" as const;
+  if (expire - now <= 3 * 86_400) return "soon" as const;
+  return "ok" as const;
+}
+
+export function daysLeft(expire: number, now = Date.now() / 1000) {
+  return Math.max(0, Math.ceil((expire - now) / 86_400));
+}
 
 export type InputKind = "subscription" | "http" | "links" | "base64" | "json" | "unknown";
 /** Mirror of the backend clipboard classification, for instant feedback.
@@ -114,11 +153,11 @@ export function serverRows(
               : sort === "latency"
                 ? latency
                 : (sample?.score ?? state?.score ?? Infinity);
-        return { i, j, key, name, core: f.cores?.[j], sample, health: state, value };
+        return { i, j, key, name, core: f.cores?.[j], protocol: f.protocols?.[j], sample, health: state, value };
       }),
     )
     .filter((row) => (list < 0 || row.i === list) &&
-      (row.name.toLowerCase().includes(needle) || row.core?.toLowerCase().includes(needle)));
+      (row.name.toLowerCase().includes(needle) || row.core?.toLowerCase().includes(needle) || row.protocol?.toLowerCase().includes(needle)));
   if (sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
   else if (sort !== "original")
     rows.sort(

@@ -87,10 +87,10 @@ pub async fn check_update() -> Result<Value, String> {
     support::check().await.map_err(|e| e.to_string())
 }
 /// Emit a download/install progress event to the web view.
-fn emit_update(app: &tauri::AppHandle, stage: &str, downloaded: u64, total: u64) {
+fn emit_update(app: &tauri::AppHandle, stage: &str, p: support::DownloadProgress) {
     use tauri::Emitter;
-    let percent = if total > 0 {
-        ((downloaded.min(total) as f64 / total as f64) * 100.0).floor() as u8
+    let percent = if p.total > 0 {
+        ((p.downloaded.min(p.total) as f64 / p.total as f64) * 100.0).floor() as u8
     } else {
         0
     };
@@ -98,51 +98,131 @@ fn emit_update(app: &tauri::AppHandle, stage: &str, downloaded: u64, total: u64)
         "update-progress",
         serde_json::json!({
             "stage": stage,
-            "downloaded": downloaded,
-            "total": total,
+            "downloaded": p.downloaded,
+            "total": p.total,
             "percent": percent.min(100),
+            "speed_bps": p.speed_bps,
+            "resumed_from": p.resumed_from,
+            "restarted": p.restarted,
         }),
     );
 }
 
-#[tauri::command]
-pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
-    let dir = app
+fn update_control() -> &'static support::DownloadControl {
+    static CONTROL: std::sync::OnceLock<support::DownloadControl> = std::sync::OnceLock::new();
+    CONTROL.get_or_init(support::DownloadControl::new)
+}
+
+fn updates_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app
         .path()
         .app_cache_dir()
         .map_err(|e| e.to_string())?
-        .join("updates");
-    emit_update(&app, "downloading", 0, 0);
+        .join("updates"))
+}
+
+/// Pause the running download; the partial file stays for Resume.
+#[tauri::command]
+pub fn pause_update() {
+    update_control().pause();
+}
+
+/// Cancel the running download, or discard a pending partial file
+/// left from a previous session.
+#[tauri::command]
+pub fn cancel_update(app: tauri::AppHandle) -> Result<(), String> {
+    update_control().cancel();
+    support::discard_download(&updates_dir(&app)?);
+    Ok(())
+}
+
+/// A paused/interrupted download waiting on disk, if any.
+#[tauri::command]
+pub fn update_download_state(app: tauri::AppHandle) -> Result<Option<Value>, String> {
+    Ok(support::pending_download(&updates_dir(&app)?))
+}
+
+#[tauri::command]
+pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), String> {
+    let dir = updates_dir(&app)?;
+    let control = update_control();
+    control.reset();
+    emit_update(&app, "downloading", support::DownloadProgress::default());
     let progress_app = app.clone();
-    let path = support::download_with_progress(&tag, &dir, move |downloaded, total| {
-        emit_update(&progress_app, "downloading", downloaded, total);
+    let path = support::download_controlled(&tag, &dir, control, move |p| {
+        emit_update(&progress_app, "downloading", p);
     })
     .await
     .map_err(|err| {
-        format!(
-            "Download or verification failed ({err}). Check for updates again."
-        )
+        let text = err.to_string();
+        if text == support::DOWNLOAD_PAUSED {
+            text
+        } else if text == support::DOWNLOAD_CANCELLED {
+            text
+        } else {
+            format!("{text} Check for updates again.")
+        }
     })?;
-    emit_update(&app, "verifying", 1, 1);
+    let done = support::DownloadProgress {
+        downloaded: 1,
+        total: 1,
+        ..Default::default()
+    };
+    emit_update(&app, "verifying", done);
     #[cfg(windows)]
-    { let _ = path; return Err("Extract the portable ZIP from GitHub Releases to update Windows.".into()); }
+    {
+        emit_update(&app, "installing", done);
+        // The asset is the Setup.exe installer; legacy ZIP releases
+        // cannot install themselves, so open the folder instead.
+        if path.extension().is_some_and(|ext| ext == "exe") {
+            let mut command = std::process::Command::new(&path);
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            command
+                .spawn()
+                .map_err(|_| "Could not start the installer".to_owned())?;
+        } else {
+            let mut command = std::process::Command::new("explorer.exe");
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+            let _ = command.arg(&dir).spawn();
+            return Err(
+                "This release only has a portable ZIP; it was downloaded to the updates folder."
+                    .into(),
+            );
+        }
+        emit_update(&app, "done", done);
+        return Ok(());
+    }
     #[cfg(target_os = "android")]
     {
-        emit_update(&app, "installing", 1, 1);
+        emit_update(&app, "installing", done);
         let result =
             super::mobile::vpn::open(&app, "apk", path.to_str().ok_or("Invalid path")?).await;
         if result.is_ok() {
-            emit_update(&app, "done", 1, 1);
+            emit_update(&app, "done", done);
         }
         result
     }
     #[cfg(all(unix, not(target_os = "android")))]
     {
-        emit_update(&app, "installing", 1, 1);
+        emit_update(&app, "installing", done);
+        let name = path.to_string_lossy().into_owned();
+        let args: Vec<String> = if name.ends_with(".deb") {
+            vec!["/usr/bin/apt-get".into(), "install".into(), "-y".into(), name]
+        } else if name.ends_with(".rpm") {
+            vec!["/usr/bin/dnf".into(), "install".into(), "-y".into(), name]
+        } else {
+            vec![
+                "/usr/bin/pacman".into(),
+                "-U".into(),
+                "--noconfirm".into(),
+                name,
+            ]
+        };
         let status = tauri::async_runtime::spawn_blocking(move || {
             std::process::Command::new("/usr/bin/pkexec")
-                .args(["/usr/bin/pacman", "-U", "--noconfirm"])
-                .arg(path)
+                .args(&args)
                 .status()
         })
         .await
@@ -151,7 +231,7 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         if !status.success() {
             return Err("Installation cancelled or failed.".into());
         }
-        emit_update(&app, "done", 1, 1);
+        emit_update(&app, "done", done);
         Ok(())
     }
 }

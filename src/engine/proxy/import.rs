@@ -810,6 +810,13 @@ pub(super) fn parse_for(text: &str, engine: Option<bool>, url: Option<String>) -
         nodes,
         skipped,
         url,
+        title: None,
+        renamed: false,
+        usage: None,
+        updated_at: super::super::unix_now(),
+        update_interval_h: None,
+        support_url: None,
+        web_page_url: None,
     })
 }
 

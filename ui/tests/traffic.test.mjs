@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { delta, period, initial, updateStreams } from "../src/traffic.ts";
+import { delta, period, initial, updateStreams, seriesStats, smoothPath } from "../src/traffic.ts";
 
 test("counter resets and interface switches start a fresh sample", () => {
   const base = { name: "wlan0", rx: 10, tx: 22, packets: 5, at: 1 };
@@ -140,4 +140,16 @@ test("sleep preserves byte totals only for the same tunnel instance", () => {
   const replacement = { ...awake, at: 2200, counterId: 2 };
   assert.equal(sampleCounters(base, replacement).reset, true);
   assert.equal(sampleCounters(base, replacement).point, null);
+});
+
+test("chart statistics report peak and average", () => {
+  assert.deepEqual(seriesStats([10, 30, 20]), { peak: 30, average: 20, peakIndex: 1 });
+  assert.deepEqual(seriesStats([]), { peak: 0, average: 0, peakIndex: -1 });
+});
+
+test("smooth chart path flows through every point", () => {
+  const d = smoothPath([{x:0,y:90},{x:100,y:40},{x:200,y:60}]);
+  assert.ok(d.startsWith("M0,90"));
+  assert.ok(d.includes("200,60"));
+  assert.equal(smoothPath([]), "");
 });

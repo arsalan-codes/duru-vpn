@@ -1,5 +1,30 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.12
+
+- Update downloads can pause and resume; an interrupted download continues where it stopped.
+- The traffic graph is redesigned like Speedify: flowing download/upload areas, peak and average.
+- Subscriptions show data usage, remaining volume and expiry, with rename and refresh-all.
+- Switching language no longer mirrors the layout; the interface stays stable in both languages.
+- Persian text now uses the bundled Estedad font, fully offline.
+
+### Resumable app updates
+
+- The update download keeps a partial file plus its state on disk and resumes with HTTP Range and If-Range (ETag/Last-Modified) after a pause, a network drop or closing the app. If the server refuses to resume, the download restarts from the beginning and the interface says so. Progress shows speed, estimated time left and how much was resumed; Pause, Resume and Cancel are in Settings → App Updates, and a paused download is offered again on the next launch.
+- Fixes found in the audit: Windows downloaded the portable ZIP and then failed to install it — it now downloads and runs the Setup.exe installer; Linux now picks the deb/rpm/Arch package matching the distribution instead of always Arch; the 180-second total timeout that killed large downloads on slow links is gone (connect/read-stall timeouts remain); the finished file is verified against SHA256SUMS, the asset's own `.sha256` file when published, and the GitHub release digest.
+
+### Speedify-style traffic graph
+
+- Download and upload are separate flowing filled areas with a smooth curve, a peak chip on the highest point, a dashed average line, ceiling/mid/zero scale labels and a Peak/Average statistics row, in light and dark themes on desktop and mobile. No Speedify logo or assets are used.
+
+### Subscriptions
+
+- Subscription cards show the provider title (or your own name — Rename is kept across refreshes), a data-usage bar with used/remaining volume, days left and expiry date from the standard Subscription-Userinfo header, last-updated time, server count and per-core counts, with expired/almost-out warnings. Refresh all updates every subscription and one failure never drops another list's servers. Server rows show their protocol (VLESS, Hysteria2, WireGuard…) and search matches protocol names. An empty state explains where usage and expiry will appear.
+
+### Stable layout and Estedad font
+
+- Changing language no longer flips the interface: rows, controls and charts keep one fixed direction in English and Persian, only the copy changes, and Persian sentences still read correctly. Persian text uses the bundled Estedad variable font (OFL-1.1, 57 KB Arabic subset, works offline); Latin text, digits and protocol names keep Inter.
+
 ## Unreleased · 0.9.11
 
 - VLESS, Reality, Hysteria2 and full public WireGuard, alone or in a Chain.

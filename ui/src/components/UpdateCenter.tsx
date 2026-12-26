@@ -10,6 +10,7 @@ import {
   saveNoticeState,
 } from "../updatenotice";
 import type {
+  PendingDownload,
   UpdateHistoryItem,
   UpdateInfo,
   UpdateProgress,
@@ -255,6 +256,8 @@ export function UpdateCenter({ data }: { data: UiState }) {
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [pending, setPending] = useState<PendingDownload | null>(null);
   const [autoCheck, setAutoCheck] = useState(
     () => loadNoticeState().autoCheck,
   );
@@ -330,6 +333,11 @@ export function UpdateCenter({ data }: { data: UiState }) {
   );
 
   useEffect(() => {
+    {
+      void native<PendingDownload | null>("update_download_state")
+        .then((value) => { if (alive.current) setPending(value); })
+        .catch(() => undefined);
+    }
     if (!cached) void check(false);
     // Auto-check once when the panel opens; the result is cached for 10 minutes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,6 +346,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
   const install = useCallback(async () => {
     if (!info?.available || installing) return;
     setInstalling(true);
+    setPaused(false);
     setDone(false);
     setError(null);
     setProgress({
@@ -375,12 +384,35 @@ export function UpdateCenter({ data }: { data: UiState }) {
       if (alive.current) setDone(true);
     } catch (err) {
       if (!alive.current) return;
-      setError(message(err));
-      setProgress(null);
+      const text = message(err);
+      if (text === "download-paused") {
+        setPaused(true);
+        setError(null);
+      } else if (text === "download-cancelled") {
+        setProgress(null);
+        setPending(null);
+        setError(null);
+      } else {
+        setError(text);
+      }
     } finally {
       if (alive.current) setInstalling(false);
     }
   }, [info, installing]);
+
+  const pauseDownload = useCallback(() => {
+    if (isTauri) void native("pause_update").catch(() => undefined);
+  }, []);
+  const cancelDownload = useCallback(async () => {
+    if (isTauri) {
+      await native("cancel_update").catch(() => undefined);
+      if (!installing) {
+        setPending(null);
+        setProgress(null);
+        setPaused(false);
+      }
+    }
+  }, [installing]);
 
   const openRelease = () => {
     if (!isTauri) return;
@@ -503,6 +535,27 @@ export function UpdateCenter({ data }: { data: UiState }) {
         </p>
       )}
 
+      {pending && !installing && !paused && (
+        <div className="update-card" data-available="true">
+          <p>
+            <strong>{tr("Paused download")}</strong>{" "}
+            <span dir="ltr">{pending.file}</span>
+            {" · "}
+            <span dir="ltr">{formatBytes(pending.downloaded)} / {formatBytes(pending.total)}</span>
+            {" "}{tr("already downloaded. Resume continues from there instead of starting over.")}
+          </p>
+          <div className="update-actions">
+            <button type="button" className="btn btn-primary" disabled={!info?.available}
+              onClick={() => void install()}>
+              {tr("Resume download")}
+            </button>
+            <button type="button" className="btn btn-quiet" onClick={() => void cancelDownload()}>
+              {tr("Discard partial download")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {info?.available && (
         <div className="update-card" data-available="true">
           <div className="update-versions">
@@ -540,7 +593,7 @@ export function UpdateCenter({ data }: { data: UiState }) {
                 disabled={installing}
               >
                 <Icon name="download" size={16} />
-                {copy.action}
+                {pending && pending.tag === info.tag ? tr("Resume download") : copy.action}
               </button>
             </div>
           )}
@@ -585,6 +638,39 @@ export function UpdateCenter({ data }: { data: UiState }) {
             <div className="update-progress-meta">
               {formatBytes(progress.downloaded)}
               {progress.total ? ` / ${formatBytes(progress.total)}` : ""}
+              {progress.speed_bps ? ` · ${formatBytes(progress.speed_bps)}/s` : ""}
+              {progress.speed_bps && progress.total && progress.downloaded != null
+                ? " · " + tr("about {n}s left", {
+                    n: Math.max(1, Math.round((progress.total - progress.downloaded) / progress.speed_bps)),
+                  })
+                : ""}
+              {!!progress.resumed_from && !progress.restarted
+                ? " · " + tr("resumed from {size}", { size: formatBytes(progress.resumed_from) })
+                : ""}
+              {progress.restarted
+                ? " · " + tr("the server did not allow resuming, so the download restarted from the beginning")
+                : ""}
+            </div>
+          )}
+          {installing && stage === "downloading" && (
+            <div className="update-actions">
+              <button type="button" className="btn btn-quiet" onClick={pauseDownload}>
+                {tr("Pause download")}
+              </button>
+              <button type="button" className="btn btn-quiet" onClick={() => void cancelDownload()}>
+                {tr("Cancel download")}
+              </button>
+            </div>
+          )}
+          {paused && !installing && (
+            <div className="update-actions">
+              <span className="update-hint">{tr("Download paused. The partial file is kept on this device.")}</span>
+              <button type="button" className="btn btn-primary" onClick={() => void install()}>
+                {tr("Resume download")}
+              </button>
+              <button type="button" className="btn btn-quiet" onClick={() => void cancelDownload()}>
+                {tr("Discard partial download")}
+              </button>
             </div>
           )}
           {done && stage === "done" && (

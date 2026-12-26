@@ -8,6 +8,9 @@ import {
   statusLabel,
   reasonLabel,
   agoLabel,
+  usageSummary,
+  expiryState,
+  daysLeft,
   type Sample,
   type Feed,
   type Health,
@@ -16,7 +19,7 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { flag } from "../countries";
 import { isTauri, native } from "../bridge";
 import { UpdateCenter } from "./UpdateCenter";
-import { tr } from "../i18n";
+import { language, tr } from "../i18n";
 
 export { native };
 type Catalog = {
@@ -249,7 +252,7 @@ function LiveServers({
   );
   const { awake, sleeping } = splitSleeping(rows);
 
-  const renderRow = ({ i, j, key, name, core, sample: s, health: h }: (typeof rows)[number]) => {
+  const renderRow = ({ i, j, key, name, core, protocol, sample: s, health: h }: (typeof rows)[number]) => {
     const active = c.automatic !== true && key === c.active.join(",");
     const latency = s?.latency ?? h?.latency;
     const ping = s?.ping ?? h?.ping;
@@ -273,6 +276,7 @@ function LiveServers({
         >
           <strong>{name}</strong>
           <small>
+            {protocol && <span className="proto-badge">{protocol}</span>}
             {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
             {tr("List {n}", { n: i + 1 })} · #{j + 1}
             {active ? " · " + tr("Selected") : ""}
@@ -401,6 +405,117 @@ function LiveServers({
         {tr("Ping measures an HTTP round trip through the core. Latency includes TLS verification. A cheap reachability check runs first, so dead servers never start a core.")}
       </small>
     </>
+  );
+}
+
+function formatBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value >= 100 || unit === 0 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function FeedCard({ feed, index, busy, run, setNotice }: {
+  feed: Feed;
+  index: number;
+  busy: boolean;
+  run: (action: string, value?: string, at?: number[]) => Promise<boolean>;
+  setNotice: (text: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const usage = usageSummary(feed.usage);
+  const expiry = usage ? expiryState(usage.expire) : "none";
+  const title = feed.title || (feed.remote
+    ? tr("Subscription {n}", { n: index + 1 })
+    : tr("Local import {n}", { n: index + 1 }));
+  return (
+    <article className="sub-card" data-expiry={expiry}>
+      <div className="sub-card-head">
+        <strong>{title}</strong>
+        <span className="sub-count">{tr("{count} servers", { count: feed.names.length })}</span>
+        {expiry === "expired" && <span className="sub-badge" data-tone="bad">{tr("Expired")}</span>}
+        {expiry === "soon" && <span className="sub-badge" data-tone="warn">{tr("Expires soon")}</span>}
+        {usage?.percent != null && usage.percent >= 90 && expiry !== "expired" &&
+          <span className="sub-badge" data-tone="warn">{tr("Almost out of data")}</span>}
+      </div>
+      {usage && (
+        <div className="sub-usage">
+          {usage.percent != null && (
+            <div className="sub-usage-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={usage.percent} aria-label={tr("Data used")}>
+              <span data-high={usage.percent >= 90 || undefined} style={{ width: `${usage.percent}%` }} />
+            </div>
+          )}
+          <p className="hint">
+            {usage.percent != null ? (
+              <>
+                <span dir="ltr">{formatBytes(usage.used)} / {formatBytes(usage.total)}</span>
+                {" "}{tr("used")} · <span dir="ltr">{formatBytes(usage.remaining ?? 0)}</span> {tr("left")}
+              </>
+            ) : (
+              <>
+                <span dir="ltr">{formatBytes(usage.used)}</span> {tr("used · unlimited")}
+              </>
+            )}
+            {usage.expire > 0 && (
+              <>
+                {" · "}
+                {expiry === "expired"
+                  ? <>{tr("expired")} <span dir="ltr">{new Date(usage.expire * 1000).toLocaleDateString(language() === "fa" ? "fa-IR" : undefined)}</span></>
+                  : <>{daysLeft(usage.expire)} {tr("days left")} · {tr("until")} <span dir="ltr">{new Date(usage.expire * 1000).toLocaleDateString(language() === "fa" ? "fa-IR" : undefined)}</span></>}
+              </>
+            )}
+          </p>
+        </div>
+      )}
+      <p className="hint">
+        {feed.remote ? tr("Subscription") : tr("Local import")}
+        {feed.updated_at ? " · " + tr("updated {ago}", { ago: agoText(feed.updated_at) }) : ""}
+        {!!feed.skipped && " · " + tr("{n} unsupported entries skipped", { n: feed.skipped })}
+      </p>
+      {feed.cores && <div className="sub-summary">
+        {["xray", "sing-box"].map(core => {
+          const count = feed.cores?.filter(k => k === core).length;
+          return count ? <small key={core}><RouteIcon name={core}/>{core === "xray" ? "Xray" : core} · {count}</small> : null;
+        })}
+      </div>}
+      {editing ? (
+        <div className="sub-rename">
+          <input className="input" value={name} autoFocus maxLength={80}
+            aria-label={tr("Subscription name")}
+            onChange={e => setName(e.target.value)} />
+          <button className="btn btn-primary" disabled={busy || !name.trim()}
+            onClick={async () => {
+              if (await run("rename", name.trim(), [index, 0])) setEditing(false);
+            }}>{tr("Save name")}</button>
+          <button className="btn btn-quiet" onClick={() => setEditing(false)}>{tr("Cancel")}</button>
+        </div>
+      ) : (
+        <div className="sub-actions">
+          {feed.remote && (
+            <button className="btn btn-quiet" disabled={busy}
+              onClick={async () => {
+                if (await run("refresh", "", [index, 0]))
+                  setNotice(tr("Subscription refreshed. Checking servers…"));
+              }}>{tr("Refresh")}</button>
+          )}
+          <button className="btn btn-quiet" disabled={busy}
+            onClick={() => { setName(feed.title ?? ""); setEditing(true); }}>
+            {tr("Rename")}
+          </button>
+          {feed.web_page_url && (
+            <button className="btn btn-quiet" disabled={busy}
+              onClick={() => void native("open_page", { page: "subscription", body: feed.web_page_url }).catch(() => undefined)}>
+              {tr("Provider page")}
+            </button>
+          )}
+          <ConfirmAction label={tr("Remove list")} disabled={busy}
+            message={tr("Remove this server list from this device?")}
+            onConfirm={() => void run("remove", "", [index, 0])} />
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -669,6 +784,12 @@ export function Servers({
         </button>
       </details>
       </div>
+      {state && !state.feeds.length && (
+        <div className="sub-empty">
+          <strong>{tr("No subscriptions yet")}</strong>
+          <p className="hint">{tr("Import a subscription link or server config above and its servers, data usage and expiry will appear here.")}</p>
+        </div>
+      )}
       {!!state?.feeds.length && <h3>{tr("My lists · {n}", { n: state.feeds.length })}</h3>}
       {!!state?.feeds.length && (
         <>
@@ -679,38 +800,17 @@ export function Servers({
             run={run}
             busy={busy}
           />
+          {state.feeds.some(f => f.remote) && (
+            <button className="btn btn-quiet" disabled={busy}
+              onClick={async () => {
+                if (await run("refresh_all"))
+                  setNotice(tr("All subscriptions refreshed. Checking servers…"));
+              }}>
+              {tr("Refresh all subscriptions")}
+            </button>
+          )}
           {state.feeds.map((f, i) => (
-            <div className="service-list" key={i}>
-              <strong>
-                {tr("{kind} {n} · {count} servers", { kind: f.remote ? tr("Subscription") : tr("Local import"), n: i + 1, count: f.names.length })}
-              </strong>
-              {f.cores && <div className="sub-summary">
-                {["xray", "sing-box"].map(core => {
-                  const count = f.cores?.filter(k => k === core).length;
-                  return count ? <small key={core}><RouteIcon name={core}/>{core === "xray" ? "Xray" : core} · {count}</small> : null;
-                })}
-              </div>}
-              {!!f.skipped && (
-                <p className="hint">{tr("{n} unsupported entries skipped", { n: f.skipped })}</p>
-              )}
-              <div>
-                {f.remote && (
-                  <button
-                    className="btn btn-quiet"
-                    disabled={busy}
-                    onClick={async () => {
-                      if (await run("refresh", "", [i, 0]))
-                        setNotice(tr("Subscription refreshed. Checking servers…"));
-                    }}
-                  >
-                    {tr("Refresh")}
-                  </button>
-                )}
-                <ConfirmAction label={tr("Remove list")} disabled={busy}
-                  message={tr("Remove this server list from this device?")}
-                  onConfirm={() => void run("remove", "", [i, 0])} />
-              </div>
-            </div>
+            <FeedCard key={i} feed={f} index={i} busy={busy} run={run} setNotice={setNotice} />
           ))}
           {state.automatic !== true && (
             <label className="preference-check">

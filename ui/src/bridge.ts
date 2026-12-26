@@ -60,12 +60,112 @@ async function call<T>(
 }
 
 /** Invoke a native command; browser previews have no engine backend. */
+// Browser-preview subscription catalog so the subscription cards can
+// be reviewed without a native backend.
+let mockCatalog: Record<string, unknown> | null = null;
+function mockServerLibrary(args: Record<string, unknown>): unknown {
+  const now = Math.floor(Date.now() / 1000);
+  if (!mockCatalog) {
+    mockCatalog = {
+      automatic: true,
+      revision: 1,
+      active: [0, 0],
+      fallback: false,
+      samples: [
+        { id: [0, 0], ping: 42, latency: 68, score: 60, time: now },
+        { id: [0, 1], ping: 88, latency: 120, score: 110, time: now },
+        { id: [1, 0], ping: 55, latency: 80, score: 72, time: now },
+      ],
+      health: [
+        { id: [0, 0], status: "healthy", reason: null, last_ok: now, last_fail: 0, next_test_at: now + 600, time: now, ping: 42, latency: 68, score: 60 },
+        { id: [0, 1], status: "slow", reason: null, last_ok: now, last_fail: 0, next_test_at: now + 600, time: now, ping: 88, latency: 120, score: 110 },
+        { id: [0, 2], status: "suspended", reason: "tcp", last_ok: now - 86400, last_fail: now - 600, next_test_at: now + 3600, time: now, ping: null, latency: null, score: 999 },
+        { id: [1, 0], status: "healthy", reason: null, last_ok: now, last_fail: 0, next_test_at: now + 600, time: now, ping: 55, latency: 80, score: 72 },
+      ],
+      feeds: [
+        {
+          names: ["Frankfurt · Hysteria2", "Amsterdam · Reality", "Old server"],
+          cores: ["sing-box", "xray", "xray"],
+          protocols: ["hysteria2", "vless", "trojan"],
+          skipped: 1,
+          remote: true,
+          title: "اشتراک اصلی",
+          updated_at: now - 3600,
+          update_interval_h: 12,
+          support_url: null,
+          web_page_url: "https://example.com/account",
+          usage: {
+            upload: 2_147_483_648,
+            download: 38_654_705_664,
+            total: 53_687_091_200,
+            expire: now + 12 * 86400,
+          },
+        },
+        {
+          names: ["WireGuard home"],
+          cores: ["sing-box"],
+          protocols: ["wireguard"],
+          skipped: 0,
+          remote: false,
+          title: null,
+          updated_at: now - 2 * 86400,
+          usage: null,
+        },
+      ],
+    };
+  }
+  const action = String(args.action ?? "list");
+  const at = (args.at as number[]) ?? [0, 0];
+  const feeds = mockCatalog.feeds as Record<string, unknown>[];
+  if (action === "probe_round" || action === "probe_one") {
+    return {
+      samples: mockCatalog.samples,
+      health: mockCatalog.health,
+      tested: 0,
+      remaining: 0,
+      outage: false,
+      paused: false,
+    };
+  }
+  if (action === "rename" && feeds[at[0]]) feeds[at[0]].title = String(args.input ?? "");
+  if (action === "remove") feeds.splice(at[0], 1);
+  if (action === "refresh" || action === "refresh_all") {
+    for (const feed of feeds) if (feed.remote) feed.updated_at = now;
+  }
+  if (action === "select") {
+    mockCatalog.active = at;
+    mockCatalog.automatic = false;
+  }
+  if (action === "automatic") {
+    mockCatalog.automatic = args.input === "inherit" ? null : args.input === "true";
+  }
+  if (action !== "list") {
+    mockCatalog.revision = Number(mockCatalog.revision ?? 1) + 1;
+  }
+  return structuredClone(mockCatalog);
+}
+
 export async function native<T>(
   command: string,
   args: Record<string, unknown> = {},
 ): Promise<T> {
-  if (!isTauri)
+  if (!isTauri) {
+    if (command === "server_library") return mockServerLibrary(args) as T;
+    if (command === "update_download_state") {
+      return (new URLSearchParams(window.location.search).get("pending") === "1"
+        ? {
+            tag: "v0.9.13-1",
+            file: "duru-vpn-0.9.13-arm64-v8a.apk",
+            downloaded: 62_914_560,
+            total: 115_343_360,
+          }
+        : null) as T;
+    }
+    if (command === "pause_update" || command === "cancel_update") {
+      return undefined as T;
+    }
     throw Error("Open Duru VPN on Android, Linux or Windows to use this feature.");
+  }
   return call<T>(command, args);
 }
 

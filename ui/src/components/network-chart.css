@@ -1,5 +1,5 @@
 .network-panel {
-  --download: #0876df;
+  --download: #0a84ff;
   --upload: #008678;
   background: var(--surface);
   color: var(--text);
@@ -153,3 +153,21 @@
 }
 .chart-message { display: grid; justify-items: center; gap: .7rem; }
 .chart-message svg { color: var(--accent-strong); }
+
+/* Speedify-style traffic graph: flowing filled areas, peak chip,
+   dashed average, statistics row under the plot. */
+.net-average { stroke: var(--text-dim); stroke-width: 1; stroke-dasharray: 5 5; fill: none; opacity: .65; vector-effect: non-scaling-stroke; }
+.net-peak {
+  position: absolute; transform: translate(-50%, -130%);
+  padding: 1px 7px; border-radius: 999px; pointer-events: none;
+  background: var(--download); color: #fff;
+  font-size: .68rem; font-weight: 700; white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(10, 132, 255, .35);
+}
+.net-stats {
+  display: flex; gap: 1.1rem; flex-wrap: wrap;
+  margin-top: 1.7rem; font-size: .75rem; color: var(--text-dim);
+}
+.net-stats strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.net-window { margin-left: auto; }
+.net-line { stroke-width: 2.4; }

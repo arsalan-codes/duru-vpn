@@ -872,7 +872,13 @@ export function storedLanguage(): Language {
 
 let currentLanguage: Language = "en";
 
-/** Switch language, persist it and set lang/dir for RTL layout. */
+/**
+ * Switch language and persist it. The layout direction never changes:
+ * the shell, rows and controls keep one stable LTR layout in both
+ * languages, only the copy changes. Persian text still reads correctly
+ * through the Unicode bidi algorithm (see `unicode-bidi: plaintext`
+ * in styles.css), without mirroring the interface.
+ */
 export function applyLanguage(language: Language) {
   currentLanguage = language;
   try {
@@ -881,7 +887,8 @@ export function applyLanguage(language: Language) {
     /* The choice still applies for this session. */
   }
   document.documentElement.lang = language === "fa" ? "fa" : "en";
-  document.documentElement.dir = language === "fa" ? "rtl" : "ltr";
+  document.documentElement.dir = "ltr";
+  document.documentElement.dataset.language = language;
 }
 
 export const translate: Translate = (key, vars) => {

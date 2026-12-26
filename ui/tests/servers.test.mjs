@@ -5,6 +5,9 @@ import {
   classifyInput,
   splitSleeping,
   agoLabel,
+  usageSummary,
+  expiryState,
+  daysLeft,
 } from "../src/servers.ts";
 const feeds = [
   { names: ["West", "East"] },
@@ -69,4 +72,26 @@ test("ago labels", () => {
   assert.equal(agoLabel(now - 600, now), "10 min ago");
   assert.equal(agoLabel(now - 7200, now), "2 h ago");
   assert.equal(agoLabel(now - 172800, now), "2 d ago");
+});
+
+test("subscription usage and expiry summaries", () => {
+  const usage = { upload: 100, download: 300, total: 1000, expire: 2000 };
+  assert.deepEqual(usageSummary(usage), {
+    used: 400, total: 1000, remaining: 600, percent: 40, expire: 2000,
+  });
+  assert.equal(usageSummary({ upload: 5, download: 5, total: 0, expire: 0 }).percent, null);
+  assert.equal(usageSummary(null), null);
+  assert.equal(expiryState(0, 100), "none");
+  assert.equal(expiryState(50, 100), "expired");
+  assert.equal(expiryState(100 + 2 * 86400, 100), "soon");
+  assert.equal(expiryState(100 + 30 * 86400, 100), "ok");
+  assert.equal(daysLeft(100 + 36 * 3600, 100), 2);
+});
+
+test("server search matches protocol names", () => {
+  const rows = serverRows(
+    [{ names: ["A", "B"], cores: ["sing-box", "sing-box"], protocols: ["hysteria2", "vless"] }],
+    new Map(), "hysteria", "original", -1, new Map(),
+  );
+  assert.deepEqual(rows.map(r => r.name), ["A"]);
 });

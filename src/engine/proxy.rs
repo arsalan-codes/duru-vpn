@@ -19,11 +19,39 @@ struct Node {
     name: String,
     out: Value,
 }
+#[derive(Serialize, Deserialize, Clone, Default)]
+struct Usage {
+    upload: u64,
+    download: u64,
+    /// 0 = unlimited.
+    total: u64,
+    /// Unix seconds; 0 = no expiry.
+    expire: u64,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Feed {
     url: Option<String>,
     nodes: Vec<Node>,
     skipped: usize,
+    /// Provider title (Profile-Title) or the user's own name.
+    #[serde(default)]
+    title: Option<String>,
+    /// True once the user renames it; refresh keeps the user's name.
+    #[serde(default)]
+    renamed: bool,
+    #[serde(default)]
+    usage: Option<Usage>,
+    /// Unix seconds of the last successful fetch.
+    #[serde(default)]
+    updated_at: u64,
+    /// Profile-Update-Interval, in hours.
+    #[serde(default)]
+    update_interval_h: Option<u64>,
+    #[serde(default)]
+    support_url: Option<String>,
+    #[serde(default)]
+    web_page_url: Option<String>,
 }
 #[derive(Serialize, Deserialize, Default)]
 struct Catalog {
@@ -92,6 +120,15 @@ pub(super) fn catalog_kinds(cfg: &Config) -> &'static [BackendKind] {
     }
 }
 
+fn protocol(node: &Node) -> String {
+    node.out
+        .get("protocol")
+        .or_else(|| node.out.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or("server")
+        .to_ascii_lowercase()
+}
+
 fn core(node: &Node) -> BackendKind {
     if node.out.get("protocol").is_some() {
         BackendKind::Xray
@@ -116,6 +153,7 @@ async fn download(url: String, x: Option<bool>) -> Result<Feed> {
         "Subscription returned HTTP {}",
         res.status().as_u16()
     );
+    let meta = subscription_meta(res.headers());
     let mut data = Vec::new();
     while let Some(chunk) = res.chunk().await.map_err(|_| err())? {
         ensure!(
@@ -124,11 +162,79 @@ async fn download(url: String, x: Option<bool>) -> Result<Feed> {
         );
         data.extend_from_slice(&chunk);
     }
-    import::parse_for(
+    let mut feed = import::parse_for(
         std::str::from_utf8(&data).context("Expected text subscription")?,
         x,
         Some(url),
-    )
+    )?;
+    feed.title = meta.title;
+    feed.usage = meta.usage;
+    feed.update_interval_h = meta.update_interval_h;
+    feed.support_url = meta.support_url;
+    feed.web_page_url = meta.web_page_url;
+    feed.updated_at = super::unix_now();
+    Ok(feed)
+}
+
+#[derive(Default)]
+struct SubscriptionMeta {
+    title: Option<String>,
+    usage: Option<Usage>,
+    update_interval_h: Option<u64>,
+    support_url: Option<String>,
+    web_page_url: Option<String>,
+}
+
+/// Standard subscription headers (Hiddify/Streisand/NekoBox family):
+/// Subscription-Userinfo, Profile-Title, Profile-Update-Interval,
+/// support-url, profile-web-page-url. Missing headers clear old
+/// values on refresh instead of showing stale usage.
+fn subscription_meta(headers: &reqwest::header::HeaderMap) -> SubscriptionMeta {
+    let text = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    let usage = text("subscription-userinfo").map(|value| {
+        let mut usage = Usage::default();
+        for pair in value.split(';') {
+            if let Some((key, number)) = pair.trim().split_once('=') {
+                let number: u64 = number.trim().parse().unwrap_or(0);
+                match key.trim() {
+                    "upload" => usage.upload = number,
+                    "download" => usage.download = number,
+                    "total" => usage.total = number,
+                    "expire" => usage.expire = number,
+                    _ => {}
+                }
+            }
+        }
+        usage
+    });
+    let title = text("profile-title").map(|value| {
+        // Providers send plain text or `base64:<utf8>`.
+        value
+            .strip_prefix("base64:")
+            .and_then(|encoded| {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                STANDARD
+                    .decode(encoded.trim())
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+            })
+            .unwrap_or(value)
+    });
+    let https = |value: Option<String>| value.filter(|v| v.starts_with("https://"));
+    SubscriptionMeta {
+        title,
+        usage,
+        update_interval_h: text("profile-update-interval")
+            .and_then(|v| v.parse().ok()),
+        support_url: https(text("support-url")),
+        web_page_url: https(text("profile-web-page-url")),
+    }
 }
 
 /// What the user pasted, detected before parsing. The clipboard text
@@ -238,6 +344,11 @@ async fn preview(cfg: &Config, c: &Catalog, input: &str, x: Option<bool>) -> Res
         "skipped": feed.skipped,
         "remote": feed.url.is_some(),
         "duplicate": duplicate,
+        "title": feed.title,
+        "usage": feed.usage.as_ref().map(|u| json!({
+            "upload": u.upload, "download": u.download,
+            "total": u.total, "expire": u.expire,
+        })),
     }))
 }
 
@@ -299,9 +410,45 @@ pub async fn manage(
                 c.active[0] -= 1;
             }
         }
+        "rename" => {
+            let feed = c.feeds.get_mut(i).context(stale)?;
+            let name = input.trim();
+            ensure!(!name.is_empty() && name.chars().count() <= 80, "Invalid name");
+            feed.title = Some(name.to_owned());
+            feed.renamed = true;
+        }
+        "refresh_all" => {
+            for index in 0..c.feeds.len() {
+                let Some(url) = c.feeds[index].url.clone() else {
+                    continue;
+                };
+                // One failing subscription never blocks the others or
+                // drops its existing servers.
+                if let Ok(mut fresh) = download(url, x).await {
+                    if c.feeds[index].renamed {
+                        fresh.title = c.feeds[index].title.clone();
+                        fresh.renamed = true;
+                    }
+                    if c.active[0] == index {
+                        let selected = c.feeds[index].nodes[c.active[1]].clone();
+                        c.active[1] = fresh
+                            .nodes
+                            .iter()
+                            .position(|n| *n == selected)
+                            .or_else(|| fresh.nodes.iter().position(|n| n.name == selected.name))
+                            .unwrap_or(0);
+                    }
+                    c.feeds[index] = fresh;
+                }
+            }
+        }
         "refresh" => {
             let old = c.feeds.get(i).context(stale)?;
-            let fresh = download(old.url.clone().context("No remote subscription")?, x).await?;
+            let mut fresh = download(old.url.clone().context("No remote subscription")?, x).await?;
+            if old.renamed {
+                fresh.title = old.title.clone();
+                fresh.renamed = true;
+            }
             if c.active[0] == i {
                 let selected = &old.nodes[c.active[1]];
                 c.active[1] = fresh
@@ -325,7 +472,7 @@ pub async fn manage(
         _ => bail!("Unknown server operation"),
     }
     if action != "list" {
-        if matches!(action, "add" | "remove" | "refresh") {
+        if matches!(action, "add" | "remove" | "refresh" | "refresh_all") {
             c.revision += 1;
         }
         let bytes = serde_json::to_vec(&c)?;
@@ -333,7 +480,7 @@ pub async fn manage(
         std::fs::create_dir_all(&cfg.paths.data_dir)?;
         super::psiphon::write_private(&path(&cfg), &bytes)?;
         let _ = std::fs::remove_file(path(&cfg).with_extension("recent"));
-        if matches!(action, "add" | "remove" | "refresh") {
+        if matches!(action, "add" | "remove" | "refresh" | "refresh_all") {
             // Prune history of removed servers; a refresh also resets
             // backoff, since failures may belong to the old list/network.
             let mut store = health::load_store(&cfg, &c);
@@ -346,7 +493,7 @@ pub async fn manage(
         }
     }
     Ok(
-        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"health":health::view(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"cores":f.nodes.iter().map(|n|core(n).as_str()).collect::<Vec<_>>(),"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some()})).collect::<Vec<_>>()}),
+        json!({"automatic":c.automatic,"revision":c.revision,"samples":latency::read(&cfg,&c),"health":health::view(&cfg,&c),"active":c.active,"fallback":c.fallback,"feeds":c.feeds.iter().map(|f|json!({"cores":f.nodes.iter().map(|n|core(n).as_str()).collect::<Vec<_>>(),"protocols":f.nodes.iter().map(|n|protocol(n)).collect::<Vec<_>>(),"names":f.nodes.iter().map(|n|&n.name).collect::<Vec<_>>(),"skipped":f.skipped,"remote":f.url.is_some(),"title":f.title,"updated_at":f.updated_at,"update_interval_h":f.update_interval_h,"support_url":f.support_url,"web_page_url":f.web_page_url,"usage":f.usage.as_ref().map(|u|json!({"upload":u.upload,"download":u.download,"total":u.total,"expire":u.expire}))})).collect::<Vec<_>>()}),
     )
 }
 
@@ -1120,4 +1267,26 @@ mod tests {
             std::fs::remove_dir_all(&cfg.paths.data_dir).unwrap();
         }
     }
+}
+
+#[test]
+fn subscription_headers_parse_usage_title_and_expiry() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "subscription-userinfo",
+        "upload=100; download=200; total=1000; expire=1893456000"
+            .parse()
+            .unwrap(),
+    );
+    headers.insert("profile-title", "base64:2KfYtNiq2LHYp9qp".parse().unwrap());
+    headers.insert("profile-update-interval", "12".parse().unwrap());
+    headers.insert("support-url", "http://insecure.example".parse().unwrap());
+    let meta = subscription_meta(&headers);
+    let usage = meta.usage.unwrap();
+    assert_eq!((usage.upload, usage.download, usage.total, usage.expire), (100, 200, 1000, 1893456000));
+    assert_eq!(meta.title.as_deref(), Some("اشتراک"));
+    assert_eq!(meta.update_interval_h, Some(12));
+    assert!(meta.support_url.is_none());
+    let empty = subscription_meta(&reqwest::header::HeaderMap::new());
+    assert!(empty.usage.is_none() && empty.title.is_none());
 }

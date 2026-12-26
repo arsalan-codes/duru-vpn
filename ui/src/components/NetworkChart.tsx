@@ -1,5 +1,5 @@
 import { useId, useState, type PointerEvent } from "react";
-import { lossSummary, MAX_SAMPLE_MS, size, timeWindow, type PlotPoint } from "../traffic";
+import { lossSummary, MAX_SAMPLE_MS, seriesStats, size, smoothPath, timeWindow, type PlotPoint } from "../traffic";
 import { tr } from "../i18n";
 import "./network-chart.css";
 
@@ -38,6 +38,8 @@ export function NetworkChart({ samples, metric, source, now }: {
     ...(secondary ? [{ label: tr("Upload"), value: selected.second ?? 0 }] : []),
   ];
   const description = legend.map(l => l.label + " " + format(l.value, metric)).join(", ");
+  const stats = seriesStats(points.map(p => p.value));
+  const peakPoint = points[stats.peakIndex];
 
   function inspect(event: PointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -51,7 +53,7 @@ export function NetworkChart({ samples, metric, source, now }: {
       <div className="net-readout">
         {legend.map(({ label, value }, i) => (
           <div className={i ? "net-secondary" : "net-primary"} key={label}>
-            <span>{label}</span>
+            <span>{secondary ? (i ? "↑ " : "↓ ") : ""}{label}</span>
             <strong>{format(value, metric)}</strong>
           </div>
         ))}
@@ -63,6 +65,7 @@ export function NetworkChart({ samples, metric, source, now }: {
       <div className="net-plot">
         <div className="net-scale" aria-hidden="true">
           <span>{format(ceiling, metric)}</span>
+          <span>{format(ceiling / 2, metric)}</span>
           <span>0</span>
         </div>
         <div
@@ -101,21 +104,24 @@ export function NetworkChart({ samples, metric, source, now }: {
             {[0, 50, 100].map(level => (
               <path className="net-grid" d={`M0 ${level} H600`} key={level} />
             ))}
+            {stats.average > 0 && (
+              <path className="net-average" d={`M0 ${y(stats.average)} H600`} />
+            )}
             {legend.map(({ label }, series) => {
               const fill = gradient + series;
               return (
                 <g key={label} className={series ? "net-secondary" : "net-primary"}>
                   <defs>
                     <linearGradient id={fill} x1="0" x2="0" y1="0" y2="1">
-                      <stop offset="0" stopColor="currentColor" stopOpacity=".24" />
+                      <stop offset="0" stopColor="currentColor" stopOpacity=".38" />
                       <stop offset="1" stopColor="currentColor" stopOpacity=".015" />
                     </linearGradient>
                   </defs>
                   {segments.map((segment, i) => {
-                    const path = "M" + segment.map(point => {
+                    const path = smoothPath(segment.map(point => {
                       const value = series ? point.second ?? 0 : point.value;
-                      return `${point.x * 600},${y(value)}`;
-                    }).join(" L");
+                      return { x: point.x * 600, y: y(value) };
+                    }));
                     const left = segment[0].x * 600;
                     const right = segment[segment.length - 1].x * 600;
                     return segment.length === 1
@@ -134,10 +140,20 @@ export function NetworkChart({ samples, metric, source, now }: {
             <span key={label} className={"net-marker " + (i ? "net-secondary" : "net-primary")}
               style={{ left: selected.x * 100 + "%", top: y(value) + "%" }} />
           ))}
+          {peakPoint && stats.peak > 0 && (
+            <span className="net-peak" style={{ left: peakPoint.x * 100 + "%", top: y(stats.peak) + "%" }}>
+              {format(stats.peak, metric)}
+            </span>
+          )}
           <div className="net-axis" aria-hidden="true">
             {[1, 2/3, 1/3, 0].map(f => <span key={f}>{f ? tr("{n}s", { n: Math.round(duration * f / 1000) }) : tr("Now")}</span>)}
           </div>
         </div>
+      </div>
+      <div className="net-stats">
+        <span>{tr("Peak")} <strong>{format(stats.peak, metric)}</strong></span>
+        <span>{tr("Average")} <strong>{format(stats.average, metric)}</strong></span>
+        <span className="net-window">{tr("Last {n}s", { n: Math.round(duration / 1000) })}</span>
       </div>
     </div>
   );

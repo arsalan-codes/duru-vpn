@@ -175,3 +175,32 @@ export function lossSummary(results: boolean[]) {
   const missed = results.filter(ok => !ok).length;
   return { missed, percent: results.length ? Math.round(100 * missed / results.length) : null };
 }
+
+/** Peak and mean of a plotted series (Speedify-style statistics row). */
+export function seriesStats(values: number[]) {
+  const clean = values.filter(v => Number.isFinite(v) && v >= 0);
+  if (!clean.length) return { peak: 0, average: 0, peakIndex: -1 };
+  let peak = 0, peakIndex = 0, sum = 0;
+  clean.forEach((v, i) => { sum += v; if (v > peak) { peak = v; peakIndex = i; } });
+  return { peak, average: sum / clean.length, peakIndex };
+}
+
+/** Smooth SVG path through points (Catmull-Rom → cubic Bézier), the
+ *  flowing filled-area look of Speedify's traffic graph. */
+export function smoothPath(points: { x: number; y: number }[]): string {
+  if (!points.length) return "";
+  if (points.length === 1) return `M${points[0].x},${points[0].y} h0.1`;
+  let d = `M${points[0].x},${points[0].y}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[Math.max(0, i - 1)];
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const p3 = points[Math.min(points.length - 1, i + 2)];
+    const c1x = p1.x + (p2.x - p0.x) / 6;
+    const c1y = p1.y + (p2.y - p0.y) / 6;
+    const c2x = p2.x - (p3.x - p1.x) / 6;
+    const c2y = p2.y - (p3.y - p1.y) / 6;
+    d += ` C${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p2.x},${p2.y}`;
+  }
+  return d;
+}

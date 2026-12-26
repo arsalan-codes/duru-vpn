@@ -1781,10 +1781,6 @@ button.line:hover,
 [data-state="connected"] .bar button.toggle > span {
   transform: translateX(10px);
 }
-[dir="rtl"] .bar button.toggle > span { transform: translateX(10px); }
-[dir="rtl"] [data-state="connected"] .bar button.toggle > span {
-  transform: translateX(-10px);
-}
 
 /* First-run onboarding card */
 .onboarding {
@@ -1871,9 +1867,46 @@ button.line:hover,
   font-weight: 700;
 }
 
-/* RTL: rows and ribbons follow the writing direction; numeric and
-   Latin technical values stay readable. */
-[dir="rtl"] .line { text-align: right; }
-[dir="rtl"] .line > span { margin-left: 0; margin-right: auto; text-align: left; }
-[dir="rtl"] .bar button.toggle { margin-right: 0; margin-left: 10px; }
-[dir="rtl"] .settings-status { text-align: right; }
+/* Layout direction is fixed in both languages (see i18n.ts); Persian
+   copy must not mirror rows or controls. */
+
+/* Subscription cards (0.9.12) */
+.sub-card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+  background: var(--surface);
+}
+.sub-card[data-expiry="expired"] { border-color: var(--red); }
+.sub-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sub-card-head strong { font-size: .95rem; overflow-wrap: anywhere; }
+.sub-count { color: var(--text-dim); font-size: .78rem; }
+.sub-badge {
+  font-size: .7rem; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+  background: var(--amber); color: #1a1205;
+}
+.sub-badge[data-tone="bad"] { background: var(--red); color: #fff; }
+.sub-usage-bar {
+  height: 8px; border-radius: 999px; overflow: hidden;
+  background: var(--border);
+}
+.sub-usage-bar > span {
+  display: block; height: 100%; border-radius: inherit;
+  background: linear-gradient(90deg, var(--teal), var(--blue));
+  transition: width .4s var(--ease);
+}
+.sub-usage-bar > span[data-high] { background: var(--red); }
+.sub-actions, .sub-rename { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.sub-rename .input { flex: 1 1 10rem; }
+.sub-empty {
+  border: 1px dashed var(--border-strong); border-radius: 14px;
+  padding: 16px; text-align: center; display: grid; gap: 4px;
+}
+.proto-badge {
+  display: inline-block; padding: 0 6px; margin-right: 6px;
+  border: 1px solid var(--border-strong); border-radius: 999px;
+  font-size: .68rem; font-weight: 700; text-transform: uppercase;
+  color: var(--text-dim); vertical-align: 1px;
+}
