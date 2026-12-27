@@ -45,6 +45,15 @@ pub struct Config {
     pub(crate) parked_tun: Option<std::sync::Arc<std::sync::Mutex<Option<crate::engine::tun::TunHandle>>>>,
 }
 
+// `Config` is moved into spawned engine tasks on every platform, so it
+// must stay `Send + Sync`. A raw-pointer Windows job handle inside the
+// parked TUN handle once broke this on Windows only (CI caught it, a
+// Linux check could not); keep the guard where the field lives.
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Config>();
+};
+
 impl Config {
     /// Desktop Pause flag file. The UI creates it to pause (fail-closed)
     /// and removes it to resume; see `engine::pause`. Defaults to

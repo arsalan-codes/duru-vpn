@@ -230,7 +230,7 @@ unsafe fn libc_kill(pid: i32, signal: i32) {
 #[cfg(windows)]
 pub mod job {
     use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::process::Child;
 
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
@@ -282,18 +282,22 @@ pub mod job {
             length: u32,
         ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
-    pub struct Job(*mut c_void);
+    /// Owned kill-on-close job handle. `OwnedHandle` (unlike a raw
+    /// `*mut c_void`) is `Send + Sync`: Windows handles may be moved
+    /// between threads and closed from any thread. That matters beyond
+    /// this module — `ChildProcess` holds a `Job`, `TunHandle` holds a
+    /// `ChildProcess`, and `Config` holds the parked `TunHandle`, so a
+    /// raw-pointer job made `Config` itself `!Send` on Windows and
+    /// every spawned engine future failed to compile in CI.
+    pub struct Job(OwnedHandle);
 
-    impl Drop for Job {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { CloseHandle(self.0) };
-            }
-        }
-    }
+    // Compile-time regression guard for the above.
+    const _: fn() = || {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Job>();
+    };
 
     /// Best-effort: if the job cannot be created or assigned (already in
     /// an incompatible job), the stdin-close kill in `proxy_stdio` still
@@ -310,11 +314,11 @@ pub mod job {
             if handle.is_null() {
                 return None;
             }
-            let job = Job(handle);
+            let job = Job(OwnedHandle::from_raw_handle(handle));
             let mut info = ExtendedLimitInformation::default();
             info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if SetInformationJobObject(
-                job.0,
+                job.0.as_raw_handle() as *mut c_void,
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
                 &info as *const _ as *const c_void,
                 std::mem::size_of::<ExtendedLimitInformation>() as u32,
@@ -322,7 +326,7 @@ pub mod job {
             {
                 return None;
             }
-            if AssignProcessToJobObject(job.0, process) == 0 {
+            if AssignProcessToJobObject(job.0.as_raw_handle() as *mut c_void, process) == 0 {
                 return None;
             }
             Some(job)

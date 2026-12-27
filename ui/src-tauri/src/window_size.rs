@@ -97,7 +97,7 @@ static LAST_SAVE: Mutex<Option<(Instant, WindowSize)>> = Mutex::new(None);
 
 /// Current logical inner size, unless the window is maximized/minimized
 /// (those states must not overwrite the remembered normal size).
-fn current_size(window: &tauri::WebviewWindow) -> Option<WindowSize> {
+fn current_size(window: &tauri::Window) -> Option<WindowSize> {
     if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return None;
     }
@@ -108,7 +108,7 @@ fn current_size(window: &tauri::WebviewWindow) -> Option<WindowSize> {
 }
 
 /// Save now (close, hide-to-tray, quit).
-pub fn save_now(window: &tauri::WebviewWindow) {
+pub fn save_now(window: &tauri::Window) {
     if let Some(size) = current_size(window) {
         save_to(&store_path(), size);
         if let Ok(mut last) = LAST_SAVE.lock() {
@@ -119,7 +119,7 @@ pub fn save_now(window: &tauri::WebviewWindow) {
 
 /// Save at most twice a second while the user drags an edge, so the size
 /// is already on disk even if the app is killed right after resizing.
-pub fn save_debounced(window: &tauri::WebviewWindow) {
+pub fn save_debounced(window: &tauri::Window) {
     let Some(size) = current_size(window) else {
         return;
     };
