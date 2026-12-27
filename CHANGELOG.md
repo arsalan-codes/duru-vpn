@@ -1,5 +1,31 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.13
+
+- Windows is completely silent now: no cmd windows from lyrebird or any helper, ever.
+- The desktop window can be resized and maximized; your size is remembered for next launch.
+- Desktop intelligence: Lantern joins Auto, dead tunnels are detected and restarted, kill switch protects from the first second.
+- Network changes and sleep/wake on Windows and Linux recover the connection automatically.
+- Stability hardening across every desktop section: bounded restarts, honest status, no orphan helpers.
+
+### Silent Windows (no console windows)
+
+- The previous no-console claim failed on a real device: lyrebird.exe is a console program and Arti/Aether spawned it without CREATE_NO_WINDOW, so opening the app (bridge probes) opened many cmd windows. Every pluggable transport on Windows now starts through a hidden `duru-vpn pt-launch` launcher in the GUI-subsystem engine, which spawns the real transport with CREATE_NO_WINDOW, proxies stdin/stdout/stderr byte-for-byte, keeps per-transport state separate, and kills the transport when the launcher dies (kill-on-close Job Object). Aether's own Tor/PT spawns and its Psiphon client are covered too. The official lyrebird binary ships unmodified with the same hash verification; packaging smoke-tests the PT greeting through the launcher. The hidden-console AllocConsole hack is gone.
+
+### Resizable desktop window with remembered size
+
+- The Windows/Linux window is resizable (minimum 360×560, default 420×760) and maximizable, with a maximize/restore titlebar button. The chosen logical size is saved atomically beside the user config and restored before the window shows, with DPI-correct scaling; maximized/minimized and corrupt values are never saved. Android is unchanged.
+
+### Desktop intelligence and stability
+
+- Auto now races Lantern as a candidate alongside Tor, Psiphon, Proton, subscriptions and Aether.
+- Every engine has a post-ready exit health monitor (Tor, Aether, Lantern, Psiphon, Proton, proxy cores): a tunnel that dies after connecting is detected within minutes and restarted/fallen back instead of showing "connected" forever.
+- With TUN + kill switch, the front-end is installed before the engine bootstraps, so traffic is fail-closed from the first second instead of direct during startup. A dead parked TUN front-end no longer poisons later attempts.
+- Engine crashes restart with bounded backoff (2s/4s/8s, max 3 consecutive; quick startup failures are not retried). Windows network-change detection is real now (adapter/gateway aware, ignores our own TUN), and sleep/wake is detected and recovered on Windows and Linux.
+- Windows sidecars run in a kill-on-close Job Object: Disconnect leaves no orphan lyrebird/helper processes.
+- Windows now adopts/stops an external (CLI/service) engine like Linux, stale status snapshots are no longer trusted as "running", the in-app Windows update exits the app so the installer can replace files (close-to-tray no longer deadlocks it), helper commands (bridges/tasklist/netstat/PowerShell) are timeout-bounded, and Linux packages depend on polkit/xdg-utils.
+- Bridge probes no longer run while paused; non-A/AAAA DNS queries in the Windows tunnel are rejected instead of leaking to the local resolver; a default-route bypass and an empty SOCKS password are rejected in config; sidecar log output is bounded.
+
 ## Unreleased · 0.9.12
 
 - Update downloads can pause and resume; an interrupted download continues where it stopped.

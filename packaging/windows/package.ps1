@@ -218,6 +218,31 @@ Copy-Item target/pt/lyrebird.exe $stage
 Copy-Item target/pt/LICENSE.lyrebird "$stage/LICENSE.lyrebird"
 Invoke-SmokeTest 'lyrebird.exe' "$stage/lyrebird.exe" '--help'
 
+# Managed transports must work through the engine's hidden pt-launch (the
+# path Arti and Aether actually use on Windows) with redirected pipes and
+# no console: the PT protocol greeting has to come back untouched.
+$ptInfo = New-Object System.Diagnostics.ProcessStartInfo
+$ptInfo.FileName = (Resolve-Path "$stage/duru-vpn.exe").Path
+$ptInfo.Arguments = 'pt-launch -- "' + (Resolve-Path "$stage/lyrebird.exe").Path + '"'
+$ptInfo.UseShellExecute = $false
+$ptInfo.CreateNoWindow = $true
+$ptInfo.RedirectStandardInput = $true
+$ptInfo.RedirectStandardOutput = $true
+$ptInfo.RedirectStandardError = $true
+$ptInfo.EnvironmentVariables['TOR_PT_MANAGED_TRANSPORT_VER'] = '1'
+$ptInfo.EnvironmentVariables['TOR_PT_STATE_LOCATION'] = Join-Path $env:TEMP 'duru-vpn-pt-smoke'
+$ptInfo.EnvironmentVariables['TOR_PT_EXIT_ON_STDIN_CLOSE'] = '1'
+$ptInfo.EnvironmentVariables['TOR_PT_CLIENT_TRANSPORTS'] = 'obfs4,webtunnel,snowflake,meek_lite'
+$pt = [System.Diagnostics.Process]::Start($ptInfo)
+$ptOutput = $pt.StandardOutput.ReadToEndAsync()
+$pt.StandardInput.Close()
+if (-not $pt.WaitForExit(15000)) { $pt.Kill($true); throw 'pt-launch lyrebird smoke test timed out' }
+$greeting = $ptOutput.GetAwaiter().GetResult()
+if ($greeting -notmatch 'VERSION 1' -or $greeting -notmatch 'CMETHODS DONE') {
+    throw "pt-launch lyrebird greeting missing: $greeting"
+}
+Write-Output 'pt-launch lyrebird greeting OK (VERSION/CMETHODS DONE, no console)'
+
 & "$stage/duru-vpn.exe" check --config examples/duru-vpn.toml
 if ($LASTEXITCODE) { throw 'Configuration smoke test failed' }
 
@@ -225,7 +250,10 @@ if ($LASTEXITCODE) { throw 'Configuration smoke test failed' }
 # engine are GUI-subsystem binaries (PE optional-header subsystem 2).
 # The engine re-attaches to a parent terminal for CLI subcommands and
 # logs to a file in core mode; sidecar cores are spawned with
-# CREATE_NO_WINDOW by the engine.
+# CREATE_NO_WINDOW by the engine, and managed pluggable transports
+# (lyrebird/conjure/overrides, including Aether's grandchildren) run
+# through `duru-vpn pt-launch`, which starts them with CREATE_NO_WINDOW
+# and proxies the PT protocol pipes.
 function Get-PeSubsystem($path) {
     $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $path).Path)
     $peOffset = [System.BitConverter]::ToInt32($bytes, 0x3C)

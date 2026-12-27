@@ -1,4 +1,5 @@
-import { closeWindow, minimizeWindow } from "../bridge";
+import { useEffect, useState } from "react";
+import { closeWindow, isTauri, minimizeWindow, toggleMaximizeWindow } from "../bridge";
 import { Icon } from "../icons";
 import type { Translate } from "../i18n";
 
@@ -13,9 +14,28 @@ export function Titlebar({
   demo: boolean;
   state: string;
 }) {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!isTauri || demo) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void (async () => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const sync = () => void win.isMaximized().then(setMaximized).catch(() => {});
+      sync();
+      const stop = await win.onResized(sync);
+      if (cancelled) stop();
+      else unlisten = stop;
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [demo]);
   return (
-    // Fixed-size desktop window (420x760, not resizable/maximizable in
-    // tauri.conf.json): no maximize button and no double-click maximize.
+    // Resizable desktop window: edge-drag and maximize/restore work, and
+    // the backend remembers the user's chosen size for the next launch.
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-brand" data-tauri-drag-region>
         <span className="titlebar-name" data-tauri-drag-region>
@@ -41,6 +61,15 @@ export function Titlebar({
           onClick={() => void minimizeWindow()}
         >
           <Icon name="winMin" size={13} />
+        </button>
+        <button
+          type="button"
+          className="window-btn"
+          aria-label={t(maximized ? "win.restore" : "win.maximize")}
+          title={t(maximized ? "win.restore" : "win.maximize")}
+          onClick={() => void toggleMaximizeWindow()}
+        >
+          <Icon name="winMax" size={12} />
         </button>
         <button
           type="button"

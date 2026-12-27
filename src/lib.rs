@@ -4,6 +4,7 @@
 pub mod cli;
 pub mod config;
 pub mod engine;
+pub mod pt_launch;
 
 /// Windows files inherit the ACL of the user's profile directory.
 pub fn private_file() -> std::fs::OpenOptions {

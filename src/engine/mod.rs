@@ -191,6 +191,7 @@ where F: Future<Output = ()> + Send + 'static,
             "SOCKS5 listener ready"
         );
 
+        let health_client = client.clone();
         let server = Arc::new(socks::Server::new(
             client,
             lanes,
@@ -244,6 +245,9 @@ where F: Future<Output = ()> + Send + 'static,
                 Ok(())
             }
             r = server.serve(listener) => r,
+            _ = tor_health_monitor(health_client) => {
+                Err(anyhow::anyhow!("repeated Tor exit health checks failed"))
+            }
             exit = pausable_tun.run() => match exit {
                 Ok(()) => Err(anyhow::anyhow!("the TUN forwarder stopped unexpectedly")),
                 Err(err) => Err(err),
@@ -268,6 +272,33 @@ where F: Future<Output = ()> + Send + 'static,
 
     drop(status_guard);
     outcome
+}
+
+/// Tor post-ready health: Arti's ready flag latches, so a tunnel that
+/// dies after bootstrap would show "connected" forever. Probe a real
+/// exit stream periodically; three consecutive failures end the attempt
+/// for the connectivity layer to restart. The probe rides Tor itself,
+/// never the direct network, including while paused (engine stays warm).
+async fn tor_health_monitor(client: Arc<TorClient<runtime::EngineRuntime>>) {
+    let mut failed = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(if failed == 0 { 120 } else { 30 })).await;
+        let probe = tokio::time::timeout(
+            Duration::from_secs(45),
+            client.connect(("example.com", 80)),
+        )
+        .await;
+        match probe {
+            Ok(Ok(_stream)) => failed = 0,
+            _ => {
+                failed += 1;
+                warn!(failed, "Tor exit health check failed");
+                if failed >= 3 {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Aborts a background task when dropped so it cannot outlive the engine.

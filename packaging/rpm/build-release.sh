@@ -66,7 +66,7 @@ BuildArch:      $ARCH
 %global __strip /bin/true
 %global debug_package %{nil}
 AutoReqProv:    no
-Requires:       glibc, libgcc, libstdc++, cairo, dbus-libs, gdk-pixbuf2, glib2, gtk3, libayatana-appindicator-gtk3, libcap, libsoup3, openssl-libs, sqlite-libs, webkit2gtk4.1, xz-libs, iproute, nftables
+Requires:       glibc, libgcc, libstdc++, cairo, dbus-libs, gdk-pixbuf2, glib2, gtk3, libayatana-appindicator-gtk3, libcap, libsoup3, openssl-libs, sqlite-libs, webkit2gtk4.1, xz-libs, iproute, nftables, polkit, xdg-utils
 Conflicts:      torbor
 Obsoletes:      torbor
 

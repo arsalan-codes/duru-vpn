@@ -79,6 +79,13 @@ fn candidates(cfg: &Config) -> Vec<Route> {
     if proton::check_profile(cfg).is_ok() && aether::find_binary(cfg).is_ok() {
         add(Proton, "proton");
     }
+    // Lantern is a full Auto candidate too (it was standalone/chain
+    // only): gate on its binary and on TUN support for this platform.
+    if proxy::binary(BackendKind::Lantern).is_ok()
+        && proxy::lantern_tun_supported(cfg.tun.enabled, cfg!(windows))
+    {
+        add(Lantern, "lantern");
+    }
     for &kind in proxy::catalog_kinds(cfg) {
         if proxy::configured(cfg, kind) && proxy::binary(kind).is_ok() {
             add(kind, kind.as_str());

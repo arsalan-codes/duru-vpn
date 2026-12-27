@@ -8,7 +8,7 @@
 
 use anyhow::Context;
 use clap::Parser;
-use duru_vpn::{cli, config, engine};
+use duru_vpn::{cli, config, engine, pt_launch};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -48,6 +48,9 @@ async fn main() -> anyhow::Result<()> {
                 engine::bridge_monitor::run_daily(&cfg).await?;
             }
             engine::bridges::run_cli(&cfg, args.probe, args.update, args.json).await
+        }
+        cli::Command::PtLaunch(args) => {
+            std::process::exit(pt_launch::run(&args.program));
         }
     }
 }
@@ -135,21 +138,15 @@ mod console {
     const STD_INPUT_HANDLE: u32 = u32::MAX - 9; // -10
     const STD_OUTPUT_HANDLE: u32 = u32::MAX - 10; // -11
     const STD_ERROR_HANDLE: u32 = u32::MAX - 11; // -12
-    const SW_HIDE: i32 = 0;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn AttachConsole(process_id: u32) -> i32;
         fn AllocConsole() -> i32;
-        fn GetConsoleWindow() -> *mut c_void;
         fn GetStdHandle(handle: u32) -> *mut c_void;
         fn SetStdHandle(handle: u32, value: *mut c_void) -> i32;
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn ShowWindow(window: *mut c_void, command: i32) -> i32;
-    }
 
     fn debug_console() -> bool {
         std::env::var_os("DURU_VPN_CONSOLE").is_some_and(|value| value != "0")
@@ -213,43 +210,16 @@ mod console {
         }
     }
 
-    /// Core mode: no visible console, ever, unless the developer asked
-    /// for one. A hidden console is still allocated so console-subsystem
-    /// helpers that Arti spawns itself (lyrebird and other pluggable
-    /// transports, which get no CREATE_NO_WINDOW from the library)
-    /// inherit it instead of popping up their own cmd window. The
-    /// redirected stdout/stderr pipes from the desktop UI are preserved
-    /// across the allocation.
+    /// Core mode: no console, ever, unless the developer asked for one.
+    /// Managed pluggable transports no longer need a hidden console to
+    /// inherit: on Windows Arti and Aether launch them through
+    /// `duru-vpn pt-launch`, which starts the real transport with
+    /// CREATE_NO_WINDOW (see `pt_launch`). Allocating a hidden console
+    /// here only risked a visible flash and did not cover the bridge
+    /// probe/daily subprocesses, which never called this.
     pub fn prepare_core() {
         if debug_console() {
             attach_parent();
-            return;
-        }
-        unsafe {
-            if !GetConsoleWindow().is_null() {
-                // Started explicitly from a terminal: that console is
-                // the developer's own, keep logging into it.
-                return;
-            }
-            let saved = [
-                GetStdHandle(STD_INPUT_HANDLE),
-                GetStdHandle(STD_OUTPUT_HANDLE),
-                GetStdHandle(STD_ERROR_HANDLE),
-            ];
-            if AllocConsole() != 0 {
-                let window = GetConsoleWindow();
-                if !window.is_null() {
-                    ShowWindow(window, SW_HIDE);
-                }
-                for (id, handle) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
-                    .into_iter()
-                    .zip(saved)
-                {
-                    if !handle.is_null() && handle != (-1isize) as *mut c_void {
-                        SetStdHandle(id, handle);
-                    }
-                }
-            }
         }
     }
 }

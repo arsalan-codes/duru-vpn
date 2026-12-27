@@ -289,6 +289,12 @@ pub const WINDOWS_ENGINE_PROCESSES: &[&str] = &[
     "aether.exe",
     "duru-vpn-psiphon.exe",
     "lyrebird.exe",
+    "conjure.exe",
+    "conjure-client.exe",
+    "obfs4proxy.exe",
+    "snowflake-client.exe",
+    "webtunnel-client.exe",
+    "meek-client.exe",
 ];
 
 /// Fake IPv6 range paired with `tun.virtual_dns_pool` for AAAA answers.
@@ -473,11 +479,21 @@ pub fn singbox_tun_config(
         "log": log,
         "dns": {
             "servers": dns_servers,
-            "rules": [
-                { "query_type": ["A", "AAAA"], "server": dns_final },
-            ],
-            // sing-box rejects a fakeip default/final server; A/AAAA still
-            // go to fakeip via the rule above, everything else uses local.
+            "rules": if dns_final == "fakeip" {
+                // A/AAAA get fake IPs; every other query type (HTTPS/
+                // SVCB, TXT, PTR…) is rejected instead of leaking to
+                // the local resolver while the tunnel is up.
+                json!([
+                    { "query_type": ["A", "AAAA"], "server": dns_final },
+                    { "action": "reject" },
+                ])
+            } else {
+                json!([
+                    { "query_type": ["A", "AAAA"], "server": dns_final },
+                ])
+            },
+            // sing-box rejects a fakeip default/final server; the reject
+            // rule above means final is never reached for other types.
             "final": if dns_final == "fakeip" { "local" } else { dns_final },
         },
         "inbounds": [tun_inbound],
@@ -1052,8 +1068,10 @@ pub async fn start(
         if !handle.is_finished() {
             return Ok(handle);
         }
+        // A dead parked front-end (sing-box crash, adapter removed) must
+        // not poison every later attempt: clean it up and start fresh.
+        warn!("parked TUN front-end had stopped; starting a fresh one");
         stop(handle).await;
-        bail!("The paused TUN forwarder stopped");
     }
     #[cfg(windows)]
     {
@@ -1805,6 +1823,8 @@ mod tests {
         assert_eq!(config["dns"]["rules"][0]["query_type"][0], "A");
         assert_eq!(config["dns"]["rules"][0]["query_type"][1], "AAAA");
         assert_eq!(config["dns"]["rules"][0]["server"], "fakeip");
+        // Non-A/AAAA queries are rejected, never leaked to local DNS.
+        assert_eq!(config["dns"]["rules"][1]["action"], "reject");
 
         let rules = config["route"]["rules"].as_array().unwrap();
         assert_eq!(rules[0]["action"], "sniff");

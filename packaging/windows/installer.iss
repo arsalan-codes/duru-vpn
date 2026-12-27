@@ -63,7 +63,7 @@ SolidCompression=yes
 ; Close a running Duru VPN (tray included) before replacing its files on
 ; upgrade, and never restart it behind the user's back.
 CloseApplications=yes
-CloseApplicationsFilter=duru-vpn-ui.exe,duru-vpn.exe,aether.exe,duru-vpn-psiphon.exe,lantern.exe,xray.exe,sing-box.exe,lyrebird.exe
+CloseApplicationsFilter=duru-vpn-ui.exe,duru-vpn.exe,aether.exe,duru-vpn-psiphon.exe,lantern.exe,xray.exe,sing-box.exe,lyrebird.exe,conjure.exe,conjure-client.exe,obfs4proxy.exe,snowflake-client.exe,webtunnel-client.exe,meek-client.exe
 RestartApplications=no
 ; The installer is not code-signed yet, so SmartScreen may warn on first
 ; run; the welcome text below says so plainly instead of hiding it.

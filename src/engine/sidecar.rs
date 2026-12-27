@@ -11,12 +11,26 @@ use tracing::warn;
 pub(super) struct ChildProcess {
     child: Child,
     pid: Option<i32>,
+    /// Windows kill-on-close job: dropping/stopping this guard kills the
+    /// sidecar's whole tree (Aether's Tor, lyrebird, …), not just the
+    /// direct child, so no helper is orphaned after Disconnect.
+    #[cfg(windows)]
+    _job: Option<crate::pt_launch::job::Job>,
 }
 
 impl ChildProcess {
     pub(super) fn new(child: Child) -> Self {
         let pid = child.id().map(|pid| pid as i32);
-        Self { child, pid }
+        #[cfg(windows)]
+        let job = child
+            .raw_handle()
+            .and_then(|handle| crate::pt_launch::job::attach_handle(handle as *mut std::ffi::c_void));
+        Self {
+            child,
+            pid,
+            #[cfg(windows)]
+            _job: job,
+        }
     }
 
     pub(super) fn take_stdin(&mut self) -> Option<ChildStdin> {

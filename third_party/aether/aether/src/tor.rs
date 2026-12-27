@@ -408,10 +408,28 @@ mod with_tor {
                 }
 
                 let mut entry = arti_client::config::pt::TransportConfigBuilder::default();
+                // >>> AETHER-APP-PATCH silent-pt-launch
+                // See bridges.rs: on Windows Duru VPN routes managed
+                // transports through its hidden pt-launch so lyrebird.exe
+                // never allocates a visible console window.
+                let (path, arguments) =
+                    match std::env::var_os("DURU_PT_LAUNCHER").filter(|v| !v.is_empty()) {
+                        Some(launcher) => (
+                            PathBuf::from(launcher),
+                            vec![
+                                "pt-launch".to_owned(),
+                                "--".to_owned(),
+                                transport.path.to_string_lossy().to_string(),
+                            ],
+                        ),
+                        None => (transport.path.clone(), Vec::new()),
+                    };
                 entry
                     .protocols(named)
-                    .path(CfgPath::new(transport.path.to_string_lossy().to_string()))
+                    .path(CfgPath::new(path.to_string_lossy().to_string()))
+                    .arguments(arguments)
                     .run_on_startup(true);
+                // <<< AETHER-APP-PATCH silent-pt-launch
                 builder.bridges().transports().push(entry);
             }
         }

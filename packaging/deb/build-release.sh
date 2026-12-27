@@ -42,7 +42,7 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: Duru VPN release script <arsalan-codes@users.noreply.github.com>
 Installed-Size: $INSTALLED_SIZE
-Depends: libc6, libgcc-s1, libstdc++6, libcairo2, libdbus-1-3, libgdk-pixbuf-2.0-0, libglib2.0-0t64 | libglib2.0-0, libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libcap2, libcap2-bin, libsoup-3.0-0, libssl3t64 | libssl3, libsqlite3-0, libwebkit2gtk-4.1-0, liblzma5, iproute2, nftables
+Depends: libc6, libgcc-s1, libstdc++6, libcairo2, libdbus-1-3, libgdk-pixbuf-2.0-0, libglib2.0-0t64 | libglib2.0-0, libgtk-3-0t64 | libgtk-3-0, libayatana-appindicator3-1, libcap2, libcap2-bin, libsoup-3.0-0, libssl3t64 | libssl3, libsqlite3-0, libwebkit2gtk-4.1-0, liblzma5, iproute2, nftables, polkitd | policykit-1, xdg-utils
 Conflicts: torbor
 Replaces: torbor
 Homepage: $PKG_URL

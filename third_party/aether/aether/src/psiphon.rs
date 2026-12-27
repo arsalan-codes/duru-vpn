@@ -794,6 +794,10 @@ pub async fn start(
     // <<< AETHER-APP-PATCH psiphon-embedded-servers
 
     let mut command = Command::new(&exe);
+    // >>> AETHER-APP-PATCH silent-pt-launch
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    // <<< AETHER-APP-PATCH silent-pt-launch
     command
         .args(client_arguments(&config_path, state, entries.as_deref()))
         .stdin(Stdio::null())
@@ -943,7 +947,12 @@ async fn embedded_server_list(exe: &Path) -> Option<PathBuf> {
         }
     }
 
-    let probe = Command::new(exe)
+    let mut probe_command = Command::new(exe);
+    // >>> AETHER-APP-PATCH silent-pt-launch
+    #[cfg(windows)]
+    probe_command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    // <<< AETHER-APP-PATCH silent-pt-launch
+    let probe = probe_command
         .arg("-h")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

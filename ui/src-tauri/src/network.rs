@@ -193,16 +193,42 @@ fn parse_windows_interfaces(raw: &str) -> Option<serde_json::Value> {
 
 #[cfg(windows)]
 fn run_hidden(program: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
-    let output = std::process::Command::new(program)
+    // Bounded: a hung netstat/PowerShell must not stall state polling.
+    let mut child = std::process::Command::new(program)
         .args(args)
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    output
-        .status
+    let mut pipe = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                break child.wait().ok()?;
+            }
+        }
+    };
+    let stdout = reader.join().unwrap_or_default();
+    status
         .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .then(|| String::from_utf8_lossy(&stdout).into_owned())
 }
 
 #[cfg(windows)]

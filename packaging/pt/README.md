@@ -33,3 +33,11 @@ Duru VPN looks for PT binaries in this order:
 
 System `obfs4proxy` or `snowflake-client` packages also work without this
 binary; Lyrebird simply covers several transports with one file.
+
+On Windows the official binary ships unmodified as `lyrebird.exe` (same
+name, same hash verification), but it is never launched directly by the
+app: Arti and Aether start it through `duru-vpn pt-launch`, a hidden
+subcommand of the GUI-subsystem engine that spawns the real transport
+with `CREATE_NO_WINDOW` and proxies stdin/stdout/stderr, so no cmd
+window ever appears. The packaging smoke test proves the managed-PT
+greeting (`VERSION 1` / `CMETHODS DONE`) survives that path.

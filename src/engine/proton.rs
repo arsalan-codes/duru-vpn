@@ -370,6 +370,10 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
     if profile.agent.is_some() {
         cmd.env("AETHER_WG_NO_DATA_CHECK", "1");
     }
+    #[cfg(windows)]
+    if let Ok(engine) = std::env::current_exe() {
+        cmd.env(crate::pt_launch::LAUNCHER_ENV, engine);
+    }
     if let Some(proxy) = cfg.upstream {
         cmd.arg(proxy.to_string());
     }

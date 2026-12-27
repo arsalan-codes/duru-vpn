@@ -56,18 +56,136 @@ fn online(tunnel: &str) -> bool {
     })
 }
 
+/// Windows link state: a non-loopback, non-TUN adapter that is up and has
+/// a gateway. Unknown OS state must not force a working connection
+/// offline, so any API failure reports online (same rule as Linux).
+#[cfg(windows)]
+fn online(tunnel: &str) -> bool {
+    use std::ffi::c_void;
+
+    const GAA_FLAG_INCLUDE_GATEWAYS: u32 = 0x0080;
+    const AF_UNSPEC: u32 = 0;
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const IF_OPER_STATUS_UP: u32 = 1;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetAdaptersAddresses(
+            family: u32,
+            flags: u32,
+            reserved: *mut c_void,
+            addresses: *mut u8,
+            size: *mut u32,
+        ) -> u32;
+    }
+
+    // IP_ADAPTER_ADDRESSES field offsets (x86_64 and aarch64 layouts agree
+    // for the fields read here): Next, IfType, OperStatus, FriendlyName,
+    // Description, FirstGatewayAddress.
+    unsafe fn read_ptr(base: *const u8, offset: usize) -> *const u8 {
+        unsafe { std::ptr::read_unaligned(base.add(offset) as *const *const u8) }
+    }
+    unsafe fn read_u32(base: *const u8, offset: usize) -> u32 {
+        unsafe { std::ptr::read_unaligned(base.add(offset) as *const u32) }
+    }
+    unsafe fn read_wide(ptr: *const u8) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        let mut units = Vec::new();
+        let mut cursor = ptr as *const u16;
+        unsafe {
+            while *cursor != 0 && units.len() < 512 {
+                units.push(*cursor);
+                cursor = cursor.add(1);
+            }
+        }
+        String::from_utf16_lossy(&units)
+    }
+
+    let mut size: u32 = 16 * 1024;
+    let mut buffer = vec![0u8; size as usize];
+    let result = unsafe {
+        GetAdaptersAddresses(
+            AF_UNSPEC,
+            GAA_FLAG_INCLUDE_GATEWAYS,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    let result = if result == ERROR_BUFFER_OVERFLOW {
+        buffer = vec![0u8; size as usize];
+        unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC,
+                GAA_FLAG_INCLUDE_GATEWAYS,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr(),
+                &mut size,
+            )
+        }
+    } else {
+        result
+    };
+    if result != 0 {
+        return true;
+    }
+    let mut adapter = buffer.as_ptr();
+    while !adapter.is_null() {
+        let (if_type, oper_status, friendly, description, gateway) = unsafe {
+            (
+                read_u32(adapter, 100),
+                read_u32(adapter, 104),
+                read_wide(read_ptr(adapter, 72)),
+                read_wide(read_ptr(adapter, 64)),
+                read_ptr(adapter, 208),
+            )
+        };
+        if oper_status == IF_OPER_STATUS_UP
+            && if_type != IF_TYPE_SOFTWARE_LOOPBACK
+            && !gateway.is_null()
+            && !is_own_tunnel(&friendly, &description, tunnel)
+        {
+            return true;
+        }
+        adapter = unsafe { read_ptr(adapter, 8) }; // Next, after the Alignment union
+    }
+    false
+}
+
+/// Our own Wintun adapter must not count as the physical link, or losing
+/// Wi-Fi while TUN is up would look "online" through the tunnel itself.
+#[cfg(any(windows, test))]
+fn is_own_tunnel(friendly: &str, description: &str, tunnel: &str) -> bool {
+    friendly.eq_ignore_ascii_case(tunnel)
+        || description.to_ascii_lowercase().contains("wintun")
+}
+
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
     #[cfg(target_os = "android")]
     let link = LINK.subscribe();
     #[cfg(not(target_os = "android"))]
     let (tx, link) = watch::channel(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let _poll = {
         let name = cfg.tun.name.clone();
         tx.send_replace(online(&name));
         super::AbortOnDrop(tokio::spawn(async move {
+            let mut last_tick = std::time::Instant::now();
             loop {
                 sleep(Duration::from_secs(1)).await;
+                // Sleep/wake: a one-second timer that took far longer
+                // means the machine was suspended. Bounce the link so
+                // the engine restarts cleanly on the (possibly new)
+                // network instead of clinging to dead sockets.
+                if last_tick.elapsed() > Duration::from_secs(10) {
+                    tracing::info!("wake from sleep detected; restarting engine attempt");
+                    tx.send_replace(false);
+                    sleep(Duration::from_millis(1100)).await;
+                }
+                last_tick = std::time::Instant::now();
                 let next = online(&name);
                 tx.send_if_modified(|old| {
                     let changed = next != *old;
@@ -112,6 +230,25 @@ pub(super) async fn run_with_link(
             }
         }))
     };
+    // Fail-closed from the first second: with TUN + kill switch, install
+    // the front-end before the engine bootstraps and park it. Until the
+    // engine binds its SOCKS port, system traffic is refused by the
+    // tunnel instead of going direct while the user believes the kill
+    // switch is already protecting them. Engines reuse the parked
+    // front-end; Pause stops it (guard above); shutdown stops it below.
+    #[cfg(not(target_os = "android"))]
+    if cfg.tun.enabled && cfg.tun.kill_switch && !super::pause::is_paused() {
+        let password = cfg.socks.resolve_password().ok().flatten();
+        match tun::start(&cfg, cfg.socks.listen, password.as_deref()).await {
+            Ok(handle) => {
+                tracing::info!("TUN front-end installed before bootstrap (fail-closed)");
+                tun::release(&cfg, handle).await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not pre-install TUN front-end; engine will retry");
+            }
+        }
+    }
     let result = supervise(&cfg, link, shutdown, |attempt, stop| {
         super::attempt(attempt, async move {
             let _ = stop.await;
@@ -223,6 +360,17 @@ async fn hold_port(cfg: &Config) {
     std::future::pending().await
 }
 
+/// Restart policy for a failed engine attempt. `None` surfaces the error.
+fn retry_delay(recovering: bool, ran: Duration, retries: u32) -> Option<Duration> {
+    if retries >= 3 {
+        return None;
+    }
+    if !recovering && ran < Duration::from_secs(15) {
+        return None;
+    }
+    Some(Duration::from_secs(2 << retries))
+}
+
 async fn supervise<F, Fut>(
     cfg: &Config,
     mut link: watch::Receiver<bool>,
@@ -274,15 +422,24 @@ where
         if !*link.borrow() {
             continue;
         }
-        if result.is_ok()
-            || !recovering
-            || retries >= 3
-            || started.elapsed() > Duration::from_secs(240)
-        {
+        // Bounded crash recovery: an engine that ran healthily and then
+        // died (sidecar crash, network stack reset, sleep/wake) is
+        // restarted with backoff instead of leaving the user disconnected
+        // with no warning. Quick startup failures (bad config, missing
+        // sidecar) are not retried outside network recovery, and three
+        // consecutive failures always surface the real error — no restart
+        // loops, no silent direct traffic while retrying (the SOCKS port
+        // is held and rejects, TUN stays parked/fail-closed).
+        if started.elapsed() > Duration::from_secs(240) {
+            retries = 0;
+        }
+        let Some(delay) = retry_delay(recovering, started.elapsed(), retries) else {
             return result;
+        };
+        if let Err(error) = &result {
+            tracing::warn!(%error, retry = retries + 1, "engine attempt failed; restarting with backoff");
         }
         let _state = paused(cfg, "retrying");
-        let delay = Duration::from_secs(2 << retries);
         retries += 1;
         tokio::select! {
             biased;
@@ -312,6 +469,27 @@ mod tests {
             "duru0",
             |_| true
         ));
+    }
+
+    #[test]
+    fn own_tunnel_adapter_is_not_the_physical_link() {
+        assert!(is_own_tunnel("duru0", "Wintun Userspace Tunnel", "duru0"));
+        assert!(is_own_tunnel("Ethernet 2", "Wintun Userspace Tunnel", "duru0"));
+        assert!(!is_own_tunnel("Wi-Fi", "Intel Wi-Fi 6 AX200", "duru0"));
+    }
+
+    #[test]
+    fn crash_restart_is_bounded_and_skips_startup_failures() {
+        // Bad config / missing sidecar: fail fast, no loop.
+        assert_eq!(retry_delay(false, Duration::from_secs(2), 0), None);
+        // Healthy run then crash: bounded backoff 2s, 4s, 8s, then surface.
+        assert_eq!(retry_delay(false, Duration::from_secs(600), 0), Some(Duration::from_secs(2)));
+        assert_eq!(retry_delay(false, Duration::from_secs(600), 1), Some(Duration::from_secs(4)));
+        assert_eq!(retry_delay(false, Duration::from_secs(600), 2), Some(Duration::from_secs(8)));
+        assert_eq!(retry_delay(false, Duration::from_secs(600), 3), None);
+        // Network recovery keeps its previous quick-retry behaviour.
+        assert_eq!(retry_delay(true, Duration::from_secs(1), 0), Some(Duration::from_secs(2)));
+        assert_eq!(retry_delay(true, Duration::from_secs(1), 3), None);
     }
 
     #[tokio::test]

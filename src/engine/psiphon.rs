@@ -539,7 +539,7 @@ pub(super) async fn supervise(
                 match &monitor {
                     Some(Monitor::Proxy(attempt)) => attempt.monitor(listen).await,
                     Some(Monitor::Proton(peer)) => super::proton::monitor(&cfg,peer,listen).await,
-                    None => std::future::pending::<()>().await,
+                    None => super::proxy::health_monitor(internal).await,
                 }
             } => bail!("Repeated server health checks failed"),
             exit = pausable_tun.run() => bail!("{name} TUN forwarding stopped: {exit:?}"),

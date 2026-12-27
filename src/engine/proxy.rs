@@ -684,6 +684,31 @@ impl Attempt {
     }
 }
 
+/// Post-ready exit health monitor shared by engines that have no
+/// monitor of their own (Lantern, Psiphon, Proton without an agent,
+/// Aether): three consecutive failed exit checks end the attempt so the
+/// connectivity/Auto layer can restart or fall back instead of showing
+/// a dead tunnel as "connected" forever. Checks go through the engine's
+/// private SOCKS port, never direct, and are skipped while paused.
+pub(super) async fn health_monitor(addr: SocketAddr) {
+    let mut failed = 0;
+    loop {
+        tokio::time::sleep(Duration::from_secs(if failed == 0 { 90 } else { 20 })).await;
+        if super::pause::is_paused() {
+            continue;
+        }
+        if check_tunnel(addr).await.is_ok() {
+            failed = 0;
+        } else {
+            failed += 1;
+            tracing::warn!(failed, "engine exit health check failed");
+            if failed >= 3 {
+                return;
+            }
+        }
+    }
+}
+
 /// Whether Lantern may run behind the system tunnel. On Linux it cannot:
 /// Radiance opens its own sockets with no bypass mark, so the kill switch
 /// would strangle it. On Windows the sing-box front-end bypasses

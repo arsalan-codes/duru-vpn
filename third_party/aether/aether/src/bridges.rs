@@ -298,7 +298,22 @@ fn ask(path: &Path) -> Option<Vec<String>> {
     let state = std::env::temp_dir().join("aether-pt-probe");
     std::fs::create_dir_all(&state).ok()?;
 
-    let mut child = Command::new(path)
+    // >>> AETHER-APP-PATCH silent-pt-launch
+    // Duru VPN sets DURU_PT_LAUNCHER to its GUI-subsystem engine on
+    // Windows: probing a console-subsystem transport (lyrebird.exe)
+    // directly would pop up a cmd window per probe. The launcher starts
+    // the real transport with CREATE_NO_WINDOW and proxies the pipes.
+    let launcher = std::env::var_os("DURU_PT_LAUNCHER").filter(|value| !value.is_empty());
+    let mut command = match &launcher {
+        Some(launcher) => {
+            let mut command = Command::new(launcher);
+            command.arg("pt-launch").arg("--").arg(path);
+            command
+        }
+        None => Command::new(path),
+    };
+    // <<< AETHER-APP-PATCH silent-pt-launch
+    let mut child = command
         .env("TOR_PT_MANAGED_TRANSPORT_VER", "1")
         .env("TOR_PT_STATE_LOCATION", &state)
         .env("TOR_PT_EXIT_ON_STDIN_CLOSE", "1")

@@ -266,6 +266,7 @@ const en = {
   "preview.note": "Simulated preview",
   "win.minimize": "Minimize",
   "win.maximize": "Maximize",
+  "win.restore": "Restore",
   "win.close": "Close",
 
   "state.stopped.short": "Offline",
@@ -759,6 +760,7 @@ const fa: Record<keyof typeof en, string> = {
   "preview.note": "پیش‌نمایش شبیه‌سازی‌شده",
   "win.minimize": "کمینه کردن",
   "win.maximize": "بیشینه کردن",
+  "win.restore": "بازگردانی اندازه",
   "win.close": "بستن",
   "state.stopped.short": "آفلاین",
   "state.starting.short": "در حال اتصال",

@@ -14,7 +14,7 @@
 //! `webtunnel-client` also work).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -839,6 +839,24 @@ pub async fn run_cli(cfg: &Config, probe: bool, update: bool, json: bool) -> Res
     Ok(())
 }
 
+/// How Arti should launch a managed transport binary. On Windows the
+/// transport (lyrebird.exe, conjure.exe, a user override…) is a
+/// console-subsystem program and Arti spawns it with no
+/// CREATE_NO_WINDOW, so it would allocate a visible cmd window per
+/// probe/reconnect. Route it through the GUI-subsystem engine's hidden
+/// `pt-launch` subcommand instead, which starts the real binary with
+/// CREATE_NO_WINDOW and proxies the PT protocol pipes. Other platforms
+/// have no console-window problem and launch the binary directly.
+fn transport_launch(binary: &Path) -> (PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    {
+        if let Ok(engine) = std::env::current_exe() {
+            return (engine, crate::pt_launch::launcher_arguments(binary));
+        }
+    }
+    (binary.to_path_buf(), Vec::new())
+}
+
 /// Apply bridge lines + transports to an Arti config builder.
 pub fn apply_to_builder(
     builder: &mut TorClientConfigBuilder,
@@ -861,9 +879,11 @@ pub fn apply_to_builder(
             .map(|name| name.parse::<arti_client::config::PtTransportName>())
             .collect::<std::result::Result<_, _>>()
             .context("invalid transport name in bridge configuration")?;
+        let (path, arguments) = transport_launch(&binary);
         transport
             .protocols(protocols)
-            .path(CfgPath::new(binary.to_string_lossy().into_owned()))
+            .path(CfgPath::new(path.to_string_lossy().into_owned()))
+            .arguments(arguments)
             .run_on_startup(true);
         builder.bridges().transports().push(transport);
     }
@@ -954,14 +974,19 @@ pub async fn probe_one(cfg: &Config, candidate: &Candidate) -> ProbeRecord {
         Ok(runtime) => runtime,
         Err(err) => return failed(format!("{err:#}")),
     };
-    let client = match TorClient::with_runtime(runtime)
-        .config(config)
-        .bootstrap_behavior(BootstrapBehavior::Manual)
-        .create_unbootstrapped_async()
-        .await
-    {
-        Ok(client) => client,
-        Err(err) => return failed(format!("{err}")),
+    // Bound client creation too: a wedged PT spawn must not hang the
+    // daily bridge monitor forever.
+    let create = async move {
+        TorClient::with_runtime(runtime)
+            .config(config)
+            .bootstrap_behavior(BootstrapBehavior::Manual)
+            .create_unbootstrapped_async()
+            .await
+    };
+    let client = match tokio::time::timeout(Duration::from_secs(30), create).await {
+        Ok(Ok(client)) => client,
+        Ok(Err(err)) => return failed(format!("{err}")),
+        Err(_) => return failed("bridge probe client creation timed out after 30s".into()),
     };
     let deadline = Duration::from_secs(cfg.bridges.probe_timeout_s);
     let started = Instant::now();

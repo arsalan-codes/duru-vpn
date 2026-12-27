@@ -269,7 +269,15 @@ where
         .env("AETHER_LOG_LEVEL", "info")
         .kill_on_drop(true);
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    {
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // Aether's own Tor spawns managed transports (lyrebird…) itself;
+        // point it at the engine's hidden pt-launch so those grandchildren
+        // get CREATE_NO_WINDOW too instead of popping up cmd windows.
+        if let Ok(engine) = std::env::current_exe() {
+            command.env(crate::pt_launch::LAUNCHER_ENV, engine);
+        }
+    }
     #[cfg(unix)]
     {
         // Own process group so graceful/forced stops also reap pluggable
@@ -498,6 +506,9 @@ where
                     None => std::future::pending().await,
                 }
             } => Err(anyhow!("the Aether SOCKS front relay stopped: {result:?}")),
+            _ = super::proxy::health_monitor(target) => {
+                Err(anyhow!("repeated Aether exit health checks failed"))
+            }
         }
     }
     .await;
@@ -553,13 +564,23 @@ fn spawn_reader<R>(
     use tokio::io::{AsyncBufReadExt, BufReader};
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
+        let mut logged = 0usize;
         while let Ok(Some(line)) = lines.next_line().await {
             let cleaned = strip_ansi(&line);
-            let trimmed = cleaned.trim();
-            if trimmed.is_empty() {
+            let trimmed_full = cleaned.trim();
+            if trimmed_full.is_empty() {
                 continue;
             }
-            info!(target: "duru_vpn::engine::aether", "{trimmed}");
+            // Bound what a chatty/hostile sidecar can push into the log.
+            let trimmed: String = trimmed_full.chars().take(1000).collect();
+            let trimmed = trimmed.as_str();
+            if logged < 5000 {
+                info!(target: "duru_vpn::engine::aether", "{trimmed}");
+                logged += 1;
+                if logged == 5000 {
+                    info!(target: "duru_vpn::engine::aether", "further Aether output suppressed");
+                }
+            }
             let address = trimmed.split_once("socks5 server listening on ")
                 .or_else(|| trimmed.split_once("socks5 listening on "))
                 .and_then(|(_, tail)| tail.split_whitespace().next());

@@ -9,6 +9,10 @@
 mod mobile;
 mod share;
 mod tools;
+#[cfg(not(target_os = "android"))]
+mod single_instance;
+#[cfg(not(target_os = "android"))]
+mod window_size;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -519,7 +523,7 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-fn user_config_path() -> PathBuf {
+pub(crate) fn user_config_path() -> PathBuf {
     if let Some(value) = std::env::var_os("XDG_CONFIG_HOME") {
         if !value.is_empty() {
             return duru_vpn::config::default_config_path(Path::new(&value));
@@ -633,6 +637,24 @@ struct ConfigInfo {
     error: Option<String>,
 }
 
+/// Back up a corrupt user config and restore defaults. Returns the
+/// user-facing explanation, or None when recovery was not possible.
+fn recover_corrupt_config(path: &Path) -> Option<String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let backup = path.with_extension(format!("toml.corrupt-{stamp}"));
+    fs::copy(path, &backup).ok()?;
+    let tmp = path.with_extension("toml.recover-tmp");
+    fs::write(&tmp, DEFAULT_CONFIG).ok()?;
+    fs::rename(&tmp, path).ok()?;
+    Some(format!(
+        "Your configuration file was corrupt and has been reset to defaults.          The broken file was kept at {} — your previous settings/bridges are in that backup.",
+        backup.display()
+    ))
+}
+
 fn load_config_info() -> ConfigInfo {
     match resolve_config() {
         Ok(path) => match fs::read_to_string(&path) {
@@ -642,11 +664,26 @@ fn load_config_info() -> ConfigInfo {
                     value: Some(value),
                     error: None,
                 },
-                Err(err) => ConfigInfo {
-                    path,
-                    value: None,
-                    error: Some(format!("invalid configuration: {err}")),
-                },
+                Err(err) => {
+                    // Corrupt user config must not leave the app stuck:
+                    // preserve the broken file as a timestamped backup,
+                    // restore defaults, and say exactly what happened.
+                    // System configs (/etc) are never rewritten.
+                    if path == user_config_path() {
+                        if let Some(note) = recover_corrupt_config(&path) {
+                            return ConfigInfo {
+                                path,
+                                value: toml::from_str(DEFAULT_CONFIG).ok(),
+                                error: Some(note),
+                            };
+                        }
+                    }
+                    ConfigInfo {
+                        path,
+                        value: None,
+                        error: Some(format!("invalid configuration: {err}")),
+                    }
+                }
             },
             Err(err) => ConfigInfo {
                 path,
@@ -1257,6 +1294,63 @@ fn pid_is_engine(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(handle) };
+    true
+}
+
+#[cfg(windows)]
+fn pid_is_engine(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut std::ffi::c_void,
+            flags: u32,
+            buffer: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buffer[..size as usize]);
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("");
+    name.eq_ignore_ascii_case("duru-vpn.exe") || name.eq_ignore_ascii_case("torbor.exe")
+}
+
+/// A snapshot is only trusted while the engine keeps publishing it; a
+/// hung engine or recycled pid must not read as "running" forever.
+fn snapshot_fresh(snapshot: &Snapshot) -> bool {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    now.saturating_sub(snapshot.updated_at) <= 15
+}
+
 fn read_snapshot(path: &Path) -> Option<Snapshot> {
     let raw = fs::read(path).ok()?;
     serde_json::from_slice(&raw).ok()
@@ -1317,9 +1411,9 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
     let status_path = status_path_from(value.as_ref());
-    #[cfg(unix)]
     if let Some(snapshot) = read_snapshot(&status_path) {
         if snapshot.pid != std::process::id()
+            && snapshot_fresh(&snapshot)
             && pid_alive(snapshot.pid)
             && pid_is_engine(snapshot.pid)
         {
@@ -1386,8 +1480,31 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         state.child.take()
     };
     if let Some(mut child) = child {
+        let pid = child.id();
         child.wait().map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(current_status_path());
+        // Only remove a status file that belongs to the engine we stopped.
+        if read_snapshot(&current_status_path()).is_some_and(|s| s.pid == pid) {
+            let _ = fs::remove_file(current_status_path());
+        }
+    } else if let Some(snapshot) = read_snapshot(&current_status_path()).filter(|s| {
+        s.pid != std::process::id() && snapshot_fresh(s) && pid_alive(s.pid) && pid_is_engine(s.pid)
+    }) {
+        // External engine (CLI/service): terminate it like Unix SIGTERM
+        // path does, instead of pretending it is not running.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+            fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+        }
+        let handle = unsafe { OpenProcess(0x0001, 0, snapshot.pid) };
+        if !handle.is_null() {
+            unsafe {
+                TerminateProcess(handle, 0);
+                CloseHandle(handle);
+            }
+            let _ = fs::remove_file(current_status_path());
+        }
     }
     clear_pause_flag();
     Ok(())
@@ -1526,13 +1643,11 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
     let mut error = config.error.clone();
     let settings = settings_from(config.value.as_ref());
     let status_path = status_path_from(config.value.as_ref());
-    #[cfg(windows)]
-    let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
-        lock(inner).child.as_ref().map(Child::id) == Some(snapshot.pid)
-    });
-    #[cfg(unix)]
+    // Managed or external engine, both platforms: only a fresh
+    // snapshot from a live duru-vpn process counts as running.
     let live_snapshot = read_snapshot(&status_path).filter(|snapshot| {
         snapshot.pid != std::process::id()
+            && snapshot_fresh(snapshot)
             && pid_alive(snapshot.pid)
             && pid_is_engine(snapshot.pid)
     });
@@ -2423,10 +2538,15 @@ fn running_processes() -> Vec<String> {
     #[cfg(windows)]
     let names = {
         use std::os::windows::process::CommandExt;
-        Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .output()
+        output_with_timeout(
+            {
+                let mut cmd = Command::new("tasklist");
+                cmd.args(["/FO", "CSV", "/NH"])
+                    .creation_flags(0x08000000); // CREATE_NO_WINDOW
+                cmd
+            },
+            Duration::from_secs(10),
+        )
             .map(|output| parse_tasklist_csv(&String::from_utf8_lossy(&output.stdout)))
             .unwrap_or_default()
     };
@@ -2482,6 +2602,52 @@ async fn list_installed_apps(app: tauri::AppHandle) -> Result<serde_json::Value,
     }
 }
 
+/// Run a command capturing stdout/stderr, killing it after `timeout`.
+/// A hung helper must never stall the UI or leak a child forever.
+fn output_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = out_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = err_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: out_thread.join().unwrap_or_default(),
+        stderr: err_thread.join().unwrap_or_default(),
+    })
+}
+
 /// Run `duru-vpn bridges [--probe] --json --config <path>` and return its JSON.
 fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_json::Value, String> {
     let binary = find_binary().ok_or_else(|| "the duru-vpn binary was not found".to_owned())?;
@@ -2506,12 +2672,14 @@ fn run_bridges_command(probe: bool, update: bool, daily: bool) -> Result<serde_j
     if daily {
         command.arg("--daily");
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = command
-        .output()
+    // Probe/update can legitimately take minutes on filtered networks;
+    // a plain report cannot. Either way the child is bounded.
+    let timeout = if probe || update || daily {
+        Duration::from_secs(600)
+    } else {
+        Duration::from_secs(60)
+    };
+    let output = output_with_timeout(command, timeout)
         .map_err(|err| format!("failed to run {}: {err}", binary.display()))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -2645,6 +2813,10 @@ fn tray_stop_engine(app: tauri::AppHandle, quit: bool) {
         // stop_impl); mirror that in the tooltip.
         update_tray_tooltip(&app);
         if quit {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                window_size::save_now(&window);
+            }
             app.exit(0);
         }
     });
@@ -2734,6 +2906,13 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    // One desktop UI instance: a second launch brings the existing
+    // window forward instead of fighting over the engine/config.
+    #[cfg(not(target_os = "android"))]
+    if !single_instance::acquire() {
+        return;
+    }
+
     let inner = Arc::new(Mutex::new(Inner::default()));
 
     #[allow(unused_mut)]
@@ -2758,10 +2937,21 @@ pub fn run() {
         })
         .setup(move |app| {
             #[cfg(target_os = "android")]
-            mobile::setup(app, setup_inner.clone())?;
+            {
+                mobile::setup(app, setup_inner.clone())?;
+                // The window starts hidden so desktop can restore the
+                // remembered size without a flash; Android has no such
+                // restore step, so show it right away.
+                use tauri::Manager;
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                }
+            }
             #[cfg(not(target_os = "android"))]
             {
                 let _ = &setup_inner;
+                single_instance::watch_show_requests(app.handle().clone());
+                window_size::restore(app);
                 if let Err(err) = setup_tray(app) {
                     eprintln!("tray unavailable, close will exit normally: {err}");
                 }
@@ -2770,6 +2960,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(not(target_os = "android"))]
+            match event {
+                tauri::WindowEvent::Resized(_) => window_size::save_debounced(window),
+                tauri::WindowEvent::CloseRequested { .. } => window_size::save_now(window),
+                _ => {}
+            }
             #[cfg(not(target_os = "android"))]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 // Only hide when a tray icon exists to bring the window

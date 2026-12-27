@@ -846,6 +846,11 @@ impl Config {
         }
         tun.bypass_processes = processes;
         let user_bypass = tun.parsed_bypass()?;
+        // A default-route bypass would send the whole internet direct
+        // while the app shows "connected" — never accept it silently.
+        if user_bypass.iter().any(|range| range.network_length() == 0) {
+            bail!("tun.bypass must not contain a default route (0.0.0.0/0 or ::/0); that would bypass the tunnel entirely");
+        }
         let pool = tun.parsed_pool()?;
         if !matches!(pool, IpCidr::V4(_)) {
             bail!("tun.virtual_dns_pool must be an IPv4 prefix, e.g. 198.18.0.0/15");
@@ -938,6 +943,9 @@ impl Config {
                 "socks.listen is {}, but only loopback is allowed unless socks.allow_non_loopback = true",
                 self.socks.listen
             );
+        }
+        if self.socks.password.as_deref() == Some("") {
+            bail!("socks.password must not be empty; remove it or set a real password");
         }
         if (self.socks.password.is_some() || self.socks.password_file.is_some())
             && self.socks.username.is_empty()
@@ -1145,6 +1153,19 @@ mod tests {
         let mut cfg: Config = toml::from_str("[tor]\nlanes = 99\n").unwrap();
         cfg.validate().unwrap();
         assert_eq!(cfg.tor.lanes, 16);
+    }
+
+    #[test]
+    fn default_route_bypass_and_empty_password_are_rejected() {
+        let mut cfg: Config =
+            toml::from_str("[tun]\nbypass = [\"0.0.0.0/0\"]\n").unwrap();
+        assert!(cfg.validate().is_err());
+        let mut cfg: Config =
+            toml::from_str("[tun]\nbypass = [\"::/0\"]\n").unwrap();
+        assert!(cfg.validate().is_err());
+        let mut cfg: Config =
+            toml::from_str("[socks]\nusername = \"u\"\npassword = \"\"\n").unwrap();
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

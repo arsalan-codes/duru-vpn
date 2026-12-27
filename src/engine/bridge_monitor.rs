@@ -159,6 +159,12 @@ pub fn spawn(cfg: Config, status: Arc<Mutex<BridgesStatus>>) -> MonitorHandle {
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             timer.tick().await;
+            // While desktop Pause is engaged the system is direct by the
+            // user's choice; bridge probes/fetches must not run then —
+            // they would measure (and expose) the direct network.
+            if super::pause::is_paused() {
+                continue;
+            }
             if let Err(error) = run_daily(&cfg).await {
                 warn!(%error, "could not maintain the bridge ranking");
             }

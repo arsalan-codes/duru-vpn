@@ -192,6 +192,15 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
             );
         }
         emit_update(&app, "done", done);
+        // Exit so the installer can replace our files: close-to-tray
+        // would otherwise intercept Restart Manager's WM_CLOSE and the
+        // GUI + job-owned engine would hold the exes ("files in use").
+        // Process exit drops the job object, stopping the engine tree.
+        let exit_app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            exit_app.exit(0);
+        });
         return Ok(());
     }
     #[cfg(target_os = "android")]

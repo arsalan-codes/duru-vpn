@@ -85,6 +85,16 @@ pub enum Command {
     Recover,
     /// List, probe and rank bridges
     Bridges(BridgesArgs),
+    /// Internal: run a pluggable transport without a console window
+    #[command(hide = true)]
+    PtLaunch(PtLaunchArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct PtLaunchArgs {
+    /// The real transport program and its arguments, after `--`
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub program: Vec<std::ffi::OsString>,
 }
 
 #[derive(Args, Debug)]
