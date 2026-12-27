@@ -117,6 +117,15 @@ pub fn save_now(window: &tauri::Window) {
     }
 }
 
+/// Save now from a `WebviewWindow` (tray quit). `Manager::get_window`
+/// is behind Tauri's `unstable` feature, which this app does not enable,
+/// so callers fetch the stable `get_webview_window` and convert here:
+/// `WebviewWindow: AsRef<Webview>` and `Webview::window()` are both
+/// stable public API in the pinned Tauri.
+pub fn save_now_webview(window: &tauri::WebviewWindow) {
+    save_now(&window.as_ref().window());
+}
+
 /// Save at most twice a second while the user drags an edge, so the size
 /// is already on disk even if the app is killed right after resizing.
 pub fn save_debounced(window: &tauri::Window) {

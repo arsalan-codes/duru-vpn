@@ -2814,8 +2814,8 @@ fn tray_stop_engine(app: tauri::AppHandle, quit: bool) {
         update_tray_tooltip(&app);
         if quit {
             use tauri::Manager;
-            if let Some(window) = app.get_window("main") {
-                window_size::save_now(&window);
+            if let Some(window) = app.get_webview_window("main") {
+                window_size::save_now_webview(&window);
             }
             app.exit(0);
         }
