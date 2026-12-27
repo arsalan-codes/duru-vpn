@@ -87,8 +87,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 
 [Run]
 ; Launch as the user who started Setup, not as the elevated installer,
-; so settings land in the right profile. The System Tunnel asks for
-; administrator approval itself when it is switched on.
+; so settings land in the right profile. Connecting with System Tunnel
+; on asks for administrator approval (UAC) at connect time.
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
@@ -130,13 +130,13 @@ var
 begin
   if (CurUninstallStep <> usPostUninstall) or UninstallSilent then
     Exit;
-  Home := GetEnv('USERPROFILE');
+  Home := GetEnv('LOCALAPPDATA');
   if Home = '' then
     Exit;
   Paths[0] := Home + '\.config\duru-vpn';
   Paths[1] := Home + '\.local\share\duru-vpn';
   Paths[2] := Home + '\.config\torbor';
-  Paths[3] := Home + '\.local\share\torbor';
+  Paths[3] := Home + '\DuruVPN';
   if MsgBox(
       'Remove your Duru VPN settings, profiles and saved servers as well?' + #13#10 + #13#10 +
       'Choose No to keep them for a future reinstall. This cannot be undone.',

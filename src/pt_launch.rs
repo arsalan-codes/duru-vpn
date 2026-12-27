@@ -126,18 +126,29 @@ fn proxy_stdio(child: &mut Child) -> i32 {
     let mut child_stdout = child.stdout.take();
     let mut child_stderr = child.stderr.take();
 
+    // Flush per chunk: the PT protocol is line-based, but a partial
+    // line must never sit in a LineWriter buffer waiting for EOF.
+    fn pump(mut source: impl Read, mut sink: impl Write) {
+        let mut buffer = [0u8; 8192];
+        loop {
+            match source.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    if sink.write_all(&buffer[..read]).is_err() || sink.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     let out_thread = std::thread::spawn(move || {
-        if let Some(mut source) = child_stdout.take() {
-            let mut sink = std::io::stdout().lock();
-            let _ = std::io::copy(&mut source, &mut sink);
-            let _ = sink.flush();
+        if let Some(source) = child_stdout.take() {
+            pump(source, std::io::stdout().lock());
         }
     });
     let err_thread = std::thread::spawn(move || {
-        if let Some(mut source) = child_stderr.take() {
-            let mut sink = std::io::stderr().lock();
-            let _ = std::io::copy(&mut source, &mut sink);
-            let _ = sink.flush();
+        if let Some(source) = child_stderr.take() {
+            pump(source, std::io::stderr().lock());
         }
     });
 

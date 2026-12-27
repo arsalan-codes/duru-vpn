@@ -235,6 +235,8 @@ export interface UiState {
   demo: boolean;
   mobile: boolean;
   platform: Platform;
+  elevated?: boolean;
+  autoConnect?: boolean;
   network?: (Counters & {interfaces?: LinkInfo[]}) | null;
   streams?: string[] | null;
 }

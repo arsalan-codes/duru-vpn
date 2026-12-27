@@ -677,7 +677,9 @@ impl Attempt {
             }
             if check_tunnel(addr).await.is_ok() {
                 failed = 0;
-            } else {
+            } else if !super::pause::is_paused() {
+                // Re-check Pause after probing: a Pause that began
+                // mid-probe refuses sessions on purpose.
                 failed += 1;
             }
         }
@@ -699,7 +701,7 @@ pub(super) async fn health_monitor(addr: SocketAddr) {
         }
         if check_tunnel(addr).await.is_ok() {
             failed = 0;
-        } else {
+        } else if !super::pause::is_paused() {
             failed += 1;
             tracing::warn!(failed, "engine exit health check failed");
             if failed >= 3 {

@@ -278,11 +278,15 @@ where F: Future<Output = ()> + Send + 'static,
 /// dies after bootstrap would show "connected" forever. Probe a real
 /// exit stream periodically; three consecutive failures end the attempt
 /// for the connectivity layer to restart. The probe rides Tor itself,
-/// never the direct network, including while paused (engine stays warm).
+/// never the direct network. Skipped while paused: Pause keeps the
+/// engine warm on purpose, and a probe failure then must not kill it.
 async fn tor_health_monitor(client: Arc<TorClient<runtime::EngineRuntime>>) {
     let mut failed = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(if failed == 0 { 120 } else { 30 })).await;
+        if pause::is_paused() {
+            continue;
+        }
         let probe = tokio::time::timeout(
             Duration::from_secs(45),
             client.connect(("example.com", 80)),
@@ -290,6 +294,7 @@ async fn tor_health_monitor(client: Arc<TorClient<runtime::EngineRuntime>>) {
         .await;
         match probe {
             Ok(Ok(_stream)) => failed = 0,
+            _ if pause::is_paused() => {}
             _ => {
                 failed += 1;
                 warn!(failed, "Tor exit health check failed");

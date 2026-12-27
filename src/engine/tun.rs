@@ -83,6 +83,22 @@ pub struct TunHandle {
     child: Option<ChildProcess>,
     config_path: Option<PathBuf>,
     network_cleaned: bool,
+    /// Hash of the generated front-end config this handle was started
+    /// with; a parked handle is only reused for an identical config.
+    fingerprint: u64,
+}
+
+/// Fingerprint of everything the parked front-end was configured with
+/// (SOCKS listen/auth, DNS, bypass lists, kill switch, bridge routes).
+/// Reusing a parked handle across a config change silently kept the
+/// old settings for the whole session.
+fn config_fingerprint(cfg: &Config, socks_listen: SocketAddr, password: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let bypass = effective_bypass(cfg).unwrap_or_default();
+    let config = singbox_tun_config(cfg, socks_listen, password, &bypass);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    config.to_string().hash(&mut hasher);
+    hasher.finish()
 }
 
 impl std::fmt::Debug for TunHandle {
@@ -295,6 +311,9 @@ pub const WINDOWS_ENGINE_PROCESSES: &[&str] = &[
     "snowflake-client.exe",
     "webtunnel-client.exe",
     "meek-client.exe",
+    "webtunnel.exe",
+    "snowflake.exe",
+    "meek.exe",
 ];
 
 /// Fake IPv6 range paired with `tun.virtual_dns_pool` for AAAA answers.
@@ -323,9 +342,10 @@ fn prefix_string(cidr: &IpCidr) -> String {
 /// bundled `sing-box.exe` with it.
 ///
 /// Routing order matters:
-/// * engine (and, in exclude mode, user-selected) processes go direct
-///   *before* DNS hijacking, so they keep using the system resolver and
-///   never receive fake IPs they would then try to dial directly;
+/// * engine (and, in exclude mode, user-selected) processes go direct;
+///   their DNS still arrives via svchost.exe and is hijacked to fake
+///   IPs, so the direct outbound re-resolves through the explicit
+///   bootstrap resolver (detour direct), never the system resolver;
 /// * in `only` mode only the selected processes get DNS hijacking and
 ///   the proxy outbound; everything else is direct;
 /// * fake-IP destinations are pinned to the proxy before the private-IP
@@ -356,69 +376,47 @@ pub fn singbox_tun_config(
         }
     }
 
-    let (dns_servers, dns_final) = match cfg.tun.dns {
-        TunDns::Virtual => (
-            vec![
-                json!({
-                    "type": "fakeip",
-                    "tag": "fakeip",
-                    "inet4_range": cfg.tun.virtual_dns_pool,
-                    "inet6_range": FAKEIP_V6_RANGE,
-                }),
-                json!({ "type": "local", "tag": "local" }),
-            ],
-            "fakeip",
-        ),
-        TunDns::OverTcp => (
-            vec![
-                json!({
-                    "type": "tcp",
-                    "tag": "remote",
-                    "server": cfg.tun.dns_addr.to_string(),
-                    "server_port": 53,
-                    "detour": "proxy",
-                }),
-                json!({ "type": "local", "tag": "local" }),
-            ],
-            "remote",
-        ),
-        TunDns::Direct => (
-            vec![
-                json!({
-                    "type": "udp",
-                    "tag": "remote",
-                    "server": cfg.tun.dns_addr.to_string(),
-                    "server_port": 53,
-                }),
-                json!({ "type": "local", "tag": "local" }),
-            ],
-            "remote",
-        ),
-    };
+    // Windows DNS design (all modes): fake-IP for proxied apps plus an
+    // explicit bootstrap resolver that dials direct. Engine/excluded
+    // processes cannot be protected by the process rule for DNS —
+    // Windows sends getaddrinfo queries from svchost.exe (Dnscache),
+    // not from the engine process — so their hostnames arrive here,
+    // get fake IPs, and the direct outbound re-resolves the domain.
+    // That re-resolution must never go through the TUN/system resolver
+    // (deadlock/leak); the bootstrap resolver detours direct, which
+    // leaks nothing new because those domains are direct anyway.
+    // OverTcp/Direct DNS modes still apply on Linux/Android; on
+    // Windows they deadlocked or leaked under the parked front-end.
+    let dns_servers = vec![
+        json!({
+            "type": "fakeip",
+            "tag": "fakeip",
+            "inet4_range": cfg.tun.virtual_dns_pool,
+            "inet6_range": FAKEIP_V6_RANGE,
+        }),
+        json!({
+            "type": "udp",
+            "tag": "bootstrap",
+            "server": cfg.tun.dns_addr.to_string(),
+            "server_port": 53,
+            "detour": "direct",
+        }),
+        json!({ "type": "local", "tag": "local" }),
+    ];
 
     let mut rules: Vec<Value> = vec![json!({ "action": "sniff" })];
     rules.push(json!({
         "process_name": direct_processes,
         "outbound": "direct",
     }));
-    if only_selected {
-        rules.push(json!({
-            "process_name": cfg.tun.bypass_processes,
-            "protocol": "dns",
-            "action": "hijack-dns",
-        }));
-        // Non-selected processes keep their normal (direct) DNS.
-        rules.push(json!({
-            "protocol": "dns",
-            "outbound": "direct",
-        }));
-    } else {
-        rules.push(json!({
-            "protocol": "dns",
-            "action": "hijack-dns",
-        }));
-    }
-    if cfg.tun.dns == TunDns::Virtual {
+    // Always hijack DNS: queries come from svchost.exe, so a
+    // process-keyed DNS rule can never match the selected/engine app.
+    rules.push(json!({
+        "protocol": "dns",
+        "action": "hijack-dns",
+    }));
+    {
+
         rules.push(json!({
             "ip_cidr": [cfg.tun.virtual_dns_pool, FAKEIP_V6_RANGE],
             "outbound": "proxy",
@@ -456,7 +454,7 @@ pub fn singbox_tun_config(
         "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
         "mtu": cfg.tun.mtu,
         "auto_route": true,
-        "strict_route": cfg.tun.kill_switch,
+        "strict_route": cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
         "stack": "system",
     });
     if !bypass.is_empty() {
@@ -479,33 +477,26 @@ pub fn singbox_tun_config(
         "log": log,
         "dns": {
             "servers": dns_servers,
-            "rules": if dns_final == "fakeip" {
-                // A/AAAA get fake IPs; every other query type (HTTPS/
-                // SVCB, TXT, PTR…) is rejected instead of leaking to
-                // the local resolver while the tunnel is up.
-                json!([
-                    { "query_type": ["A", "AAAA"], "server": dns_final },
-                    { "action": "reject" },
-                ])
-            } else {
-                json!([
-                    { "query_type": ["A", "AAAA"], "server": dns_final },
-                ])
-            },
-            // sing-box rejects a fakeip default/final server; the reject
-            // rule above means final is never reached for other types.
-            "final": if dns_final == "fakeip" { "local" } else { dns_final },
+            "rules": [
+                // Short TTL: fake IPs must not outlive a Pause/Resume
+                // front-end restart in the Windows Dnscache.
+                { "query_type": ["A", "AAAA"], "server": "fakeip", "rewrite_ttl": 1 },
+                // Non-A/AAAA (HTTPS/SVCB, TXT, PTR…) is rejected
+                // instead of leaking to the local resolver.
+                { "action": "reject" },
+            ],
+            "final": "bootstrap",
         },
         "inbounds": [tun_inbound],
         "outbounds": [
             socks_outbound,
-            { "type": "direct", "tag": "direct" },
+            { "type": "direct", "tag": "direct", "domain_resolver": "bootstrap" },
         ],
         "route": {
             "rules": rules,
             "final": if only_selected { "direct" } else { "proxy" },
             "auto_detect_interface": true,
-            "default_domain_resolver": "local",
+            "default_domain_resolver": "bootstrap",
         },
     })
 }
@@ -1048,9 +1039,16 @@ pub(super) fn take_parked(cfg: &Config) -> Option<TunHandle> {
 // Session ownership outlives a network attempt. Keep the system routes and
 // kill switch in place until the session owner explicitly stops the forwarder.
 pub(super) async fn release(cfg: &Config, handle: TunHandle) {
+    // Park only into an empty slot; never silently drop/kill an
+    // existing parked front-end by overwriting it.
+    let mut handle = Some(handle);
     if let Some(slot) = &cfg.parked_tun {
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-    } else {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = handle.take();
+        }
+    }
+    if let Some(handle) = handle {
         stop(handle).await;
     }
 }
@@ -1065,8 +1063,13 @@ pub async fn start(
         bail!("{}", admin_required_message());
     }
     if let Some(mut handle) = take_parked(cfg) {
-        if !handle.is_finished() {
+        if !handle.is_finished()
+            && handle.fingerprint == config_fingerprint(cfg, socks_listen, socks_password)
+        {
             return Ok(handle);
+        }
+        if !handle.is_finished() {
+            warn!("parked TUN front-end config changed; restarting it");
         }
         // A dead parked front-end (sing-box crash, adapter removed) must
         // not poison every later attempt: clean it up and start fresh.
@@ -1226,6 +1229,7 @@ async fn start_windows(
         child: Some(child),
         config_path: Some(config_path),
         network_cleaned: false,
+        fingerprint: config_fingerprint(cfg, socks_listen, socks_password),
     })
 }
 
@@ -1358,6 +1362,7 @@ async fn start_linux(
         child: None,
         config_path: None,
         network_cleaned: false,
+        fingerprint: config_fingerprint(cfg, socks_listen, socks_password),
     })
 }
 
@@ -1668,6 +1673,7 @@ mod tests {
             child: None,
             config_path: None,
             network_cleaned: true,
+            fingerprint: 0,
         };
         assert_eq!(handle.wait_for_exit().await, Ok(3));
         assert!(handle.task.is_none());
@@ -1825,6 +1831,31 @@ mod tests {
         assert_eq!(config["dns"]["rules"][0]["server"], "fakeip");
         // Non-A/AAAA queries are rejected, never leaked to local DNS.
         assert_eq!(config["dns"]["rules"][1]["action"], "reject");
+        // Bootstrap resolver: engine/excluded domains re-resolve direct,
+        // never through the TUN/system resolver (svchost DNS deadlock).
+        assert_eq!(config["dns"]["rules"][0]["rewrite_ttl"], 1);
+        assert_eq!(config["dns"]["final"], "bootstrap");
+        let bootstrap = config["dns"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["tag"] == "bootstrap")
+            .unwrap();
+        assert_eq!(bootstrap["detour"], "direct");
+        assert_eq!(config["route"]["default_domain_resolver"], "bootstrap");
+        let direct_out = config["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["tag"] == "direct")
+            .unwrap();
+        assert_eq!(direct_out["domain_resolver"], "bootstrap");
+        for name in ["webtunnel.exe", "snowflake.exe", "meek.exe", "lyrebird.exe"] {
+            assert!(
+                WINDOWS_ENGINE_PROCESSES.contains(&name),
+                "{name} must bypass the TUN"
+            );
+        }
 
         let rules = config["route"]["rules"].as_array().unwrap();
         assert_eq!(rules[0]["action"], "sniff");
@@ -1884,6 +1915,7 @@ mod tests {
         cfg.tun.bypass_mode = AppBypassMode::Only;
         cfg.tun.bypass_processes = vec!["firefox.exe".to_owned(), "steam.exe".to_owned()];
         cfg.tun.kill_switch = false;
+        cfg.tun.ip_leak_protection = false;
         let bypass = effective_bypass(&cfg).unwrap();
         let config = singbox_tun_config(&cfg, "0.0.0.0:19050".parse().unwrap(), None, &bypass);
 
@@ -1894,18 +1926,15 @@ mod tests {
         let direct = rules[1]["process_name"].as_array().unwrap();
         assert!(direct.iter().any(|v| v == "lantern.exe"));
         assert!(!direct.iter().any(|v| v == "firefox.exe"));
-        // Selected processes get DNS hijacking and the proxy; other DNS
-        // stays direct so non-selected apps keep working.
+        // All DNS is hijacked (queries come from svchost.exe, so a
+        // process-keyed DNS rule could never match the selected app);
+        // process rules then decide proxy vs direct per connection.
         assert!(rules.iter().any(|r| {
-            r["protocol"] == "dns"
-                && r["action"] == "hijack-dns"
-                && r["process_name"].as_array().is_some_and(|names| {
-                    names.iter().any(|v| v == "firefox.exe")
-                })
+            r["protocol"] == "dns" && r["action"] == "hijack-dns" && r.get("process_name").is_none()
         }));
-        assert!(rules.iter().any(|r| {
-            r["protocol"] == "dns" && r["outbound"] == "direct" && r.get("process_name").is_none()
-        }));
+        assert!(!rules
+            .iter()
+            .any(|r| r["protocol"] == "dns" && r["outbound"] == "direct"));
         assert!(rules.iter().any(|r| {
             r["outbound"] == "proxy"
                 && r["process_name"].as_array().is_some_and(|names| {
@@ -1930,19 +1959,27 @@ mod tests {
 
     #[test]
     fn singbox_tun_config_dns_modes() {
-        let mut cfg = tun_cfg();
-        cfg.tun.dns = TunDns::OverTcp;
-        cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
-        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &[]);
-        assert_eq!(config["dns"]["servers"][0]["type"], "tcp");
-        assert_eq!(config["dns"]["servers"][0]["server"], "9.9.9.9");
-        assert_eq!(config["dns"]["servers"][0]["detour"], "proxy");
-        assert!(config["inbounds"][0].get("route_exclude_address").is_none());
-
-        cfg.tun.dns = TunDns::Direct;
-        let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &[]);
-        assert_eq!(config["dns"]["servers"][0]["type"], "udp");
-        assert!(config["dns"]["servers"][0].get("detour").is_none());
+        // Windows always uses fake-IP + direct bootstrap resolver:
+        // OverTcp deadlocked bootstrap (engine DNS arrives via
+        // svchost and was sent into the not-yet-ready proxy) and
+        // Direct leaked. The configured DNS address is honoured as
+        // the bootstrap server.
+        for mode in [TunDns::Virtual, TunDns::OverTcp, TunDns::Direct] {
+            let mut cfg = tun_cfg();
+            cfg.tun.dns = mode;
+            cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
+            let config = singbox_tun_config(&cfg, "127.0.0.1:19050".parse().unwrap(), None, &[]);
+            assert_eq!(config["dns"]["servers"][0]["type"], "fakeip");
+            let bootstrap = config["dns"]["servers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["tag"] == "bootstrap")
+                .unwrap();
+            assert_eq!(bootstrap["server"], "9.9.9.9");
+            assert_eq!(bootstrap["detour"], "direct");
+            assert_eq!(config["route"]["default_domain_resolver"], "bootstrap");
+        }
     }
 
     #[test]

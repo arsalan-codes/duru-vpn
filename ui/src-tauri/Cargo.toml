@@ -1,6 +1,6 @@
 [package]
 name = "duru-vpn-ui"
-version = "0.9.13"
+version = "0.9.14"
 description = "Duru VPN application"
 edition = "2021"
 license = "AGPL-3.0-only"
@@ -49,4 +49,4 @@ lto = "thin"
 codegen-units = 1
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }

@@ -127,8 +127,6 @@ export const dict: Record<string, string> = {
   // System Tunnel (Windows copy)
   "Route every app on this PC through the VPN (sing-box / Wintun), not only proxy-aware ones.":
     "همه برنامه‌های این رایانه را از VPN رد کنید (sing-box / Wintun)، نه فقط برنامه‌های سازگار با پروکسی.",
-  "Requires running Duru VPN as administrator. Without System Tunnel, only apps using the local proxy are covered.":
-    "اجرای Duru VPN با دسترسی مدیر سیستم لازم است. بدون تونل سیستمی، فقط برنامه‌های استفاده‌کننده از پروکسی محلی پوشش دارند.",
   "Block traffic outside the System Tunnel while it is up, including during route failures.":
     "ترافیک خارج از تونل سیستمی را تا وقتی بالا است ببند، از جمله هنگام خطای مسیر.",
   "Local proxy mode: set your browser or app to SOCKS5 at {address} and enable proxy DNS in the browser. Other traffic stays direct.":

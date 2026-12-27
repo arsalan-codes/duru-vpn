@@ -50,9 +50,34 @@ fn pid_alive(_pid: u32) -> bool {
     false
 }
 
+/// Release our lock on clean exit/handoff (only if it is still ours).
+pub fn release() {
+    let lock = lock_path();
+    if let Ok(raw) = fs::read_to_string(&lock) {
+        if raw.trim().parse::<u32>().ok() == Some(std::process::id()) {
+            let _ = fs::remove_file(&lock);
+        }
+    }
+}
+
 /// Returns true when this process is the primary instance. When another
 /// live instance exists, asks it to show its window and returns false.
-pub fn acquire() -> bool {
+/// With `handoff_parent` (elevated relaunch), wait for that parent to
+/// exit and take over instead of showing its non-elevated window.
+pub fn acquire(handoff_parent: Option<u32>) -> bool {
+    if let Some(parent) = handoff_parent {
+        for _ in 0..150 {
+            let owner = fs::read_to_string(lock_path())
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u32>().ok());
+            match owner {
+                Some(pid) if pid == parent && pid_alive(pid) => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => break,
+            }
+        }
+    }
     let lock = lock_path();
     if let Some(parent) = lock.parent() {
         let _ = fs::create_dir_all(parent);
@@ -68,9 +93,18 @@ pub fn acquire() -> bool {
                 return true;
             }
             Err(_) => {
-                let owner = fs::read_to_string(&lock)
+                let mut owner = fs::read_to_string(&lock)
                     .ok()
                     .and_then(|raw| raw.trim().parse::<u32>().ok());
+                for _ in 0..5 {
+                    if owner.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                    owner = fs::read_to_string(&lock)
+                        .ok()
+                        .and_then(|raw| raw.trim().parse::<u32>().ok());
+                }
                 match owner {
                     Some(pid) if pid != std::process::id() && pid_alive(pid) => {
                         // Ask the running instance to come forward.

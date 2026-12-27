@@ -25,6 +25,10 @@ impl ChildProcess {
         let job = child
             .raw_handle()
             .and_then(|handle| crate::pt_launch::job::attach_handle(handle as *mut std::ffi::c_void));
+        #[cfg(windows)]
+        if job.is_none() {
+            warn!("could not attach sidecar to a kill-on-close job; helpers may orphan on disconnect");
+        }
         Self {
             child,
             pid,

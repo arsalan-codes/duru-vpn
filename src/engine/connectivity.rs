@@ -56,9 +56,15 @@ fn online(tunnel: &str) -> bool {
     })
 }
 
-/// Windows link state: a non-loopback, non-TUN adapter that is up and has
-/// a gateway. Unknown OS state must not force a working connection
-/// offline, so any API failure reports online (same rule as Linux).
+/// Windows link state. Unknown OS state must not force a working
+/// connection offline, so any API/parse failure reports online (same
+/// rule as Linux). A gateway is *not* required: point-to-point links
+/// (PPPoE/WAN Miniport, mobile broadband, USB tethering) commonly carry
+/// the default route with no gateway configured, and requiring one made
+/// 0.9.13 declare such machines offline forever — no core ever started,
+/// in TUN or local-proxy mode, elevated or not. An up, non-loopback,
+/// non-own-TUN adapter with a unicast address (or a gateway) is enough;
+/// the exit health monitors catch a genuinely dead uplink.
 #[cfg(windows)]
 fn online(tunnel: &str) -> bool {
     use std::ffi::c_void;
@@ -66,8 +72,6 @@ fn online(tunnel: &str) -> bool {
     const GAA_FLAG_INCLUDE_GATEWAYS: u32 = 0x0080;
     const AF_UNSPEC: u32 = 0;
     const ERROR_BUFFER_OVERFLOW: u32 = 111;
-    const IF_OPER_STATUS_UP: u32 = 1;
-    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
     #[link(name = "iphlpapi")]
     unsafe extern "system" {
@@ -80,87 +84,142 @@ fn online(tunnel: &str) -> bool {
         ) -> u32;
     }
 
-    // IP_ADAPTER_ADDRESSES field offsets (x86_64 and aarch64 layouts agree
-    // for the fields read here): Next, IfType, OperStatus, FriendlyName,
-    // Description, FirstGatewayAddress.
-    unsafe fn read_ptr(base: *const u8, offset: usize) -> *const u8 {
-        unsafe { std::ptr::read_unaligned(base.add(offset) as *const *const u8) }
-    }
-    unsafe fn read_u32(base: *const u8, offset: usize) -> u32 {
-        unsafe { std::ptr::read_unaligned(base.add(offset) as *const u32) }
-    }
-    unsafe fn read_wide(ptr: *const u8) -> String {
-        if ptr.is_null() {
-            return String::new();
-        }
-        let mut units = Vec::new();
-        let mut cursor = ptr as *const u16;
-        unsafe {
-            while *cursor != 0 && units.len() < 512 {
-                units.push(*cursor);
-                cursor = cursor.add(1);
-            }
-        }
-        String::from_utf16_lossy(&units)
-    }
-
     let mut size: u32 = 16 * 1024;
     let mut buffer = vec![0u8; size as usize];
-    let result = unsafe {
+    let call = |buffer: &mut [u8], size: &mut u32| unsafe {
         GetAdaptersAddresses(
             AF_UNSPEC,
             GAA_FLAG_INCLUDE_GATEWAYS,
             std::ptr::null_mut(),
             buffer.as_mut_ptr(),
-            &mut size,
+            size,
         )
     };
-    let result = if result == ERROR_BUFFER_OVERFLOW {
+    let mut result = call(&mut buffer, &mut size);
+    if result == ERROR_BUFFER_OVERFLOW {
         buffer = vec![0u8; size as usize];
-        unsafe {
-            GetAdaptersAddresses(
-                AF_UNSPEC,
-                GAA_FLAG_INCLUDE_GATEWAYS,
-                std::ptr::null_mut(),
-                buffer.as_mut_ptr(),
-                &mut size,
-            )
-        }
-    } else {
-        result
-    };
+        result = call(&mut buffer, &mut size);
+    }
     if result != 0 {
         return true;
     }
-    let mut adapter = buffer.as_ptr();
-    while !adapter.is_null() {
-        let (if_type, oper_status, friendly, description, gateway) = unsafe {
-            (
-                read_u32(adapter, 100),
-                read_u32(adapter, 104),
-                read_wide(read_ptr(adapter, 72)),
-                read_wide(read_ptr(adapter, 64)),
-                read_ptr(adapter, 208),
-            )
-        };
-        if oper_status == IF_OPER_STATUS_UP
-            && if_type != IF_TYPE_SOFTWARE_LOOPBACK
-            && !gateway.is_null()
-            && !is_own_tunnel(&friendly, &description, tunnel)
-        {
-            return true;
+    buffer.truncate(size as usize);
+    // Malformed OS data fails open, never offline-forever.
+    parse_adapters(&buffer, tunnel).unwrap_or(true)
+}
+
+/// Pure parser for a `GetAdaptersAddresses` buffer (64-bit
+/// `IP_ADAPTER_ADDRESSES_LH` layout), split out so fixture bytes can
+/// test it on any platform. `None` = malformed (caller fails open);
+/// `Some(false)` only for a well-formed list with no usable adapter.
+/// Also returns a one-line adapter summary for transition logging.
+#[cfg(any(windows, test))]
+fn parse_adapters(buf: &[u8], tunnel: &str) -> Option<bool> {
+    parse_adapters_logged(buf, tunnel).map(|(online, _)| online)
+}
+
+#[cfg(any(windows, test))]
+fn parse_adapters_logged(buf: &[u8], tunnel: &str) -> Option<(bool, String)> {
+    // Field offsets in the 64-bit layout (x86_64/aarch64 agree):
+    // Next@8, FirstUnicastAddress@24, Description@64, FriendlyName@72,
+    // IfType@100, OperStatus@104, FirstGatewayAddress@208.
+    const NEXT: usize = 8;
+    const FIRST_UNICAST: usize = 24;
+    const DESCRIPTION: usize = 64;
+    const FRIENDLY: usize = 72;
+    const IF_TYPE: usize = 100;
+    const OPER_STATUS: usize = 104;
+    const FIRST_GATEWAY: usize = 208;
+    const MIN_LEN: usize = 216;
+    const IF_OPER_STATUS_UP: u32 = 1;
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+
+    let base = buf.as_ptr() as usize;
+    let read_u32 = |offset: usize| -> Option<u32> {
+        buf.get(offset..offset + 4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let read_ptr = |offset: usize| -> Option<usize> {
+        buf.get(offset..offset + 8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()) as usize)
+    };
+    // Resolve an OS pointer to a buffer offset; null is allowed (0),
+    // anything outside the buffer is malformed.
+    let ptr_offset = |ptr: usize| -> Option<Option<usize>> {
+        if ptr == 0 {
+            Some(None)
+        } else if ptr >= base && ptr < base + buf.len() {
+            Some(Some(ptr - base))
+        } else {
+            None
         }
-        adapter = unsafe { read_ptr(adapter, 8) }; // Next, after the Alignment union
+    };
+    let read_wide = |ptr: usize| -> Option<String> {
+        let Some(mut offset) = ptr_offset(ptr)? else {
+            return Some(String::new());
+        };
+        let mut units = Vec::new();
+        loop {
+            let pair = buf.get(offset..offset + 2)?;
+            let unit = u16::from_le_bytes(pair.try_into().unwrap());
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+            if units.len() > 512 {
+                return None;
+            }
+            offset += 2;
+        }
+        Some(String::from_utf16_lossy(&units))
+    };
+
+    let mut summary = Vec::new();
+    let mut online = false;
+    let mut offset = 0usize;
+    for _ in 0..256 {
+        if buf.len() < MIN_LEN || offset + MIN_LEN > buf.len() {
+            return None;
+        }
+        let length = read_u32(offset)? as usize;
+        if length < MIN_LEN {
+            return None;
+        }
+        let if_type = read_u32(offset + IF_TYPE)?;
+        let oper = read_u32(offset + OPER_STATUS)?;
+        let unicast = ptr_offset(read_ptr(offset + FIRST_UNICAST)?)?;
+        let gateway = ptr_offset(read_ptr(offset + FIRST_GATEWAY)?)?;
+        let friendly = read_wide(read_ptr(offset + FRIENDLY)?)?;
+        let description = read_wide(read_ptr(offset + DESCRIPTION)?)?;
+        let own = is_own_tunnel(&friendly, &description, tunnel);
+        let usable = oper == IF_OPER_STATUS_UP
+            && if_type != IF_TYPE_SOFTWARE_LOOPBACK
+            && !own
+            && (gateway.is_some() || unicast.is_some());
+        summary.push(format!(
+            "{friendly}(type={if_type},oper={oper},gw={},unicast={},own_tun={own})",
+            gateway.is_some(),
+            unicast.is_some()
+        ));
+        online |= usable;
+        match ptr_offset(read_ptr(offset + NEXT)?)? {
+            None => return Some((online, summary.join(" "))),
+            Some(next) => offset = next,
+        }
     }
-    false
+    None // cyclic/overlong chain: malformed, fail open
 }
 
 /// Our own Wintun adapter must not count as the physical link, or losing
 /// Wi-Fi while TUN is up would look "online" through the tunnel itself.
+/// Match by interface name, or by a Wintun description only when the
+/// friendly name also looks like ours — another vendor's Wintun VPN may
+/// legitimately be the only uplink.
 #[cfg(any(windows, test))]
 fn is_own_tunnel(friendly: &str, description: &str, tunnel: &str) -> bool {
     friendly.eq_ignore_ascii_case(tunnel)
-        || description.to_ascii_lowercase().contains("wintun")
+        || (description.to_ascii_lowercase().contains("wintun")
+            && friendly.to_ascii_lowercase().contains("duru"))
 }
 
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
@@ -171,7 +230,9 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) 
     #[cfg(any(target_os = "linux", windows))]
     let _poll = {
         let name = cfg.tun.name.clone();
-        tx.send_replace(online(&name));
+        let initial = online(&name);
+        tracing::info!(online = initial, "initial link state");
+        tx.send_replace(initial);
         super::AbortOnDrop(tokio::spawn(async move {
             let mut last_tick = std::time::Instant::now();
             loop {
@@ -187,6 +248,9 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) 
                 }
                 last_tick = std::time::Instant::now();
                 let next = online(&name);
+                if next != *tx.borrow() {
+                    tracing::info!(online = next, "link state changed");
+                }
                 tx.send_if_modified(|old| {
                     let changed = next != *old;
                     *old = next;
@@ -238,11 +302,22 @@ pub(super) async fn run_with_link(
     // front-end; Pause stops it (guard above); shutdown stops it below.
     #[cfg(not(target_os = "android"))]
     if cfg.tun.enabled && cfg.tun.kill_switch && !super::pause::is_paused() {
-        let password = cfg.socks.resolve_password().ok().flatten();
+        let password = match cfg.socks.resolve_password() {
+            Ok(password) => password,
+            Err(error) if cfg.tun.kill_switch => {
+                anyhow::bail!("could not load the SOCKS password for the kill-switch TUN front-end: {error}");
+            }
+            Err(_) => None,
+        };
         match tun::start(&cfg, cfg.socks.listen, password.as_deref()).await {
             Ok(handle) => {
                 tracing::info!("TUN front-end installed before bootstrap (fail-closed)");
                 tun::release(&cfg, handle).await;
+            }
+            Err(error) if cfg.tun.kill_switch => {
+                // Fail closed honestly: with the kill switch on, never
+                // bootstrap direct because the front-end could not start.
+                anyhow::bail!("kill switch is on but the TUN front-end could not start: {error}");
             }
             Err(error) => {
                 tracing::warn!(%error, "could not pre-install TUN front-end; engine will retry");
@@ -409,7 +484,7 @@ where
                 let _ = stop.send(());
                 return attempt.await;
             }
-            _ = stable(&mut link, false, Duration::from_millis(800)) => {
+            _ = stable(&mut link, false, Duration::from_millis(1500)) => {
                 let _ = stop.send(());
                 let _ = attempt.await;
                 // The link may already be back by the time shutdown finishes.
@@ -432,6 +507,7 @@ where
         // is held and rejects, TUN stays parked/fail-closed).
         if started.elapsed() > Duration::from_secs(240) {
             retries = 0;
+            recovering = false;
         }
         let Some(delay) = retry_delay(recovering, started.elapsed(), retries) else {
             return result;
@@ -474,8 +550,92 @@ mod tests {
     #[test]
     fn own_tunnel_adapter_is_not_the_physical_link() {
         assert!(is_own_tunnel("duru0", "Wintun Userspace Tunnel", "duru0"));
-        assert!(is_own_tunnel("Ethernet 2", "Wintun Userspace Tunnel", "duru0"));
+        // Another vendor's Wintun VPN can be the only uplink; do not
+        // exclude it just for being Wintun.
+        assert!(!is_own_tunnel("Ethernet 2", "Wintun Userspace Tunnel", "duru0"));
         assert!(!is_own_tunnel("Wi-Fi", "Intel Wi-Fi 6 AX200", "duru0"));
+    }
+
+
+    /// Build a one-adapter GetAdaptersAddresses fixture at the exact
+    /// 64-bit offsets the parser reads.
+    fn adapter_fixture(
+        if_type: u32,
+        oper: u32,
+        gateway: bool,
+        unicast: bool,
+        friendly: &str,
+        description: &str,
+    ) -> Vec<u8> {
+        let mut buf = vec![0u8; 1024];
+        let base = buf.as_ptr() as usize;
+        let put_u32 = |buf: &mut [u8], off: usize, v: u32| {
+            buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        let put_ptr = |buf: &mut [u8], off: usize, target: usize| {
+            buf[off..off + 8].copy_from_slice(&((base + target) as u64).to_le_bytes());
+        };
+        put_u32(&mut buf, 0, 216); // Length
+        put_u32(&mut buf, 100, if_type);
+        put_u32(&mut buf, 104, oper);
+        if unicast {
+            put_ptr(&mut buf, 24, 600);
+        }
+        if gateway {
+            put_ptr(&mut buf, 208, 640);
+        }
+        for (off, text) in [(72usize, friendly), (64usize, description)] {
+            let target = if off == 72 { 700 } else { 800 };
+            put_ptr(&mut buf, off, target);
+            for (i, unit) in text.encode_utf16().enumerate() {
+                buf[target + i * 2..target + i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn windows_adapter_parser_accepts_gatewayless_uplink() {
+        // PPPoE/WAN Miniport: up, unicast, no gateway — 0.9.13 read
+        // this as offline forever and no core ever started.
+        let buf = adapter_fixture(23, 1, false, true, "Broadband Connection", "WAN Miniport (PPPOE)");
+        assert_eq!(parse_adapters(&buf, "duru0"), Some(true));
+        let buf = adapter_fixture(71, 1, true, true, "Wi-Fi", "Intel Wi-Fi 6 AX200");
+        assert_eq!(parse_adapters(&buf, "duru0"), Some(true));
+    }
+
+    #[test]
+    fn windows_adapter_parser_rejects_loopback_down_and_own_tunnel() {
+        assert_eq!(
+            parse_adapters(&adapter_fixture(24, 1, true, true, "Loopback", "Software Loopback"), "duru0"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_adapters(&adapter_fixture(71, 2, true, true, "Wi-Fi", "Intel"), "duru0"),
+            Some(false)
+        );
+        assert_eq!(
+            parse_adapters(&adapter_fixture(53, 1, true, true, "duru0", "Wintun Userspace Tunnel"), "duru0"),
+            Some(false)
+        );
+        // Up but no address at all is not an uplink.
+        assert_eq!(
+            parse_adapters(&adapter_fixture(71, 1, false, false, "Wi-Fi", "Intel"), "duru0"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn windows_adapter_parser_fails_open_on_malformed() {
+        assert_eq!(parse_adapters(&[0u8; 64], "duru0"), None);
+        let mut buf = adapter_fixture(71, 1, true, true, "Wi-Fi", "Intel");
+        // Next points outside the buffer.
+        buf[8..16].copy_from_slice(&0xdead_beef_u64.to_le_bytes());
+        assert_eq!(parse_adapters(&buf, "duru0"), None);
+        // Off-by-one trap: Mtu@96 = 1 must not read as OperStatus.
+        let mut buf = adapter_fixture(71, 2, true, true, "Wi-Fi", "Intel");
+        buf[96..100].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(parse_adapters(&buf, "duru0"), Some(false));
     }
 
     #[test]

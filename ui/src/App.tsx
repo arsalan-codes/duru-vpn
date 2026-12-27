@@ -76,6 +76,8 @@ export default function App() {
   const [editingText, setEditingText] = useState(false);
   const [closePending, setClosePending] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [adminDeclined, setAdminDeclined] = useState(false);
+  const autoConnectDone = useRef(false);
   const connectRevision = useRef(-1);
   const draftRevision = useRef(0);
   const dirtyRef = useRef(false);
@@ -226,13 +228,32 @@ export default function App() {
     setExitError(null);
     try {
       await backend.startEngine();
+      setAdminDeclined(false);
       if (actionSeq.current === seq) await refresh();
     } catch (error) {
-      if (actionSeq.current === seq) showToast("error", errorText(error));
+      if (errorText(error) === "admin_declined") {
+        // UAC declined: nothing connected, nothing changed. Offer an
+        // explicit choice instead of silently falling back.
+        setAdminDeclined(true);
+      } else if (actionSeq.current === seq) showToast("error", errorText(error));
     } finally {
       if (actionSeq.current === seq) updateBusy(null);
     }
   }, [refresh, showToast, updateBusy]);
+
+  // Elevated relaunch for System Tunnel: connect once automatically.
+  useEffect(() => {
+    if (!data?.autoConnect || autoConnectDone.current) return;
+    if (data.engine !== "stopped" && data.engine !== "error") return;
+    autoConnectDone.current = true;
+    void start();
+  }, [data, start]);
+
+  const connectWithoutTun = useCallback(() => {
+    setAdminDeclined(false);
+    patch({ tun_enabled: false });
+    connectRevision.current = draftRevision.current;
+  }, []);
 
   const stop = useCallback(async () => {
     if (busyRef.current === "stop" || busyRef.current === "save") return;
@@ -260,12 +281,20 @@ export default function App() {
     setExit(null);
     setExitError(null);
     try {
-      await backend.stopEngine();
-      if (seq !== actionSeq.current) return;
+      const needsAdmin =
+        dataRef.current?.platform === "windows" &&
+        dataRef.current?.settings.tun_enabled &&
+        !dataRef.current?.elevated;
+      if (!needsAdmin) {
+        await backend.stopEngine();
+        if (seq !== actionSeq.current) return;
+      }
       updateBusy("start");
       await backend.startEngine();
+      setAdminDeclined(false);
     } catch (error) {
-      if (seq === actionSeq.current) showToast("error", errorText(error));
+      if (errorText(error) === "admin_declined") setAdminDeclined(true);
+      else if (seq === actionSeq.current) showToast("error", errorText(error));
     } finally {
       if (seq === actionSeq.current) {
         stateEpoch.current++;
@@ -376,11 +405,15 @@ export default function App() {
           setExit(null);
           setExitError(null);
           try {
-            if (restart) await backend.stopEngine();
+            const needsAdmin =
+              current?.platform === "windows" && draft.tun_enabled && !current?.elevated;
+            if (restart && !needsAdmin) await backend.stopEngine();
             await backend.startEngine();
+            setAdminDeclined(false);
             if (connectRevision.current === revision) setPage("dashboard");
           } catch (error) {
-            showToast("error", tr("Settings saved. Reconnect failed. {error}", { error: errorText(error) }));
+            if (errorText(error) === "admin_declined") setAdminDeclined(true);
+            else showToast("error", tr("Settings saved. Reconnect failed. {error}", { error: errorText(error) }));
           }
         } else if (current?.engine === "external") {
           showToast("info", tr("Settings saved. Restart the external engine to apply them."));
@@ -507,6 +540,16 @@ export default function App() {
           <div
             className={`page-body${page === "logs" ? " page-body-logs" : ""}`}
           >
+            {adminDeclined && (
+              <section className="card admin-notice" role="alert">
+                <strong>{tr("Administrator approval was declined")}</strong>
+                <p>{tr("System Tunnel needs administrator approval, so nothing connected and your traffic is not routed through the VPN. Your current connection, if any, is unchanged.")}</p>
+                <div className="admin-notice-actions">
+                  <button onClick={() => void start()}>{tr("Try again")}</button>
+                  <button onClick={connectWithoutTun}>{tr("Connect without System Tunnel")}</button>
+                </div>
+              </section>
+            )}
             <div hidden={page !== "dashboard"}>
               <Dashboard
                 visible={page === "dashboard"}

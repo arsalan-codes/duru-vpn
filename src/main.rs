@@ -15,7 +15,10 @@ use tracing_subscriber::EnvFilter;
 async fn main() -> anyhow::Result<()> {
     // Before clap parses, so --help and usage errors reach the terminal
     // that launched us. The desktop UI has no console to attach to.
-    console::attach_parent();
+    // pt-launch is a silent protocol pipe: never attach a console.
+    if std::env::args_os().nth(1).is_none_or(|arg| arg != "pt-launch") {
+        console::attach_parent();
+    }
     let cli = cli::Cli::parse();
 
     match cli.command {

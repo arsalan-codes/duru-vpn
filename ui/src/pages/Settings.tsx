@@ -1037,7 +1037,7 @@ export function SettingsPage({
             <div className="form-row">
               <div className="form-label">
                 <span>{t("tun.enable")}</span>
-                <p>{windows ? tr("Requires running Duru VPN as administrator. Without System Tunnel, only apps using the local proxy are covered.") : t("tun.enable.desc")}</p>
+                <p>{windows ? (data.elevated ? tr("Administrator approval is granted for this session. Without System Tunnel, only apps using the local proxy are covered.") : tr("When you connect, Windows will ask for administrator approval. Without System Tunnel, only apps using the local proxy are covered.")) : t("tun.enable.desc")}</p>
               </div>
               <Switch
                 checked={draft.tun_enabled}

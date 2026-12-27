@@ -10,6 +10,8 @@ mod mobile;
 mod share;
 mod tools;
 #[cfg(not(target_os = "android"))]
+mod elevation;
+#[cfg(not(target_os = "android"))]
 mod single_instance;
 #[cfg(not(target_os = "android"))]
 mod window_size;
@@ -496,6 +498,11 @@ struct UiState {
     pause_resume_at: Option<u64>,
     network: Option<serde_json::Value>,
     streams: Option<Vec<String>>,
+    /// Windows: this UI process holds an elevated token.
+    elevated: bool,
+    /// Windows: relaunched elevated for TUN; connect once on load.
+    #[serde(rename = "autoConnect")]
+    auto_connect: bool,
 }
 
 #[derive(Serialize)]
@@ -1395,7 +1402,7 @@ fn log_line(inner: &Arc<Mutex<Inner>>, message: impl AsRef<str>) {
 // ---------------------------------------------------------------------------
 
 #[cfg(not(target_os = "android"))]
-fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
+fn start_impl(app: &tauri::AppHandle, inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     {
         let mut guard = lock(inner);
         if let Some(child) = guard.child.as_mut() {
@@ -1407,6 +1414,44 @@ fn start_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
     }
 
     let config = resolve_config()?;
+    // Windows System Tunnel needs an elevated token. Ask via UAC on
+    // this explicit connect action instead of spawning a core that
+    // bails; declining leaves any running connection untouched.
+    #[cfg(windows)]
+    {
+        let tun_enabled = fs::read_to_string(&config)
+            .ok()
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok())
+            .and_then(|value| {
+                value
+                    .get("tun")
+                    .and_then(|tun| tun.get("enabled"))
+                    .and_then(|enabled| enabled.as_bool())
+            })
+            .unwrap_or(false);
+        if elevation::needs_elevation(
+            true,
+            tun_enabled,
+            duru_vpn::engine::tun::has_net_admin(),
+        ) {
+            match elevation::relaunch_elevated(&config) {
+                elevation::ElevateOutcome::Declined => {
+                    return Err("admin_declined".to_owned());
+                }
+                elevation::ElevateOutcome::Failed(code) => return Err(code),
+                elevation::ElevateOutcome::Relaunched => {
+                    // Hand over: stop our engine/share, release the
+                    // single-instance lock, exit; the elevated child
+                    // auto-connects with the same config/profile.
+                    let _ = stop_impl(inner);
+                    single_instance::release();
+                    app.exit(0);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let _ = app;
     let value = fs::read_to_string(&config)
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
@@ -1498,13 +1543,19 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
             fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
         }
         let handle = unsafe { OpenProcess(0x0001, 0, snapshot.pid) };
-        if !handle.is_null() {
-            unsafe {
-                TerminateProcess(handle, 0);
-                CloseHandle(handle);
-            }
-            let _ = fs::remove_file(current_status_path());
+        if handle.is_null() {
+            // Elevated external engine + non-elevated UI: say so
+            // instead of pretending Disconnect worked.
+            return Err(
+                "the engine is running with administrator rights and this window cannot stop it; reopen Duru VPN as administrator or stop it from there"
+                    .to_owned(),
+            );
         }
+        unsafe {
+            TerminateProcess(handle, 0);
+            CloseHandle(handle);
+        }
+        let _ = fs::remove_file(current_status_path());
     }
     clear_pause_flag();
     Ok(())
@@ -1738,6 +1789,8 @@ fn build_state_desktop(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<
             None
         },
         network: network::interfaces(),
+        elevated: duru_vpn::engine::tun::has_net_admin(),
+        auto_connect: elevation::AUTO_CONNECT.load(std::sync::atomic::Ordering::SeqCst),
     })
 }
 
@@ -2244,7 +2297,7 @@ async fn get_state(state: State<'_, AppState>, include_logs: Option<bool>) -> Re
 }
 
 #[tauri::command]
-async fn start_engine(state: State<'_, AppState>) -> Result<(), String> {
+async fn start_engine(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     #[cfg(target_os = "android")]
     let result = {
         let inner = state.inner.clone();
@@ -2258,7 +2311,7 @@ async fn start_engine(state: State<'_, AppState>) -> Result<(), String> {
         let lifecycle = state.lifecycle.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _operation = lock(&lifecycle);
-            start_impl(&inner)
+            start_impl(&app, &inner)
         })
         .await
         .map_err(|err| format!("start task failed: {err}"))?
@@ -2906,10 +2959,14 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    // Elevated relaunch handoff: restore the original profile paths
+    // before anything reads them, then wait for the parent to exit.
+    #[cfg(not(target_os = "android"))]
+    let handoff_parent = elevation::apply_handoff();
     // One desktop UI instance: a second launch brings the existing
     // window forward instead of fighting over the engine/config.
     #[cfg(not(target_os = "android"))]
-    if !single_instance::acquire() {
+    if !single_instance::acquire(handoff_parent) {
         return;
     }
 

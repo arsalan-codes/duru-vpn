@@ -1,4 +1,10 @@
 export const dict: Record<string, string> = {
+  "Administrator approval was declined": "تأیید مدیر سیستم رد شد",
+  "System Tunnel needs administrator approval, so nothing connected and your traffic is not routed through the VPN. Your current connection, if any, is unchanged.": "تونل سیستمی به تأیید مدیر سیستم نیاز دارد؛ پس چیزی وصل نشد و ترافیک شما از VPN عبور نمی‌کند. اتصال فعلی شما، اگر وجود دارد، بدون تغییر مانده است.",
+  "Try again": "تلاش دوباره",
+  "Connect without System Tunnel": "اتصال بدون تونل سیستمی",
+  "Administrator approval is granted for this session. Without System Tunnel, only apps using the local proxy are covered.": "تأیید مدیر سیستم برای این جلسه داده شده است. بدون تونل سیستمی، فقط برنامه‌هایی که از پروکسی محلی استفاده می‌کنند پوشش داده می‌شوند.",
+  "When you connect, Windows will ask for administrator approval. Without System Tunnel, only apps using the local proxy are covered.": "هنگام اتصال، ویندوز تأیید مدیر سیستم را می‌خواهد. بدون تونل سیستمی، فقط برنامه‌هایی که از پروکسی محلی استفاده می‌کنند پوشش داده می‌شوند.",
   "Exit check passed.": "بررسی خروجی موفق بود.",
   "Select at least one app in Only selected mode.": "در حالت «فقط انتخاب‌شده‌ها» دست‌کم یک برنامه انتخاب کنید.",
   "Enter a valid listening address and port.": "یک آدرس و پورت شنود معتبر وارد کنید.",

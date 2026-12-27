@@ -492,6 +492,8 @@ pub fn build_state(inner: &Arc<Mutex<Inner>>, include_logs: bool) -> Result<UiSt
         platform: "android",
         traffic_paused: false,
         network: None,
+        elevated: false,
+        auto_connect: false,
     })
 }
 

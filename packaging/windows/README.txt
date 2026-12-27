@@ -30,10 +30,13 @@ System Tunnel (device-wide routing)
 -----------------------------------
 Enable System Tunnel in Settings to route all applications through the
 VPN, not just proxy-aware ones. Duru VPN creates a Wintun network adapter
-through sing-box, so Windows asks for administrator approval (UAC) when
-the tunnel starts; approve it to continue. The adapter and routes are
-removed when you disconnect. If you decline the prompt, Duru VPN stays in
-local proxy mode instead.
+through sing-box, which needs administrator rights: when you press
+Connect with System Tunnel on, Windows asks for administrator approval
+(UAC) and the app reopens elevated and connects. The adapter and routes
+are removed when you disconnect. If you decline the prompt, nothing
+connects and nothing changes; the app then offers to connect without
+System Tunnel (local proxy only) instead. Local proxy mode never asks
+for administrator approval.
 
 The first connection may also trigger a Windows Defender Firewall prompt
 for duru-vpn.exe or one of the bundled engines. Allow access on private

@@ -1,6 +1,14 @@
 # Duru VPN changelog
 
-## Unreleased · 0.9.13
+## Unreleased · 0.9.14
+
+- Windows System Tunnel now asks for administrator approval (UAC) when you press Connect, reopens elevated and connects; declining changes nothing and offers local-proxy instead.
+- Fixed Windows machines being read as offline forever (no core ever started) on gateway-less links such as PPPoE/mobile broadband.
+- Fixed System Tunnel DNS deadlock: engine and bypassed apps resolve through a direct bootstrap resolver instead of the tunnel itself.
+- Health checks no longer kill a healthy tunnel during Pause; parked tunnel restarts when its configuration changes.
+- Honest kill switch: if the tunnel front-end cannot start with the kill switch on, the connection fails instead of going direct.
+
+## 0.9.13
 
 - Windows is completely silent now: no cmd windows from lyrebird or any helper, ever.
 - The desktop window can be resized and maximized; your size is remembered for next launch.

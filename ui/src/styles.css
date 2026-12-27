@@ -1970,3 +1970,7 @@ html[data-language="fa"] :where(p, h1, h2, h3, h4, li, label, button, span, stro
 html[data-language="fa"] :where(input, textarea, select) {
   font-family: "Estedad", "Inter", ui-sans-serif, system-ui, sans-serif;
 }
+
+.admin-notice { margin: 12px; padding: 14px; }
+.admin-notice p { margin: 8px 0 12px; }
+.admin-notice-actions { display: flex; gap: 8px; flex-wrap: wrap; }
