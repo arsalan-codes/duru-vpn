@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo } from "../format";
+import { connectDetail } from "../tunstatus";
 import { pauseResumeAt } from "../bridge";
 import { formatPauseCountdown } from "../platform";
 import { connectedSeconds, formatConnectedTime, pauseKind } from "../uiux";
@@ -100,6 +101,10 @@ export function Dashboard({
   // instead of one opaque "Connecting". Elapsed is local: it starts
   // when this view first sees the connecting state.
   const phase = data.snapshot?.phase ?? (busy === "start" ? "starting" : null);
+  // Candidate/stage detail (auto_route names candidates still trying),
+  // so a long bootstrap updates per candidate instead of one static
+  // "Bootstrapping connection" for the whole wait.
+  const phaseDetail = connectDetail(data.snapshot);
   const phaseLabel =
     phase === "starting"
       ? t("phase.starting")
@@ -422,6 +427,7 @@ export function Dashboard({
                       ? tr("Taking longer than usual · Cancel")
                       : phaseLabel
                         ? phaseLabel +
+                          (phaseDetail ? " · " + phaseDetail : "") +
                           " · " +
                           t("phase.elapsed", { seconds: connectElapsed }) +
                           " · " +

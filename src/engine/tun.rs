@@ -356,6 +356,31 @@ pub fn singbox_tun_config(
     socks_password: Option<&str>,
     bypass: &[IpCidr],
 ) -> Value {
+    singbox_tun_config_with(
+        cfg,
+        socks_listen,
+        socks_password,
+        bypass,
+        &cfg.tun.name,
+        cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
+        true,
+    )
+}
+
+/// [`singbox_tun_config`] with the three knobs the Windows starter's
+/// bounded self-heal retries may vary: an alternate adapter `name`
+/// when a stale adapter owns the configured one, `strict_route` off
+/// (only ever when the kill switch is off and the WFP rules failed),
+/// and IPv4-only addressing when the machine has IPv6 disabled.
+pub fn singbox_tun_config_with(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+    bypass: &[IpCidr],
+    name: &str,
+    strict_route: bool,
+    ipv6: bool,
+) -> Value {
     let proxy_addr = connectable_addr(socks_listen);
     let only_selected = cfg.tun.bypass_enabled
         && cfg.tun.bypass_mode == AppBypassMode::Only
@@ -450,11 +475,15 @@ pub fn singbox_tun_config(
     let mut tun_inbound = json!({
         "type": "tun",
         "tag": "tun-in",
-        "interface_name": cfg.tun.name,
-        "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+        "interface_name": name,
+        "address": if ipv6 {
+            json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+        } else {
+            json!(["172.19.0.1/30"])
+        },
         "mtu": cfg.tun.mtu,
         "auto_route": true,
-        "strict_route": cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
+        "strict_route": strict_route,
         "stack": "system",
     });
     if !bypass.is_empty() {
@@ -893,12 +922,22 @@ pub async fn recover() -> Result<()> {
         bail!("{}", admin_required_message());
     }
     cleanup().await?;
-    println!(
-        "No persistent Duru VPN network state exists on Windows: the TUN adapter, routes \
-         and firewall rules belong to the sing-box front-end process and are removed when \
-         it exits. If the adapter is still present, end the leftover sing-box.exe process \
-         that was started with duru-tun-singbox.json (Task Manager), or restart Windows."
-    );
+    // Actually heal the one leftover that can exist: an orphan
+    // sing-box front-end (our TUN config on its command line, parent
+    // engine gone) still holding the adapter and routes.
+    let killed = kill_orphan_frontends().await;
+    if killed.is_empty() {
+        println!(
+            "No orphan Duru VPN TUN front-end found. No persistent network state exists \
+             on Windows: the TUN adapter, routes and firewall rules belong to the sing-box \
+             front-end process and are removed when it exits."
+        );
+    } else {
+        println!(
+            "Ended orphan sing-box TUN front-end process(es) {killed:?}; their adapter, \
+             routes and firewall rules are removed with the process."
+        );
+    }
     Ok(())
 }
 
@@ -1063,7 +1102,29 @@ pub(super) async fn release(cfg: &Config, handle: TunHandle) {
 }
 
 /// Start the TUN forwarder and apply the network configuration.
+/// Publishes the outcome to the explicit status contract
+/// (`tun_state`/`tun_error`): success clears the last error and
+/// records the actual adapter name; failure records the exact
+/// error. Whether that error is *shown* yet is `derive_tun_state`'s
+/// call — a failed parked pre-install stays diagnostics-only while
+/// the connect (and its post-bootstrap retry) is in progress.
 pub async fn start(
+    cfg: &Config,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+) -> Result<TunHandle> {
+    let result = start_inner(cfg, socks_listen, socks_password).await;
+    match &result {
+        Ok(handle) => {
+            super::status::clear_tun_error();
+            super::status::set_tun_name(Some(handle.name.clone()));
+        }
+        Err(error) => super::status::set_tun_error(format!("{error:#}")),
+    }
+    result
+}
+
+async fn start_inner(
     cfg: &Config,
     socks_listen: SocketAddr,
     socks_password: Option<&str>,
@@ -1101,12 +1162,17 @@ pub async fn start(
 #[cfg(any(windows, test))]
 const NETSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Total bound for the Wintun adapter to appear, probe time included.
+/// Generous: the first-ever Wintun driver install on a slow/old
+/// machine (spinning disk, AV scanning the new driver) can take far
+/// longer than a warm start, and killing sing-box mid-install turned
+/// that one-time cost into a hard TUN failure. The child-alive check
+/// still fails fast on a real error; the phase shows installing_tun.
 #[cfg(any(windows, test))]
-const ADAPTER_WAIT: Duration = Duration::from_secs(15);
+const ADAPTER_WAIT: Duration = Duration::from_secs(30);
 /// Total bound for auto_route/strict_route to show up in the route
 /// table after the adapter exists (adapter != routes installed).
-#[cfg(any(windows, test))]
-const ROUTE_WAIT: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const ROUTE_WAIT: Duration = Duration::from_secs(8);
 
 /// Cache key for a passed `sing-box check`: the generated config with
 /// SOCKS credentials stripped (so the persisted key hashes no secret)
@@ -1145,28 +1211,458 @@ fn route_table_has_tun_default(raw: &str, name: &str) -> bool {
     })
 }
 
+/// Adapter names to try when the configured one is already taken by
+/// a stale adapter (crashed earlier run, orphan front-end): bump a
+/// trailing number (`duru0` -> `duru1`, `duru2`, `duru3`), or append
+/// one. Bounded and deterministic; the connectivity gate already
+/// treats any Wintun adapter whose name contains "duru" as ours.
+#[cfg(any(windows, test))]
+fn alternate_adapter_names(base: &str) -> Vec<String> {
+    let digits = base.chars().rev().take_while(char::is_ascii_digit).count();
+    let (stem, start) = if digits > 0 {
+        let (stem, number) = base.split_at(base.len() - digits);
+        (stem, number.parse::<u32>().unwrap_or(0))
+    } else {
+        (base, 0)
+    };
+    (1..=3).map(|step| format!("{stem}{}", start + step)).collect()
+}
+
+/// Why a sing-box TUN start failed, for the bounded self-heal retry.
+/// Classification is by the core's own error text; anything unknown
+/// is `Other` and never retried blindly.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TunFailClass {
+    /// Adapter name/GUID already exists (stale Wintun adapter).
+    AdapterConflict,
+    /// strict_route WFP firewall rules could not be installed.
+    StrictRoute,
+    /// IPv6 addressing/route rejected (IPv6 disabled on the box).
+    Ipv6,
+    Other,
+}
+
+#[cfg(any(windows, test))]
+fn classify_tun_failure(text: &str) -> TunFailClass {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("already exists")
+        || lower.contains("cannot create a file")
+        || lower.contains("wintuncreateadapter")
+        || lower.contains("create adapter")
+        || lower.contains("adapter already")
+    {
+        return TunFailClass::AdapterConflict;
+    }
+    if lower.contains("strict_route")
+        || lower.contains("strict route")
+        || lower.contains("firewall")
+        || lower.contains("wfp")
+        || lower.contains("filtering platform")
+    {
+        return TunFailClass::StrictRoute;
+    }
+    if lower.contains("ipv6")
+        || lower.contains("fdfe:")
+        || lower.contains("address family")
+        || lower.contains("no such device") && lower.contains("::")
+    {
+        return TunFailClass::Ipv6;
+    }
+    TunFailClass::Other
+}
+
+/// The meaningful error from captured sing-box output: the last
+/// FATAL/ERROR line, trimmed of its timestamp/level prefix when
+/// recognizable. Falls back to the last non-empty line. This is
+/// what lands in `tun_error`, so it must be the core's exact words,
+/// not a generic "front-end exited".
+#[cfg(any(windows, test))]
+fn extract_core_error(lines: &[String]) -> Option<String> {
+    let meaningful = |line: &String| {
+        let trimmed = line.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
+    let fatal = lines.iter().rev().find_map(|line| {
+        let upper = line.to_ascii_uppercase();
+        (upper.contains("FATAL") || upper.contains("ERROR")).then(|| meaningful(line))?
+    });
+    let chosen = fatal.or_else(|| lines.iter().rev().find_map(meaningful))?;
+    // sing-box log lines look like:
+    //   +0330 2026-12-28 14:00:00 ERROR[0000] start service: ...
+    // Keep everything from the message after the level bracket.
+    if let Some(at) = chosen.find("] ") {
+        let (head, tail) = chosen.split_at(at + 2);
+        let head_upper = head.to_ascii_uppercase();
+        if head_upper.contains("FATAL") || head_upper.contains("ERROR") {
+            return Some(tail.trim().to_owned());
+        }
+    }
+    Some(chosen)
+}
+
+/// Human hint for a Windows process exit code, when the code itself
+/// is the diagnosis (no stderr is produced in these cases).
+#[cfg(any(windows, test))]
+fn exit_code_hint(code: u32) -> Option<&'static str> {
+    match code {
+        // STATUS_ILLEGAL_INSTRUCTION: binary needs a newer CPU ISA
+        // than this machine (e.g. an x86-64-v3/AVX build on a
+        // pre-Haswell CPU). Bundled cores are GOAMD64=v1 baseline,
+        // so this points at a wrong/corrupt sidecar binary.
+        0xC000_001D => Some(
+            "illegal instruction: the sing-box binary requires a newer CPU than this machine; reinstall Duru VPN",
+        ),
+        // STATUS_DLL_NOT_FOUND
+        0xC000_0135 => Some(
+            "a DLL sing-box needs was not found next to sing-box.exe (wintun.dll/libcronet.dll); reinstall Duru VPN",
+        ),
+        // STATUS_ACCESS_VIOLATION
+        0xC000_0005 => Some("sing-box crashed (access violation)"),
+        _ => None,
+    }
+}
+
+/// One Windows front-end configuration attempt. The bounded
+/// self-heal loop in [`start_windows`] mutates exactly one field
+/// per retry, based on the core's own error classification.
+#[cfg(windows)]
+struct WinTunAttempt {
+    name: String,
+    strict_route: bool,
+    ipv6: bool,
+}
+
 /// Windows system tunnel: run the bundled sing-box core as a TUN
 /// front-end forwarding into the engine's SOCKS listener. The child is
 /// owned by the returned handle; stopping it removes the adapter,
 /// routes and strict-route firewall rules with the process.
+///
+/// Self-healing, all bounded (at most three spawns):
+/// * a stale adapter owning the configured name (crashed earlier
+///   run / orphan front-end) is healed first by ending only an
+///   orphan sing-box whose command line names our TUN config and
+///   whose parent engine is gone, then by falling back to an
+///   alternate adapter name (`duru1`...) — spawning into a taken
+///   name used to fail outright, and worse, the adapter-wait could
+///   see the *stale* adapter and claim success for a dying child;
+/// * a strict_route/WFP failure retries without strict_route only
+///   when the kill switch is off (leak protection reduced, loudly
+///   logged; with the kill switch on it stays fail-closed);
+/// * an IPv6 addressing failure retries IPv4-only.
+/// Elevation is verified by the caller (`start_inner`); failures
+/// here are therefore never reported as "needs administrator".
 #[cfg(windows)]
 async fn start_windows(
     cfg: &Config,
     socks_listen: SocketAddr,
     socks_password: Option<&str>,
 ) -> Result<TunHandle> {
-    use std::sync::{Arc, Mutex};
-
     let binary = super::proxy::binary(crate::config::BackendKind::SingBox)
         .context("sing-box.exe is missing next to duru-vpn.exe; reinstall Duru VPN to use the Windows system tunnel")?;
+    // Wintun is loaded by sing-box from beside its own executable;
+    // name the missing piece instead of surfacing a bare core exit.
+    // (libcronet.dll is only needed by the naive outbound, which the
+    // TUN config never uses, so its absence is not fatal here.)
+    if !binary.with_file_name("wintun.dll").is_file() {
+        bail!(
+            "wintun.dll is missing next to sing-box.exe ({}); reinstall Duru VPN to use the Windows system tunnel",
+            binary.display()
+        );
+    }
     let bypass = effective_bypass(cfg)?;
-    let config = singbox_tun_config(cfg, socks_listen, socks_password, &bypass);
     std::fs::create_dir_all(&cfg.paths.data_dir)
         .with_context(|| format!("failed to create {}", cfg.paths.data_dir.display()))?;
     let config_path = cfg.paths.data_dir.join("duru-tun-singbox.json");
+    super::status::set_phase(super::status::Phase::InstallingTun);
+
+    let mut attempt = WinTunAttempt {
+        name: cfg.tun.name.clone(),
+        strict_route: cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
+        ipv6: true,
+    };
+    if windows_interface_exists(&attempt.name, NETSH_TIMEOUT).await {
+        warn!(
+            tun = %attempt.name,
+            "a TUN adapter with this name already exists before sing-box starts \
+             (stale adapter from a crashed run or orphan front-end); healing"
+        );
+        kill_orphan_frontends().await;
+        if !wait_interface_gone(&attempt.name, Duration::from_secs(3)).await {
+            match free_alternate_name(cfg, &attempt.name).await {
+                Some(name) => {
+                    warn!(
+                        tun = %attempt.name,
+                        alternate = %name,
+                        "stale adapter still present; using an alternate adapter name"
+                    );
+                    attempt.name = name;
+                }
+                None => bail!(
+                    "TUN adapter `{}` already exists and no alternate name is free; \
+                     end the leftover sing-box.exe started with duru-tun-singbox.json, or restart Windows",
+                    attempt.name
+                ),
+            }
+        }
+    }
+
+    let mut last_error = None;
+    for try_index in 0..3 {
+        match start_windows_once(
+            cfg,
+            &binary,
+            &config_path,
+            socks_listen,
+            socks_password,
+            &bypass,
+            &attempt,
+        )
+        .await
+        {
+            Ok(handle) => return Ok(handle),
+            Err((error, class)) => {
+                warn!(
+                    error = %error,
+                    class = ?class,
+                    attempt = try_index + 1,
+                    tun = %attempt.name,
+                    strict_route = attempt.strict_route,
+                    ipv6 = attempt.ipv6,
+                    "sing-box TUN front-end start failed"
+                );
+                let retry = match class {
+                    TunFailClass::AdapterConflict => {
+                        match free_alternate_name(cfg, &attempt.name).await {
+                            Some(name) => {
+                                attempt.name = name;
+                                true
+                            }
+                            None => false,
+                        }
+                    }
+                    TunFailClass::StrictRoute
+                        if attempt.strict_route && !cfg.tun.kill_switch =>
+                    {
+                        warn!(
+                            "strict_route firewall rules failed and the kill switch is off; \
+                             retrying without strict_route (IP leak protection reduced)"
+                        );
+                        attempt.strict_route = false;
+                        true
+                    }
+                    TunFailClass::Ipv6 if attempt.ipv6 => {
+                        warn!("IPv6 TUN addressing failed; retrying IPv4-only");
+                        attempt.ipv6 = false;
+                        true
+                    }
+                    _ => false,
+                };
+                last_error = Some(error);
+                if !retry || try_index == 2 {
+                    break;
+                }
+                // A just-died front-end's adapter can linger briefly;
+                // never respawn into a name that still exists (the
+                // adapter-wait would mistake it for our own).
+                if windows_interface_exists(&attempt.name, NETSH_TIMEOUT).await
+                    && !wait_interface_gone(&attempt.name, Duration::from_secs(3)).await
+                {
+                    match free_alternate_name(cfg, &attempt.name).await {
+                        Some(name) => attempt.name = name,
+                        None => break,
+                    }
+                }
+                super::status::set_phase(super::status::Phase::InstallingTun);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+    Err(last_error
+        .unwrap_or_else(|| anyhow!("the sing-box TUN front-end could not be started")))
+}
+
+/// First alternate adapter name that Windows does not already know.
+#[cfg(windows)]
+async fn free_alternate_name(cfg: &Config, current: &str) -> Option<String> {
+    for name in alternate_adapter_names(&cfg.tun.name) {
+        if name != current && !windows_interface_exists(&name, NETSH_TIMEOUT).await {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Poll until the named adapter disappears, bounded by `budget`.
+#[cfg(windows)]
+async fn wait_interface_gone(name: &str, budget: Duration) -> bool {
+    let deadline = Instant::now() + budget;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return !windows_interface_exists(name, NETSH_TIMEOUT).await;
+        }
+        if !windows_interface_exists(name, remaining.min(NETSH_TIMEOUT)).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
+    }
+}
+
+/// End orphan sing-box front-ends from a crashed engine: only a
+/// process whose command line names our TUN config *and* whose
+/// parent engine is gone (a live parent means another Duru engine
+/// owns it; the alternate-name path handles that). Never kills by
+/// image name alone — the subscription proxy core is also
+/// sing-box.exe. One bounded CIM query, only on the stale-adapter
+/// path and in `recover`, never on a healthy start.
+#[cfg(windows)]
+async fn kill_orphan_frontends() -> Vec<u32> {
+    const SCRIPT: &str = "$ours = Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | \
+        Where-Object { $_.CommandLine -like '*duru-tun-singbox.json*' }; \
+        foreach ($p in $ours) { \
+          $parent = Get-CimInstance Win32_Process -Filter \"ProcessId=$($p.ParentProcessId)\" -ErrorAction SilentlyContinue; \
+          if (-not $parent -or $parent.Name -ne 'duru-vpn.exe') { \
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; \
+            Write-Output $p.ProcessId } }";
+    let output = tokio::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .output();
+    let killed = match tokio::time::timeout(Duration::from_secs(6), output).await {
+        Ok(Ok(output)) => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().parse::<u32>().ok())
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    if !killed.is_empty() {
+        warn!(
+            pids = ?killed,
+            "ended orphan sing-box TUN front-end(s) left by a crashed engine"
+        );
+    }
+    killed
+}
+
+/// Capture sing-box output into our log (bounded, redacted like
+/// every other core) and keep the last few lines so a startup
+/// failure can quote the core's exact FATAL/ERROR line instead of
+/// only whichever line happened to be last.
+#[cfg(windows)]
+async fn capture_tun_output(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    lines: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut reader = BufReader::new(stream).lines();
+    let mut logged = 0usize;
+    while let Ok(Some(line)) = reader.next_line().await {
+        let cleaned: String = line
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(500)
+            .collect();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        let cleaned = if ["token", "password", "secret", "authorization", "cookie"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+        {
+            "[redacted core log line]".to_owned()
+        } else {
+            cleaned
+        };
+        if logged < 200 {
+            warn!(target: "duru_vpn::engine::provider", "sing-box-tun: {cleaned}");
+            logged += 1;
+        }
+        if let Ok(mut guard) = lines.lock() {
+            guard.push_back(cleaned);
+            while guard.len() > 8 {
+                guard.pop_front();
+            }
+        }
+    }
+}
+
+/// Exact failure text for a dead front-end: the core's own
+/// FATAL/ERROR line when it printed one, plus the exit-code
+/// diagnosis when the code itself is the cause (missing DLL,
+/// illegal instruction). Elevation was already verified, so this
+/// never claims administrator rights are missing; an access-denied
+/// from Wintun while elevated points at driver/AV policy instead.
+#[cfg(windows)]
+fn front_end_exit_error(
+    stage: &str,
+    code: Option<u32>,
+    lines: &std::sync::Mutex<std::collections::VecDeque<String>>,
+) -> anyhow::Error {
+    let captured: Vec<String> = lines
+        .lock()
+        .map(|guard| guard.iter().cloned().collect())
+        .unwrap_or_default();
+    let core = extract_core_error(&captured);
+    let mut message = format!("the sing-box TUN front-end exited {stage}");
+    if let Some(code) = code.filter(|code| *code != 0 && *code != 1) {
+        message.push_str(&format!(" (exit code 0x{code:08X})"));
+        if let Some(hint) = exit_code_hint(code) {
+            message.push_str(&format!(": {hint}"));
+        }
+    }
+    if let Some(core) = &core {
+        message.push_str(&format!(": {core}"));
+        if core.to_ascii_lowercase().contains("access is denied")
+            || core.to_ascii_lowercase().contains("access denied")
+        {
+            message.push_str(
+                " (the engine process is elevated; a Wintun driver or antivirus policy \
+                 may be blocking adapter creation)",
+            );
+        }
+    }
+    anyhow!(message)
+}
+
+/// One sing-box TUN spawn: write config, validate, spawn, wait for
+/// the adapter (whose name was verified free beforehand, so its
+/// appearance proves *this* child created it) and for routes.
+#[cfg(windows)]
+async fn start_windows_once(
+    cfg: &Config,
+    binary: &std::path::Path,
+    config_path: &std::path::Path,
+    socks_listen: SocketAddr,
+    socks_password: Option<&str>,
+    bypass: &[IpCidr],
+    attempt: &WinTunAttempt,
+) -> std::result::Result<TunHandle, (anyhow::Error, TunFailClass)> {
+    use std::sync::{Arc, Mutex};
+
+    let fail = |error: anyhow::Error| {
+        let class = classify_tun_failure(&format!("{error:#}"));
+        (error, class)
+    };
+    let config = singbox_tun_config_with(
+        cfg,
+        socks_listen,
+        socks_password,
+        bypass,
+        &attempt.name,
+        attempt.strict_route,
+        attempt.ipv6,
+    );
     // The generated config can contain the SOCKS password; keep it private.
-    super::psiphon::write_private(&config_path, &serde_json::to_vec_pretty(&config)?)
-        .context("failed to write the sing-box TUN configuration")?;
+    let config_bytes = serde_json::to_vec_pretty(&config).map_err(|e| fail(e.into()))?;
+    super::psiphon::write_private(config_path, &config_bytes)
+        .map_err(|e| fail(e.context("failed to write the sing-box TUN configuration")))?;
 
     super::status::set_phase(super::status::Phase::InstallingTun);
     // Validate before touching the network so a generated-config problem
@@ -1174,9 +1670,10 @@ async fn start_windows(
     // An identical config already validated by this same binary (this
     // process, or a previous run via the persisted key beside the
     // config) skips the spawn: `check` is pure config validation and
-    // used to cost up to 10s on every install/Resume.
+    // used to cost seconds on every install/Resume. The bound is
+    // generous for a cold start on a slow machine under AV scanning.
     static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
-    let (binary_len, binary_mtime) = std::fs::metadata(&binary)
+    let (binary_len, binary_mtime) = std::fs::metadata(binary)
         .map(|meta| {
             (
                 meta.len(),
@@ -1196,15 +1693,15 @@ async fn start_windows(
         info!(check_ms = 0, "sing-box TUN config check skipped (identical config already validated)");
     } else {
         let check_started = Instant::now();
-        let check = tokio::process::Command::new(&binary)
+        let check = tokio::process::Command::new(binary)
             .args(["check", "-c"])
-            .arg(&config_path)
+            .arg(config_path)
             .current_dir(&cfg.paths.data_dir)
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
             .output();
-        match tokio::time::timeout(Duration::from_secs(10), check).await {
+        match tokio::time::timeout(Duration::from_secs(20), check).await {
             Ok(Ok(output)) if output.status.success() => {
                 info!(
                     check_ms = check_started.elapsed().as_millis() as u64,
@@ -1219,110 +1716,125 @@ async fn start_windows(
                 );
             }
             Ok(Ok(output)) => {
-                let _ = std::fs::remove_file(&config_path);
+                let _ = std::fs::remove_file(config_path);
                 let _ = std::fs::remove_file(&check_stamp);
-                bail!(
-                    "sing-box rejected the TUN configuration: {}",
-                    String::from_utf8_lossy(&output.stderr)
-                        .trim()
-                        .chars()
-                        .take(500)
-                        .collect::<String>()
+                let text = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stderr),
+                    String::from_utf8_lossy(&output.stdout)
                 );
+                let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                let detail = extract_core_error(&lines)
+                    .unwrap_or_else(|| "no error output".to_owned());
+                return Err(fail(anyhow!(
+                    "sing-box rejected the TUN configuration: {detail}"
+                )));
             }
             Ok(Err(err)) => {
-                let _ = std::fs::remove_file(&config_path);
-                return Err(err)
-                    .context("failed to run sing-box.exe to check the TUN configuration");
+                let _ = std::fs::remove_file(config_path);
+                return Err(fail(
+                    anyhow::Error::from(err)
+                        .context("failed to run sing-box.exe to check the TUN configuration"),
+                ));
             }
             Err(_) => {
-                let _ = std::fs::remove_file(&config_path);
-                bail!("timed out checking the sing-box TUN configuration");
+                let _ = std::fs::remove_file(config_path);
+                return Err(fail(anyhow!(
+                    "timed out checking the sing-box TUN configuration"
+                )));
             }
         }
     }
 
-    if windows_interface_exists(&cfg.tun.name, NETSH_TIMEOUT).await {
-        warn!(
-            tun = %cfg.tun.name,
-            "a TUN adapter with this name already exists (leftover front-end?); sing-box may fail to start"
-        );
-    }
-
     info!(
-        tun = %cfg.tun.name,
+        tun = %attempt.name,
         proxy = %connectable_addr(socks_listen),
         dns = cfg.tun.dns.as_str(),
         kill_switch = cfg.tun.kill_switch,
+        strict_route = attempt.strict_route,
+        ipv6 = attempt.ipv6,
+        elevated = has_net_admin(),
         bypass_ranges = bypass.len(),
         "starting Windows system tunnel (sing-box front-end)"
     );
-    let mut command = tokio::process::Command::new(&binary);
+    let mut command = tokio::process::Command::new(binary);
     command
         .args(["run", "-c"])
-        .arg(&config_path)
+        .arg(config_path)
         .current_dir(&cfg.paths.data_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let mut child = ChildProcess::new(
-        command
-            .spawn()
-            .with_context(|| format!("failed to start {}", binary.display()))?,
-    );
-    // Capture sing-box output into our log, bounded and redacted like
-    // every other core; keep the last line for startup errors.
-    let last_line = Arc::new(Mutex::new(None));
+    let mut child = match command.spawn() {
+        Ok(child) => ChildProcess::new(child),
+        Err(err) => {
+            let _ = std::fs::remove_file(config_path);
+            // 126 = module/DLL not found, 193 = not a valid Win32
+            // application (wrong architecture/corrupt binary).
+            let hint = match err.raw_os_error() {
+                Some(126) => "; a DLL sing-box needs was not found next to sing-box.exe, reinstall Duru VPN",
+                Some(193) => "; sing-box.exe is not a valid Windows x64 binary, reinstall Duru VPN",
+                _ => "",
+            };
+            return Err(fail(anyhow!(
+                "failed to start {}: {err}{hint}",
+                binary.display()
+            )));
+        }
+    };
+    let lines = Arc::new(Mutex::new(std::collections::VecDeque::new()));
     if let Some(stdout) = child.take_stdout() {
-        tokio::spawn(super::psiphon::capture_core_output(
-            stdout,
-            "sing-box-tun",
-            last_line.clone(),
-        ));
+        tokio::spawn(capture_tun_output(stdout, lines.clone()));
     }
     if let Some(stderr) = child.take_stderr() {
-        tokio::spawn(super::psiphon::capture_core_output(
-            stderr,
-            "sing-box-tun",
-            last_line.clone(),
-        ));
+        tokio::spawn(capture_tun_output(stderr, lines.clone()));
     }
 
     // Wait for the Wintun adapter to appear (or the child to die
-    // trying). The 15s bound includes each netsh probe's own time:
+    // trying). The bound includes each netsh probe's own time:
     // every probe gets at most the remaining budget (capped at 2s).
     let adapter_started = Instant::now();
     let deadline = adapter_started + ADAPTER_WAIT;
     loop {
         if child.is_finished() {
-            // Give the capture tasks a moment to record the final line.
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let detail = super::psiphon::core_detail(&last_line);
-            let _ = std::fs::remove_file(&config_path);
-            bail!(
-                "the sing-box TUN front-end exited during startup{detail}. \
-                 System tunnel needs an elevated (administrator) process"
-            );
+            // Give the capture tasks a moment to record the final lines.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let code = child
+                .wait()
+                .await
+                .ok()
+                .and_then(|status| {
+                    use std::os::windows::process::ExitStatusExt;
+                    status.code()
+                });
+            let _ = std::fs::remove_file(config_path);
+            return Err(fail(front_end_exit_error("during startup", code, &lines)));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             child.stop().await;
-            let _ = std::fs::remove_file(&config_path);
-            bail!(
-                "timed out waiting for TUN adapter `{}`{}",
-                cfg.tun.name,
-                super::psiphon::core_detail(&last_line)
-            );
+            let _ = std::fs::remove_file(config_path);
+            let captured: Vec<String> = lines
+                .lock()
+                .map(|guard| guard.iter().cloned().collect())
+                .unwrap_or_default();
+            let detail = extract_core_error(&captured)
+                .map(|core| format!(": {core}"))
+                .unwrap_or_default();
+            return Err(fail(anyhow!(
+                "timed out waiting for TUN adapter `{}`{detail}",
+                attempt.name
+            )));
         }
-        if windows_interface_exists(&cfg.tun.name, remaining.min(NETSH_TIMEOUT)).await {
+        if windows_interface_exists(&attempt.name, remaining.min(NETSH_TIMEOUT)).await {
             break;
         }
         tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
     }
     info!(
-        tun = %cfg.tun.name,
+        tun = %attempt.name,
         adapter_wait_ms = adapter_started.elapsed().as_millis() as u64,
         "Wintun adapter appeared; waiting for routes to install"
     );
@@ -1331,7 +1843,7 @@ async fn start_windows(
     // auto_route (and strict_route firewall rules) after creating the
     // adapter, and claiming "active" before that was both a hang
     // mystery and a brief unprotected window. Poll the route table
-    // for a bounded 5s. Unconfirmed is a loud warning, not a failed
+    // for a bounded time. Unconfirmed is a loud warning, not a failed
     // start: route-table rendering varies by Windows version/locale,
     // and the child + adapter are demonstrably alive.
     super::status::set_phase(super::status::Phase::InstallingRoutes);
@@ -1340,19 +1852,27 @@ async fn start_windows(
     let mut routes_confirmed = false;
     loop {
         if child.is_finished() {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let detail = super::psiphon::core_detail(&last_line);
-            let _ = std::fs::remove_file(&config_path);
-            bail!(
-                "the sing-box TUN front-end exited while installing routes{detail}. \
-                 System tunnel needs an elevated (administrator) process"
-            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let code = child
+                .wait()
+                .await
+                .ok()
+                .and_then(|status| {
+                    use std::os::windows::process::ExitStatusExt;
+                    status.code()
+                });
+            let _ = std::fs::remove_file(config_path);
+            return Err(fail(front_end_exit_error(
+                "while installing routes",
+                code,
+                &lines,
+            )));
         }
         let remaining = route_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        if windows_tun_route_installed(&cfg.tun.name, remaining.min(NETSH_TIMEOUT)).await {
+        if windows_tun_route_installed(&attempt.name, remaining.min(NETSH_TIMEOUT)).await {
             routes_confirmed = true;
             break;
         }
@@ -1360,14 +1880,14 @@ async fn start_windows(
     }
     if routes_confirmed {
         info!(
-            tun = %cfg.tun.name,
+            tun = %attempt.name,
             route_wait_ms = route_started.elapsed().as_millis() as u64,
-            strict_route = cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
+            strict_route = attempt.strict_route,
             "TUN default route confirmed in the Windows route table"
         );
     } else {
         warn!(
-            tun = %cfg.tun.name,
+            tun = %attempt.name,
             route_wait_ms = route_started.elapsed().as_millis() as u64,
             "could not confirm the TUN default route in the Windows route table; \
              continuing with the adapter up (sing-box may still be applying auto_route)"
@@ -1376,16 +1896,19 @@ async fn start_windows(
     super::status::set_phase(super::status::Phase::SocksReady);
 
     info!(
-        tun = %cfg.tun.name,
+        tun = %attempt.name,
         "Windows system tunnel active: system traffic now goes through the engine"
     );
     Ok(TunHandle {
-        name: cfg.tun.name.clone(),
+        name: attempt.name.clone(),
         cancel: CancellationToken::new(),
         task: None,
         child: Some(child),
-        config_path: Some(config_path),
+        config_path: Some(config_path.to_path_buf()),
         network_cleaned: false,
+        // Fingerprint stays keyed to the configured settings, so a
+        // parked handle on an alternate adapter name is still reused
+        // for an identical configuration instead of restarted.
         fingerprint: config_fingerprint(cfg, socks_listen, socks_password),
     })
 }
@@ -1542,6 +2065,9 @@ async fn start_linux(
 /// firewall rules with the process.
 pub async fn stop(mut handle: TunHandle) {
     let name = handle.name.clone();
+    if super::status::tun_name().as_deref() == Some(name.as_str()) {
+        super::status::set_tun_name(None);
+    }
     handle.cancel.cancel();
     if let Some(mut child) = handle.child.take() {
         child.stop().await;
@@ -1818,12 +2344,14 @@ where
             _ = super::pause::wait_transition(state.clone(), false) => continue,
             exit = wait_exit(front_end) => {
                 on_active(false);
-                return Err(match exit {
+                let error = match exit {
                     Ok(sessions) => anyhow!(
                         "the TUN forwarder stopped unexpectedly after {sessions} session(s)"
                     ),
                     Err(err) => anyhow!("the TUN forwarder failed: {err}"),
-                });
+                };
+                super::status::set_tun_error(format!("{error:#}"));
+                return Err(error);
             }
         }
     }
@@ -2220,9 +2748,71 @@ No       Manual    0    192.168.1.0/24            12   Wi-Fi\n";
             "duru0"
         ));
         assert_eq!(NETSH_TIMEOUT, Duration::from_secs(2));
-        assert_eq!(ADAPTER_WAIT, Duration::from_secs(15));
+        assert_eq!(ADAPTER_WAIT, Duration::from_secs(30));
         assert_eq!(INITIAL_START_ATTEMPTS, 1);
         assert_eq!(RESUME_START_ATTEMPTS, 3);
+    }
+
+    #[test]
+    fn windows_self_heal_names_classification_and_error_extraction() {
+        assert_eq!(alternate_adapter_names("duru0"), ["duru1", "duru2", "duru3"]);
+        assert_eq!(alternate_adapter_names("duru9"), ["duru10", "duru11", "duru12"]);
+        assert_eq!(alternate_adapter_names("tun"), ["tun1", "tun2", "tun3"]);
+
+        assert_eq!(
+            classify_tun_failure("create adapter: Cannot create a file when that file already exists"),
+            TunFailClass::AdapterConflict
+        );
+        assert_eq!(
+            classify_tun_failure("start service: initialize strict_route: add firewall rule failed"),
+            TunFailClass::StrictRoute
+        );
+        assert_eq!(
+            classify_tun_failure("set ipv6 address fdfe:dcba:9876::1: address family not supported"),
+            TunFailClass::Ipv6
+        );
+        assert_eq!(
+            classify_tun_failure("dial tcp 127.0.0.1:19050: connection refused"),
+            TunFailClass::Other
+        );
+
+        // The exact FATAL line wins over later noise, prefix stripped.
+        let lines = vec![
+            "+0330 2026-12-28 14:00:00 INFO[0000] inbound/tun[tun-in]: started".to_owned(),
+            "+0330 2026-12-28 14:00:01 FATAL[0001] start service: create adapter: Access is denied.".to_owned(),
+            "some trailing noise".to_owned(),
+        ];
+        assert_eq!(
+            extract_core_error(&lines).as_deref(),
+            Some("start service: create adapter: Access is denied.")
+        );
+        assert_eq!(
+            extract_core_error(&["plain last line".to_owned()]).as_deref(),
+            Some("plain last line")
+        );
+        assert_eq!(extract_core_error(&[]), None);
+
+        assert!(exit_code_hint(0xC000_001D).unwrap().contains("illegal instruction"));
+        assert!(exit_code_hint(0xC000_0135).unwrap().contains("DLL"));
+        assert_eq!(exit_code_hint(1), None);
+
+        // Config variants the retry loop can produce.
+        let cfg = tun_cfg();
+        let bypass = effective_bypass(&cfg).unwrap();
+        let config = singbox_tun_config_with(
+            &cfg,
+            "127.0.0.1:19050".parse().unwrap(),
+            None,
+            &bypass,
+            "duru1",
+            false,
+            false,
+        );
+        let inbound = &config["inbounds"][0];
+        assert_eq!(inbound["interface_name"], "duru1");
+        assert_eq!(inbound["strict_route"], false);
+        assert_eq!(inbound["address"].as_array().unwrap().len(), 1);
+        assert_eq!(inbound["address"][0], "172.19.0.1/30");
     }
 
     #[test]

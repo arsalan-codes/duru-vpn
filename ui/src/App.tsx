@@ -612,7 +612,14 @@ export default function App() {
         </main>
       </div>
 
-      <UpdateNotice version={data.version} demo={data.demo} />
+      <UpdateNotice
+        version={data.version}
+        demo={data.demo}
+        onOpenUpdates={() => {
+          setSettingsPanel(8);
+          setPage("settings");
+        }}
+      />
 
       {toast && (
         <div className="toast-wrap" key={toast.id}>

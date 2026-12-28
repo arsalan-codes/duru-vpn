@@ -9,6 +9,7 @@
 mod mobile;
 mod share;
 mod tools;
+mod win_update;
 #[cfg(not(target_os = "android"))]
 mod elevation;
 #[cfg(not(target_os = "android"))]
@@ -207,6 +208,21 @@ struct Snapshot {
     /// Connect stage reported by the engine; absent on older engines.
     #[serde(default)]
     phase: String,
+    /// Exact System Tunnel failure; absent on older engines.
+    #[serde(default)]
+    tun_error: Option<String>,
+    /// Free-form connect-stage detail (candidate being tried).
+    #[serde(default)]
+    connect_phase: Option<String>,
+    #[serde(default)]
+    connect_detail: Option<String>,
+    #[serde(default)]
+    candidate: Option<String>,
+    /// Per-stage durations, passed through verbatim for diagnostics.
+    #[serde(default)]
+    stage_timings: Option<serde_json::Value>,
+    #[serde(default)]
+    phase_timings: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -251,6 +267,9 @@ struct TunSnapshot {
     kill_switch: bool,
     #[serde(default)]
     dns: String,
+    /// Exact TUN failure; absent on older engines.
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3031,7 +3050,12 @@ pub fn run() {
                 // Only hide when a tray icon exists to bring the window
                 // back; otherwise closing exits as before. Quit (tray)
                 // stops the engine and exits.
-                if TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst) {
+                // While the update installer runs, Restart Manager's
+                // close must really close us so Setup can replace our
+                // files; hiding to tray would lock them.
+                if TRAY_AVAILABLE.load(std::sync::atomic::Ordering::SeqCst)
+                    && !win_update::update_installing()
+                {
                     api.prevent_close();
                     let _ = window.hide();
                 }

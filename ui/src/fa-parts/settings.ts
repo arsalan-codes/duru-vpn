@@ -131,8 +131,16 @@ export const dict: Record<string, string> = {
     "ترافیک خارج از تونل سیستمی را تا وقتی بالا است ببند، از جمله هنگام خطای مسیر.",
   "Local proxy mode: set your browser or app to SOCKS5 at {address} and enable proxy DNS in the browser. Other traffic stays direct.":
     "حالت پروکسی محلی: مرورگر یا برنامه را روی SOCKS5 در {address} تنظیم کنید و DNS پروکسی را در مرورگر فعال کنید. بقیه ترافیک مستقیم می‌ماند.",
-  "System Tunnel did not start. Run Duru VPN as administrator, then reconnect.":
-    "تونل سیستمی شروع نشد. Duru VPN را با دسترسی مدیر سیستم اجرا کنید و دوباره وصل شوید.",
+  "System Tunnel did not start: {error}":
+    "تونل سیستمی شروع نشد: {error}",
+  "Windows administrator approval is required; reconnect and approve the prompt.":
+    "تأیید مدیر سیستم ویندوز لازم است؛ دوباره وصل شوید و پنجره تأیید را بپذیرید.",
+  "System Tunnel is not active, so only proxy-aware apps are covered. Copy diagnostics below or check the Logs page for the exact error.":
+    "تونل سیستمی فعال نیست، پس فقط برنامه‌های سازگار با پروکسی پوشش داده می‌شوند. برای خطای دقیق، تشخیص زیر را کپی کنید یا صفحه گزارش‌ها را ببینید.",
+  "Connection diagnostics": "تشخیص اتصال",
+  "Version, platform, elevation, tunnel state and the last error — for bug reports. No settings or secrets.":
+    "نسخه، سکو، سطح دسترسی، وضعیت تونل و آخرین خطا — برای گزارش اشکال. بدون تنظیمات یا اطلاعات محرمانه.",
+  "Copy diagnostics": "کپی تشخیص",
 
   // Network bypass (desktop)
   "Network Bypass": "استثنای شبکه",

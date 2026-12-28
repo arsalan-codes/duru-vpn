@@ -7,7 +7,8 @@ import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../componen
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { backend } from "../bridge";
-import { parseListen } from "../format";
+import { copyText, parseListen } from "../format";
+import { tunDiagnostics, tunErrorFrom, tunErrorNeedsElevation } from "../tunstatus";
 import { Icon } from "../icons";
 import { tr, type Language, type Translate } from "../i18n";
 import {
@@ -90,14 +91,10 @@ export function SettingsPage({
     100,
     Math.max(0, ((draft.connect_timeout_s - 5) / 55) * 100),
   );
-  const tunCapError = Boolean(
-    data.error?.includes("CAP_NET_ADMIN") ||
-      data.logs.some((line) => line.includes("CAP_NET_ADMIN")) ||
-      (data.platform === "windows" &&
-        /administrator|wintun|sing-box/i.test(
-          [data.error ?? "", ...data.logs.slice(-40)].join("\n"),
-        )),
-  );
+  // Exact engine tun_error, or an explicit failure marker only.
+  // Normal sing-box/wintun log mentions must not warn (they fire on
+  // every healthy Windows TUN start), and never mid-bootstrap.
+  const tunError = tunErrorFrom(data);
 
   const [bridgeReport, setBridgeReport] = useState<BridgeReport | null>(null);
   const [probing, setProbing] = useState(false);
@@ -1063,12 +1060,37 @@ export function SettingsPage({
           {windows && !draft.tun_enabled && (
             <p className="hint">{tr("Local proxy mode: set your browser or app to SOCKS5 at {address} and enable proxy DNS in the browser. Other traffic stays direct.", { address: draft.socks_listen })}</p>
           )}
-          {draft.tun_enabled && tunCapError && (
+          {draft.tun_enabled && tunError && (
             <p className="field-error">
               <Icon name="alert" size={13} />
-              {windows ? tr("System Tunnel did not start. Run Duru VPN as administrator, then reconnect.") : t("tun.failed")}
+              {tr("System Tunnel did not start: {error}", { error: tunError })}
+              {windows && !data.elevated && tunErrorNeedsElevation(tunError)
+                ? " " + tr("Windows administrator approval is required; reconnect and approve the prompt.")
+                : !windows && tunErrorNeedsElevation(tunError)
+                  ? " " + t("tun.failed")
+                  : ""}
             </p>
           )}
+          {draft.tun_enabled && !tunError && data.snapshot?.tun && !data.snapshot.tun.active &&
+            data.engine === "running" && data.snapshot.phase === "connected" && (
+            <p className="field-error">
+              <Icon name="alert" size={13} />
+              {tr("System Tunnel is not active, so only proxy-aware apps are covered. Copy diagnostics below or check the Logs page for the exact error.")}
+            </p>
+          )}
+          <div className="form-row">
+            <div className="form-label">
+              <span>{tr("Connection diagnostics")}</span>
+              <p>{tr("Version, platform, elevation, tunnel state and the last error — for bug reports. No settings or secrets.")}</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={async () => onCopied(await copyText(tunDiagnostics(data, tunError)))}
+            >
+              <Icon name="copy" size={14} /> {tr("Copy diagnostics")}
+            </button>
+          </div>
         </section>
         )}
 

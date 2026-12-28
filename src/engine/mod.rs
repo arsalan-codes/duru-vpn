@@ -71,6 +71,8 @@ where F: Future<Output = ()> + Send + 'static,
 {
     install_crypto_provider();
     if cfg.tun.enabled && !tun::has_net_admin() {
+        status::set_tun_error(tun::admin_required_message());
+        status::set_phase(status::Phase::Retrying);
         anyhow::bail!("{}", tun::admin_required_message());
     }
     let mut shutdown = Box::pin(shutdown);
@@ -235,6 +237,10 @@ where F: Future<Output = ()> + Send + 'static,
                 started = pausable_tun.start_initial() => started,
             };
             if let Err(err) = started {
+                // tun::start already recorded the exact tun_error;
+                // the retrying phase lets status publish it as a
+                // settled tun_state=failed instead of installing.
+                status::set_phase(status::Phase::Retrying);
                 pausable_tun.release().await;
                 return Err(err);
             }

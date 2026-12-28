@@ -90,8 +90,18 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 ; so settings land in the right profile. Connecting with System Tunnel
 ; on asks for administrator approval (UAC) at connect time.
 Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; In-app updates run Setup silently with /RELAUNCH=1: relaunch the new
+; build as the original user once the silent upgrade finishes. The
+; interactive entry above stays skipifsilent, so this never doubles it
+; outside an explicit /RELAUNCH=1 request.
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: ShouldRelaunch
 
 [Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 { The desktop UI needs the Microsoft Edge WebView2 Runtime. It ships
   with Windows 11 and most updated Windows 10 machines; warn (without
   blocking) when it is missing so the user knows what to install. }

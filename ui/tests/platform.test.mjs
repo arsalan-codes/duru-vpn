@@ -48,7 +48,8 @@ test("process bypass names are basenames, deduped case-insensitively", () => {
 
 test("update copy is platform-specific and never mentions pacman on Windows", () => {
   const windows = updateCopy("windows");
-  assert.match(windows.hint, /portable ZIP/);
+  assert.match(windows.hint, /Setup installer/);
+  assert.match(windows.hint, /SmartScreen/);
   assert.doesNotMatch(JSON.stringify(windows), /pacman|Arch/);
   assert.match(updateCopy("linux").hint, /Arch Linux/);
   assert.match(updateCopy("linux").hint, /other distributions/i);

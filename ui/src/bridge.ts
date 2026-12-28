@@ -15,26 +15,6 @@ import type {
   UpdateProgress,
 } from "./types";
 
-// Engine startup phase (`phase` in the status snapshot). Declared here
-// via module augmentation until types.ts carries it natively; absent
-// on older engines, where the UI falls back to generic "Connecting".
-declare module "./types" {
-  interface Snapshot {
-    phase?:
-      | "starting"
-      | "installing_tun"
-      | "bootstrapping"
-      | "socks_ready"
-      | "installing_routes"
-      | "verifying"
-      | "connected"
-      | "waiting_network"
-      | "retrying"
-      | string
-      | null;
-  }
-}
-
 /**
  * Tiny backend abstraction. Inside Tauri this calls the Rust commands; in a
  * plain browser it serves a simulated engine so the UI can be developed and

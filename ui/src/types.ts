@@ -47,6 +47,8 @@ export interface TunSnapshot {
   name: string;
   kill_switch: boolean;
   dns: string;
+  /** Exact TUN failure from the engine; absent on older engines. */
+  error?: string | null;
 }
 
 export interface BridgesSnapshot {
@@ -127,6 +129,31 @@ export interface Snapshot {
   socks: string;
   tun?: TunSnapshot | null;
   bridges?: BridgesSnapshot | null;
+  /** Startup phase; absent on older engines (generic "Connecting"). */
+  phase?:
+    | "starting"
+    | "installing_tun"
+    | "bootstrapping"
+    | "socks_ready"
+    | "installing_routes"
+    | "verifying"
+    | "connected"
+    | "waiting_network"
+    | "retrying"
+    | string
+    | null;
+  /** Exact System Tunnel failure string; absent/null when TUN is fine. */
+  tun_error?: string | null;
+  /** Free-form connect-stage detail (e.g. candidate being tried). */
+  connect_phase?: string | null;
+  connect_detail?: string | null;
+  candidate?: string | null;
+  /** Per-stage durations: `{stage: ms}` or `[{stage, ms}]`. */
+  stage_timings?:
+    | Record<string, number>
+    | Array<{ stage?: string; name?: string; ms?: number; duration_ms?: number }>
+    | null;
+  phase_timings?: Snapshot["stage_timings"];
 }
 
 export interface Settings {

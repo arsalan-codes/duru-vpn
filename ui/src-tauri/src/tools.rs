@@ -174,28 +174,34 @@ pub async fn install_update(app: tauri::AppHandle, tag: String) -> Result<(), St
         emit_update(&app, "installing", done);
         // The asset is the Setup.exe installer; legacy ZIP releases
         // cannot install themselves, so open the folder instead.
-        if path.extension().is_some_and(|ext| ext == "exe") {
-            let mut command = std::process::Command::new(&path);
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            command
-                .spawn()
-                .map_err(|_| "Could not start the installer".to_owned())?;
-        } else {
+        if !path.extension().is_some_and(|ext| ext == "exe") {
             let mut command = std::process::Command::new("explorer.exe");
             use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
             let _ = command.arg(&dir).spawn();
             return Err(
                 "This release only has a portable ZIP; it was downloaded to the updates folder."
                     .into(),
             );
         }
+        // Silent in-place upgrade for however this copy was installed
+        // (all-users / per-user / portable folder), relaunching the new
+        // build afterwards. We stay alive while Setup runs so a
+        // declined UAC/SmartScreen prompt surfaces as an error here
+        // instead of the app having already exited; Setup closes us
+        // via Restart Manager when it needs our files unlocked.
+        let log = super::win_update::log_path(&dir);
+        let setup = path.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            super::win_update::run_installer(&setup, &log)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         emit_update(&app, "done", done);
-        // Exit so the installer can replace our files: close-to-tray
-        // would otherwise intercept Restart Manager's WM_CLOSE and the
-        // GUI + job-owned engine would hold the exes ("files in use").
-        // Process exit drops the job object, stopping the engine tree.
+        // Setup succeeded and relaunched the new build; this old
+        // process exits so it cannot hold the engine, the tray or the
+        // single-instance lock against it. (Usually Restart Manager
+        // has already closed us and this line is never reached.)
         let exit_app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(900));

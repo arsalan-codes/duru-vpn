@@ -88,6 +88,184 @@ pub fn set_phase(phase: Phase) {
     CURRENT_PHASE.store(phase as u8, Ordering::Release);
 }
 
+/// Explicit TUN state published in every status snapshot, so the UI
+/// never has to guess failure from log lines (a healthy Windows TUN
+/// start logs "sing-box"/"wintun"/"administrator" routinely, and the
+/// old log-regex warning fired mid-bootstrap on an already-elevated
+/// process). Wire shape, injected by [`Publisher::write`] into every
+/// snapshot regardless of which engine wrote it:
+///
+/// ```json
+/// "tun_state": "disabled|pending|installing|active|failed|paused",
+/// "tun_error": "exact failure string" | null,
+/// "tun": { ..., "state": <same as tun_state>,
+///          "error": <same as tun_error>,
+///          "last_error": "most recent TUN error" | null }
+/// ```
+///
+/// `tun_error` is non-null **only** when `tun_state` is `"failed"` —
+/// a settled failure (engine ready/retrying/waiting with TUN down).
+/// While a connect is still in progress (`pending`/`installing`) the
+/// most recent error is diagnostics-only in `tun.last_error`, because
+/// e.g. a failed parked pre-install is retried after bootstrap and
+/// must not warn yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TunState {
+    Disabled,
+    /// TUN enabled, front-end not installed yet (bootstrapping, or a
+    /// failed pre-install whose retry is still coming).
+    Pending,
+    Installing,
+    Active,
+    Failed,
+    Paused,
+}
+
+impl TunState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TunState::Disabled => "disabled",
+            TunState::Pending => "pending",
+            TunState::Installing => "installing",
+            TunState::Active => "active",
+            TunState::Failed => "failed",
+            TunState::Paused => "paused",
+        }
+    }
+}
+
+/// Derive the published TUN state from what a status writer knows
+/// locally plus the process-wide last TUN error. Local facts win:
+/// an active front-end is `active` even if an earlier attempt left
+/// an error behind, and Pause is the user's choice, never a failure.
+pub(crate) fn derive_tun_state(
+    enabled: bool,
+    active: bool,
+    paused: bool,
+    phase: Phase,
+    has_error: bool,
+) -> TunState {
+    if !enabled {
+        return TunState::Disabled;
+    }
+    if active {
+        return TunState::Active;
+    }
+    if paused {
+        return TunState::Paused;
+    }
+    if has_error
+        && matches!(
+            phase,
+            Phase::Retrying | Phase::WaitingNetwork | Phase::Connected | Phase::SocksReady
+        )
+    {
+        // The attempt that owned the TUN install has ended (or the
+        // engine is up without its tunnel): the failure is settled
+        // enough to show the exact error.
+        return TunState::Failed;
+    }
+    match phase {
+        Phase::InstallingTun | Phase::InstallingRoutes | Phase::Verifying => {
+            TunState::Installing
+        }
+        _ => TunState::Pending,
+    }
+}
+
+/// Process-wide last TUN failure (exact sing-box/tun2proxy error),
+/// set by `tun::start` and the Pause/Resume loop, cleared on a
+/// successful start and at each new connect session. Writers do not
+/// own this fact, so it lives beside `CURRENT_PHASE`.
+static TUN_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// Actual adapter name of the running front-end, which can differ
+/// from `cfg.tun.name` when a stale adapter forced an alternate
+/// name on Windows (`duru0` taken -> `duru1`).
+static TUN_NAME: Mutex<Option<String>> = Mutex::new(None);
+
+/// Record the exact TUN failure for status publication. Collapsed
+/// to one bounded line: status is a UI contract, not a log dump.
+pub fn set_tun_error(error: impl Into<String>) {
+    let error = error.into();
+    let collapsed: String = error
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(600)
+        .collect();
+    if let Ok(mut guard) = TUN_ERROR.lock() {
+        *guard = (!collapsed.is_empty()).then_some(collapsed);
+    }
+}
+
+pub fn clear_tun_error() {
+    if let Ok(mut guard) = TUN_ERROR.lock() {
+        *guard = None;
+    }
+}
+
+pub fn tun_error() -> Option<String> {
+    TUN_ERROR.lock().ok().and_then(|guard| guard.clone())
+}
+
+pub fn set_tun_name(name: Option<String>) {
+    if let Ok(mut guard) = TUN_NAME.lock() {
+        *guard = name;
+    }
+}
+
+pub fn tun_name() -> Option<String> {
+    TUN_NAME.lock().ok().and_then(|guard| guard.clone())
+}
+
+/// Serialize a snapshot with the explicit TUN contract injected.
+/// Pure given the process-wide facts, so the wire shape is testable
+/// without touching the globals.
+fn snapshot_document(
+    snapshot: &Snapshot,
+    last_error: Option<&str>,
+    actual_name: Option<&str>,
+) -> serde_json::Value {
+    let mut value = serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}));
+    let state = derive_tun_state(
+        snapshot.tun.enabled,
+        snapshot.tun.active,
+        snapshot.paused,
+        snapshot.phase,
+        last_error.is_some(),
+    );
+    // Exact error only for a settled failure; see TunState docs.
+    let error = (state == TunState::Failed).then_some(last_error).flatten();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("tun_state".into(), state.as_str().into());
+        object.insert(
+            "tun_error".into(),
+            error.map_or(serde_json::Value::Null, Into::into),
+        );
+        if let Some(tun) = object
+            .get_mut("tun")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            tun.insert("state".into(), state.as_str().into());
+            tun.insert(
+                "error".into(),
+                error.map_or(serde_json::Value::Null, Into::into),
+            );
+            tun.insert(
+                "last_error".into(),
+                last_error.map_or(serde_json::Value::Null, Into::into),
+            );
+            if snapshot.tun.enabled {
+                if let Some(name) = actual_name {
+                    tun.insert("name".into(), name.into());
+                }
+            }
+        }
+    }
+    value
+}
+
 pub fn current_phase() -> Phase {
     match CURRENT_PHASE.load(Ordering::Acquire) {
         1 => Phase::InstallingTun,
@@ -260,7 +438,11 @@ impl Publisher {
         if *closed {
             return Ok(());
         }
-        write_atomic(&self.path, snapshot)
+        // Every writer (Tor/Aether/Psiphon/Smart/connectivity) goes
+        // through here, so the explicit tun_state/tun_error contract
+        // is published uniformly without each writer owning it.
+        let value = snapshot_document(snapshot, tun_error().as_deref(), tun_name().as_deref());
+        write_atomic_value(&self.path, &value)
     }
 }
 
@@ -413,6 +595,16 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
     } else {
         println!("tun:        {} (inactive)", snapshot.tun.name);
     }
+    // tun_state/tun_error are injected at write time and are not
+    // Snapshot fields; read them from the raw document.
+    if let Ok(document) = serde_json::from_slice::<serde_json::Value>(&raw) {
+        if let Some(state) = document.get("tun_state").and_then(|v| v.as_str()) {
+            println!("tun state:  {state}");
+        }
+        if let Some(error) = document.get("tun_error").and_then(|v| v.as_str()) {
+            println!("tun error:  {error}");
+        }
+    }
     if !snapshot.bridges.enabled {
         println!("bridges:    off");
     } else if snapshot.bridges.active {
@@ -429,11 +621,19 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn write_atomic(path: &Path, snapshot: &Snapshot) -> Result<()> {
+    write_atomic_value(
+        path,
+        &snapshot_document(snapshot, tun_error().as_deref(), tun_name().as_deref()),
+    )
+}
+
+fn write_atomic_value(path: &Path, value: &serde_json::Value) -> Result<()> {
     if let Some(parent) = path.parent() {
         ensure_private_dir(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(snapshot)?;
+    let bytes = serde_json::to_vec_pretty(value)?;
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -581,6 +781,88 @@ mod tests {
         set_phase(Phase::InstallingRoutes);
         assert_eq!(current_phase(), Phase::InstallingRoutes);
         set_phase(Phase::Starting);
+    }
+
+    #[test]
+    fn tun_state_and_error_are_explicit_and_settled_only() {
+        // The false-positive case: parked pre-install failed, engine
+        // still bootstrapping, retry after bootstrap still coming.
+        // No tun_error may be published yet.
+        assert_eq!(
+            derive_tun_state(true, false, false, Phase::Bootstrapping, true),
+            TunState::Pending
+        );
+        assert_eq!(
+            derive_tun_state(true, false, false, Phase::InstallingTun, true),
+            TunState::Installing
+        );
+        // Settled failures: attempt ended (retrying/waiting) or the
+        // engine is up without its tunnel.
+        for phase in [
+            Phase::Retrying,
+            Phase::WaitingNetwork,
+            Phase::Connected,
+            Phase::SocksReady,
+        ] {
+            assert_eq!(
+                derive_tun_state(true, false, false, phase, true),
+                TunState::Failed,
+                "{phase:?}"
+            );
+        }
+        // Local facts win over a stale error.
+        assert_eq!(
+            derive_tun_state(true, true, false, Phase::Retrying, true),
+            TunState::Active
+        );
+        assert_eq!(
+            derive_tun_state(true, false, true, Phase::Retrying, true),
+            TunState::Paused
+        );
+        assert_eq!(
+            derive_tun_state(false, false, false, Phase::Retrying, true),
+            TunState::Disabled
+        );
+        assert_eq!(
+            derive_tun_state(true, false, false, Phase::Bootstrapping, false),
+            TunState::Pending
+        );
+
+        let mut snap = snapshot_json_fixture(Phase::Bootstrapping, true, false);
+        let value = snapshot_document(&snap, Some("sing-box: wintun boom"), Some("duru1"));
+        assert_eq!(value["tun_state"], "pending");
+        assert!(value["tun_error"].is_null(), "{value}");
+        assert!(value["tun"]["error"].is_null());
+        assert_eq!(value["tun"]["last_error"], "sing-box: wintun boom");
+        assert_eq!(value["tun"]["state"], "pending");
+        // Actual (alternate) adapter name wins over the configured one.
+        assert_eq!(value["tun"]["name"], "duru1");
+
+        snap.phase = Phase::Retrying;
+        let value = snapshot_document(&snap, Some("sing-box: wintun boom"), None);
+        assert_eq!(value["tun_state"], "failed");
+        assert_eq!(value["tun_error"], "sing-box: wintun boom");
+        assert_eq!(value["tun"]["error"], "sing-box: wintun boom");
+
+        snap.tun.active = true;
+        let value = snapshot_document(&snap, Some("sing-box: wintun boom"), None);
+        assert_eq!(value["tun_state"], "active");
+        assert!(value["tun_error"].is_null());
+
+        // Error recording collapses and bounds the string.
+        set_tun_error("  sing-box\n  FATAL  boom  ");
+        assert_eq!(tun_error().as_deref(), Some("sing-box FATAL boom"));
+        clear_tun_error();
+        assert_eq!(tun_error(), None);
+    }
+
+    fn snapshot_json_fixture(phase: Phase, tun_enabled: bool, tun_active: bool) -> Snapshot {
+        let mut snap = snapshot_json(serde_json::json!({}));
+        snap.phase = phase;
+        snap.tun.enabled = tun_enabled;
+        snap.tun.active = tun_active;
+        snap.tun.name = "duru0".into();
+        snap
     }
 
     #[test]

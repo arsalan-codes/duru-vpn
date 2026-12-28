@@ -1,5 +1,13 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.16
+
+- Fixed a false "System Tunnel did not start" warning on Windows: it no longer appears while connecting or when administrator approval is already granted, and a real tunnel failure now shows its exact reason.
+- System Tunnel self-heals on Windows: stale adapters from crashed runs are cleaned up or bypassed, and setup retries with safer settings instead of failing outright.
+- Windows updates now install in place from inside the app: the verified Setup installer upgrades your current copy (all-users, per-user or portable folder), keeps your settings and reopens Duru VPN when it finishes.
+- Connecting shows which route is being tried and how far bootstrap has progressed.
+- One-tap Copy diagnostics in System Tunnel settings for reporting connection problems.
+
 ## Unreleased · 0.9.15
 
 - Connect is faster and steadier: the winning route is kept warm, so reconnects and Resume skip the full search.

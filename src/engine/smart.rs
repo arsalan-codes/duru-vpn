@@ -749,6 +749,9 @@ async fn keep(
                 elapsed_ms = stage_started.elapsed().as_millis() as u64,
                 "connect stage"
             );
+            // tun::start recorded the exact tun_error; retrying
+            // phase publishes it as settled tun_state=failed.
+            super::status::set_phase(Phase::Retrying);
             if let Some(front_end) = pausable_tun.take() {
                 front_end.release().await;
             }

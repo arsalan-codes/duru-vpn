@@ -103,7 +103,7 @@ export function removeProcess(list: readonly string[], raw: string): string[] {
   );
 }
 
-/** Copy for the updater, per platform. Windows updates are a portable ZIP. */
+/** Copy for the updater, per platform. Windows updates run the Setup.exe installer in place. */
 export function updateCopy(platform: Platform): {
   installing: string;
   done: string;
@@ -122,12 +122,12 @@ export function updateCopy(platform: Platform): {
   }
   if (platform === "windows") {
     return {
-      installing: tr("Preparing the portable ZIP"),
-      done: tr("Update downloaded"),
-      hint: tr("Windows updates ship as a portable ZIP: download it, disconnect, then extract it over your current Duru VPN folder."),
-      action: tr("Download portable ZIP"),
+      installing: tr("Installing the update — approve the Windows prompt if it appears"),
+      done: tr("Update installed"),
+      hint: tr("Windows updates install in place with the Setup installer and keep your settings. The installer is not code-signed yet, so SmartScreen may warn: choose More info, then Run anyway. If Windows asks for administrator approval, approve it to finish."),
+      action: tr("Download and install update"),
       finished:
-        tr("Extract the downloaded ZIP over your current Duru VPN folder, then restart Duru VPN."),
+        tr("Duru VPN closes, updates in place and reopens with your settings kept."),
     };
   }
   return {

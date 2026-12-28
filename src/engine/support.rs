@@ -126,6 +126,24 @@ async fn latest() -> Result<Value> {
     release_info(&release)
 }
 
+/// Exact-name Windows asset selection (no regex): the Setup.exe
+/// installer wins over the portable ZIP when both are published, the
+/// ZIP is only for pre-installer releases, and the pre-rebrand name is
+/// the last resort. Pure so the real release asset list can be tested
+/// on any host.
+fn windows_asset(names: &[&str], version: &str, rev: u32) -> Option<(String, &'static str)> {
+    let setup = format!("DuruVPN-{version}-Setup.exe");
+    if names.contains(&setup.as_str()) {
+        return Some((setup, "installer"));
+    }
+    let zip = format!("duru-vpn-{version}-{rev}-windows-x64.zip");
+    if names.contains(&zip.as_str()) {
+        return Some((zip, "zip"));
+    }
+    let legacy = format!("torbor-{version}-{rev}-windows-x64.zip");
+    names.contains(&legacy.as_str()).then_some((legacy, "zip"))
+}
+
 fn release_info(release: &Value) -> Result<Value> {
     ensure!(
         release["draft"] == false && release["prerelease"] == false,
@@ -135,33 +153,29 @@ fn release_info(release: &Value) -> Result<Value> {
     let (v, r) = parse(tag)?;
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let rev = option_env!("PKGREL").unwrap_or("1").parse::<u32>()?;
-    // Windows installs from the Setup.exe installer (the portable ZIP
-    // cannot install itself); Linux picks the package for this distro.
-    let (file, kind) = if cfg!(target_os = "android") {
-        (
-            format!("duru-vpn-{v}-{}.apk", android_abi(std::env::consts::ARCH)),
-            "apk",
-        )
-    } else if cfg!(windows) {
-        (format!("DuruVPN-{v}-Setup.exe"), "installer")
-    } else {
-        linux_package(&v.to_string(), r)
-    };
     let assets = release["assets"]
         .as_array()
         .context("Release has no files")?;
-    // The last pre-rebrand release may still be the latest stable build.
-    let (file, kind) = if assets.iter().any(|a| a["name"] == file) {
-        (file, kind)
-    } else if cfg!(windows)
-        && assets
-            .iter()
-            .any(|a| a["name"] == format!("duru-vpn-{v}-{r}-windows-x64.zip"))
-    {
-        // Pre-installer releases only shipped the portable ZIP.
-        (format!("duru-vpn-{v}-{r}-windows-x64.zip"), "zip")
+    let names: Vec<&str> = assets.iter().filter_map(|a| a["name"].as_str()).collect();
+    // Windows installs from the Setup.exe installer (the portable ZIP
+    // cannot install itself); Linux picks the package for this distro.
+    let (file, kind) = if cfg!(target_os = "android") {
+        let file = format!("duru-vpn-{v}-{}.apk", android_abi(std::env::consts::ARCH));
+        // The last pre-rebrand release may still be the latest stable build.
+        if names.contains(&file.as_str()) {
+            (file, "apk")
+        } else {
+            (file.replacen("duru-vpn-", "torbor-", 1), "apk")
+        }
+    } else if cfg!(windows) {
+        windows_asset(&names, &v.to_string(), r).context("Platform download unavailable")?
     } else {
-        (file.replacen("duru-vpn-", "torbor-", 1), kind)
+        let (file, kind) = linux_package(&v.to_string(), r);
+        if names.contains(&file.as_str()) {
+            (file, kind)
+        } else {
+            (file.replacen("duru-vpn-", "torbor-", 1), kind)
+        }
     };
     let asset = assets
         .iter()
@@ -411,6 +425,33 @@ pub async fn download_controlled<F: FnMut(DownloadProgress)>(
     std::fs::create_dir_all(dir)?;
     let path = dir.join(&file);
     let part = part_path(dir, &file);
+    // A previous attempt may already have downloaded and verified this
+    // exact asset (e.g. the user then declined the installer UAC or
+    // SmartScreen prompt). Re-verify the bytes on disk against the
+    // freshly fetched checksum and reuse them instead of downloading
+    // the whole installer again.
+    if path.is_file() {
+        let mut hash = Hash::new(&SHA256);
+        if let Ok(len) = hash_prefix(&path, &mut hash) {
+            let hex: String = hash
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            if hex == expected && (total == 0 || len == total) {
+                progress(DownloadProgress {
+                    downloaded: len,
+                    total: total.max(len),
+                    speed_bps: 0,
+                    resumed_from: len,
+                    restarted: false,
+                });
+                return Ok(path);
+            }
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     // Reuse the partial file only when it belongs to this exact asset.
     let mut state: Value = std::fs::read(state_path(dir, &file))
@@ -839,4 +880,50 @@ fn pending_download_reports_partial_bytes() {
     discard_download(&dir);
     assert!(pending_download(&dir).is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn windows_asset_selection_matches_real_v0915_release() {
+    // The real v0.9.15-1 asset list (12 assets): Setup.exe + portable
+    // ZIP, each with its own .sha256, SHA256SUMS, 4 APKs, Arch/deb/rpm.
+    let names = [
+        "DuruVPN-0.9.15-Setup.exe",
+        "DuruVPN-0.9.15-Setup.exe.sha256",
+        "duru-vpn-0.9.15-1-windows-x64.zip",
+        "duru-vpn-0.9.15-1-windows-x64.zip.sha256",
+        "SHA256SUMS",
+        "duru-vpn-0.9.15-arm64-v8a.apk",
+        "duru-vpn-0.9.15-armeabi-v7a.apk",
+        "duru-vpn-0.9.15-x86_64.apk",
+        "duru-vpn-0.9.15-universal.apk",
+        "duru-vpn-0.9.15-1-x86_64.pkg.tar.zst",
+        "duru-vpn_0.9.15-1_amd64.deb",
+        "duru-vpn-0.9.15-1.x86_64.rpm",
+    ];
+    // Setup.exe wins over the ZIP even though both are published.
+    assert_eq!(
+        windows_asset(&names, "0.9.15", 1),
+        Some(("DuruVPN-0.9.15-Setup.exe".into(), "installer"))
+    );
+    // A different version's installer must not match.
+    assert_eq!(windows_asset(&names, "0.9.16", 1), None);
+    // Pre-installer releases fall back to the portable ZIP, then legacy.
+    let zip_only = ["duru-vpn-0.9.15-1-windows-x64.zip", "SHA256SUMS"];
+    assert_eq!(windows_asset(&zip_only, "0.9.15", 1).unwrap().1, "zip");
+    let legacy = ["torbor-0.9.15-1-windows-x64.zip", "SHA256SUMS"];
+    assert_eq!(
+        windows_asset(&legacy, "0.9.15", 1).unwrap().0,
+        "torbor-0.9.15-1-windows-x64.zip"
+    );
+    // SHA256SUMS (9 entries) resolves the installer line exactly, not
+    // the ZIP line or the installer's own .sha256 sidecar name.
+    let setup_hash = "c".repeat(64);
+    let sums = format!(
+        "{setup_hash}  DuruVPN-0.9.15-Setup.exe\n{}  duru-vpn-0.9.15-1-windows-x64.zip\n",
+        "d".repeat(64)
+    );
+    assert_eq!(
+        parse_sums(&sums, "DuruVPN-0.9.15-Setup.exe").as_deref(),
+        Some(setup_hash.as_str())
+    );
 }

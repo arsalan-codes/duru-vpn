@@ -45,9 +45,12 @@ function demoInfo(version: string): UpdateInfo {
 export function UpdateNotice({
   version,
   demo,
+  onOpenUpdates,
 }: {
   version: string;
   demo?: boolean;
+  /** Open the in-app updater (Settings → App updates) instead of the web. */
+  onOpenUpdates?: () => void;
 }) {
   const [state, setState] = useState<UpdateNoticeState>(() =>
     loadNoticeState(),
@@ -118,7 +121,11 @@ export function UpdateNotice({
 
   const download = () => {
     persist(snoozeNotice(stateRef.current, pending.tag, Date.now()));
-    if (isTauri) {
+    if (isTauri && onOpenUpdates) {
+      // The in-app updater downloads, verifies and installs the right
+      // asset for this platform; the web page is only a fallback.
+      onOpenUpdates();
+    } else if (isTauri) {
       void native("open_page", { page: "download", body: "" }).catch(
         () => undefined,
       );

@@ -296,6 +296,11 @@ pub(super) async fn run_with_link(
     link: watch::Receiver<bool>,
     shutdown: impl Future<Output = ()> + Send,
 ) -> Result<()> {
+    // A new connect session starts with a clean TUN slate: a stale
+    // tun_error from a previous session must not publish as this
+    // session's failure before its first install attempt.
+    status::clear_tun_error();
+    status::set_tun_name(None);
     if cfg.tun.enabled {
         cfg.parked_tun = Some(Arc::default());
     }
