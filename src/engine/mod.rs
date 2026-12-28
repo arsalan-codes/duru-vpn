@@ -29,7 +29,7 @@ pub mod tun;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use arti_client::config::CfgPath;
@@ -102,6 +102,7 @@ where F: Future<Output = ()> + Send + 'static,
         )
     });
 
+    let connect_started = Instant::now();
     let mut probe_state = bridges::ProbeState::load(&cfg);
     // Feed fetches and startup probes can take a while; keep the stop signal
     // responsive during them so disconnect never has to wait for a probe.
@@ -118,26 +119,36 @@ where F: Future<Output = ()> + Send + 'static,
                 }) => {}
             }
         }
-        tokio::select! {
+        let stage_started = Instant::now();
+        let route = tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
             route = auto::select(&cfg, &probe_state) => route?,
-        }
+        };
+        log_stage("auto_select", stage_started);
+        route
     } else {
+        let stage_started = Instant::now();
         let (bridge_status, bridge_lines) = tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
             prepared = prepare_bridges(&cfg, &mut probe_state) => prepared?,
         };
+        log_stage("bridge_prep", stage_started);
+        let stage_started = Instant::now();
         let client = tokio::select! {
             biased;
             _ = &mut shutdown => return Ok(()),
             client = create_client(&cfg, &bridge_lines) => client?,
         };
+        log_stage("create_client", stage_started);
         (client, bridge_status, bridge_lines)
     };
-    if cfg.tun.enabled {
-        cfg.bridge_routes = bridges::bypass_cidrs(&bridge_lines);
+    if cfg.tun.enabled || tun::parked(&cfg) {
+        // Also when a parked front-end is already routing (kill switch
+        // held between attempts): the PT helper's sockets carry no mark,
+        // so its bridge endpoint must stay excluded from the tunnel.
+        cfg.bridge_routes = bridge_routes(&cfg, &bridge_lines).await;
     }
     let cfg = Arc::new(cfg);
 
@@ -146,6 +157,7 @@ where F: Future<Output = ()> + Send + 'static,
     let outcome = async move {
         if !automatic {
             info!("bootstrapping Tor (this can take a while)");
+            let stage_started = Instant::now();
             tokio::select! {
                 biased;
                 _ = &mut shutdown => {
@@ -157,6 +169,7 @@ where F: Future<Output = ()> + Send + 'static,
                         .context("Tor bootstrap failed; check bridges, connectivity and the clock")?;
                 }
             }
+            log_stage("bootstrap", stage_started);
         }
 
         let exit_country = cfg
@@ -211,6 +224,7 @@ where F: Future<Output = ()> + Send + 'static,
             tun_active.clone(),
         );
         if cfg.tun.enabled {
+            let stage_started = Instant::now();
             let started = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
@@ -224,9 +238,11 @@ where F: Future<Output = ()> + Send + 'static,
                 pausable_tun.release().await;
                 return Err(err);
             }
+            log_stage("tun_start", stage_started);
         }
 
         ready.store(true, Ordering::Release);
+        log_stage("ready", connect_started);
 
         // Background bridge monitoring starts once the tunnel is up: it
         // refreshes fresh bridges, re-probes the selected ones and scores new
@@ -488,12 +504,103 @@ async fn create_client(
     let tor_config = build_tor_config(cfg, lines)?;
     let mark = (cfg.tun.enabled || tun::parked(cfg)).then_some(runtime::ENGINE_MARK);
     let engine_runtime = runtime::create_with_proxy(mark, cfg.upstream).context("failed to prepare the engine runtime")?;
-    TorClient::with_runtime(engine_runtime)
-        .config(tor_config)
-        .bootstrap_behavior(BootstrapBehavior::Manual)
-        .create_unbootstrapped_async()
-        .await
-        .context("failed to create the Tor client")
+    // Client creation loads state and spawns the PT manager; a wedged
+    // transport or locked state dir must not hang Connect forever.
+    // Probes already bound this at 30s; the real attempt now does too.
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        TorClient::with_runtime(engine_runtime)
+            .config(tor_config)
+            .bootstrap_behavior(BootstrapBehavior::Manual)
+            .create_unbootstrapped_async(),
+    )
+    .await
+    .context(
+        "Tor client creation timed out after 30s; a pluggable transport or the Tor state directory may be stuck — try again or switch route",
+    )?
+    .context("failed to create the Tor client")
+}
+
+/// Bridge endpoints to exclude from the TUN front-end. Literal IPs come
+/// from [`bridges::bypass_cidrs`]. Domain bridges (WebTunnel/Snowflake
+/// fronting) have no literal endpoint: on Linux the PT helper's unmarked
+/// sockets would be captured by the tunnel/kill switch, so resolve the
+/// domain once, before TUN install, and exclude the answers. Skipped on
+/// Windows (the process-name bypass already keeps every PT direct, and
+/// resolving through a parked front-end would return fake IPs) and when
+/// a parked front-end is already up on Linux for the same fake-IP
+/// reason; resolution is best-effort and time-bounded either way.
+async fn bridge_routes(cfg: &Config, lines: &[String]) -> Vec<String> {
+    let mut routes = bridges::bypass_cidrs(lines);
+    if !cfg!(target_os = "linux") || tun::parked(cfg) {
+        return routes;
+    }
+    for host in domain_bridge_hosts(lines) {
+        let lookup = tokio::net::lookup_host((host.as_str(), 443));
+        if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(2), lookup).await {
+            for addr in addrs.take(4) {
+                let cidr = match addr.ip() {
+                    std::net::IpAddr::V4(v4) => format!("{v4}/32"),
+                    std::net::IpAddr::V6(v6) => format!("{v6}/128"),
+                };
+                if !routes.contains(&cidr) {
+                    routes.push(cidr);
+                }
+            }
+        } else {
+            warn!(host = %host, "could not resolve domain bridge for TUN bypass; PT traffic may be captured by the tunnel");
+        }
+    }
+    routes
+}
+
+/// Hostnames of domain-based bridges: the bridge address host when it is
+/// not a literal IP, plus the `url=` host (WebTunnel dials the URL, which
+/// may differ from the address field). Pure for testing.
+fn domain_bridge_hosts(lines: &[String]) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    let mut push = |host: &str| {
+        let host = host.trim().trim_matches(['[', ']']);
+        if !host.is_empty()
+            && host.parse::<std::net::IpAddr>().is_err()
+            && !hosts.iter().any(|seen| seen.eq_ignore_ascii_case(host))
+        {
+            hosts.push(host.to_owned());
+        }
+    };
+    for line in lines {
+        let address = bridges::address_of(line);
+        let host = if let Some(rest) = address.strip_prefix('[') {
+            rest.split(']').next().unwrap_or("")
+        } else {
+            address.rsplit_once(':').map(|(host, _)| host).unwrap_or("")
+        };
+        push(host);
+        for token in line.split_whitespace() {
+            if let Some(url) = token.strip_prefix("url=") {
+                if let Some(authority) = url.split("://").nth(1) {
+                    let authority = authority.split('/').next().unwrap_or("");
+                    let host = authority
+                        .rsplit_once(':')
+                        .map(|(host, _)| host)
+                        .unwrap_or(authority);
+                    push(host);
+                }
+            }
+        }
+    }
+    hosts
+}
+
+/// One structured line per connect stage so a slow Connect can be
+/// attributed (bridge prep vs client creation vs bootstrap vs TUN)
+/// from the log alone.
+fn log_stage(stage: &str, started: Instant) {
+    info!(
+        stage,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "connect stage"
+    );
 }
 
 fn build_tor_config(cfg: &Config, lines: &[String]) -> Result<TorClientConfig> {
@@ -560,4 +667,27 @@ pub fn unix_now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::domain_bridge_hosts;
+
+    #[test]
+    fn domain_bridge_hosts_skips_literals_and_reads_url() {
+        let lines = vec![
+            "Bridge obfs4 192.0.2.30:443 ABC cert=x iat-mode=0".to_owned(),
+            "Bridge webtunnel bridge.example.net:443 ABC url=https://cdn.example.org/path".to_owned(),
+            "Bridge snowflake 192.0.2.40:80 ABC url=https://snow.example.net/ front=front.example.net".to_owned(),
+            "Bridge webtunnel bridge.example.net:443 ABC url=https://cdn.example.org/other".to_owned(),
+        ];
+        assert_eq!(
+            domain_bridge_hosts(&lines),
+            vec![
+                "bridge.example.net".to_owned(),
+                "cdn.example.org".to_owned(),
+                "snow.example.net".to_owned(),
+            ]
+        );
+    }
 }

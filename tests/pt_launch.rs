@@ -67,3 +67,30 @@ fn closing_stdin_stops_the_transport() {
         .unwrap();
     assert!(code.is_some() || code.is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn grandchild_holding_stdout_does_not_hang_the_launcher() {
+    // The transport exits immediately but its background child inherits
+    // the stdout pipe; an unbounded pump join would hang for 30s.
+    let started = std::time::Instant::now();
+    let mut child = launcher()
+        .args(["/bin/sh", "-c", "sleep 30 & echo ready; exit 0"])
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(child.wait().map(|status| status.code()));
+    });
+    let code = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("launcher hung on a grandchild holding the stdout pipe")
+        .unwrap();
+    assert_eq!(code, Some(0));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "launcher took {:?}",
+        started.elapsed()
+    );
+}

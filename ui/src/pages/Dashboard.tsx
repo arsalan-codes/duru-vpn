@@ -95,6 +95,46 @@ export function Dashboard({
     const timer = window.setTimeout(() => setTransition(null), 15000);
     return () => window.clearTimeout(timer);
   }, [transition, manual]);
+  // Startup phase + locally ticking elapsed seconds, so a slow TUN
+  // install shows where it is (installing tunnel/routes, verifying…)
+  // instead of one opaque "Connecting". Elapsed is local: it starts
+  // when this view first sees the connecting state.
+  const phase = data.snapshot?.phase ?? (busy === "start" ? "starting" : null);
+  const phaseLabel =
+    phase === "starting"
+      ? t("phase.starting")
+      : phase === "installing_tun"
+        ? t("phase.installing_tun")
+        : phase === "bootstrapping"
+          ? t("phase.bootstrapping")
+          : phase === "socks_ready"
+            ? t("phase.socks_ready")
+            : phase === "installing_routes"
+              ? t("phase.installing_routes")
+              : phase === "verifying"
+                ? t("phase.verifying")
+                : phase === "waiting_network"
+                  ? t("phase.waiting_network")
+                  : phase === "retrying"
+                    ? t("phase.retrying")
+                    : null;
+  const connectStarted = useRef<number | null>(null);
+  const [connectElapsed, setConnectElapsed] = useState(0);
+  useEffect(() => {
+    if (!connecting || paused) {
+      connectStarted.current = null;
+      setConnectElapsed(0);
+      return;
+    }
+    if (connectStarted.current == null) connectStarted.current = Date.now();
+    const tick = () =>
+      setConnectElapsed(
+        Math.max(0, Math.floor((Date.now() - (connectStarted.current ?? Date.now())) / 1000)),
+      );
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [connecting, paused]);
   const runPause = (action: "pause" | "pause5" | "resume") => {
     setTransition(action === "resume" ? "resuming" : "pausing");
     void onPause(action).then((ok) => {
@@ -380,9 +420,15 @@ export function Dashboard({
                   : paused ? tr("Waiting for internet · Cancel") : connecting
                     ? info.blocked
                       ? tr("Taking longer than usual · Cancel")
-                      : automatic
-                        ? tr("Testing routes · Cancel")
-                        : tr("{route} · Cancel", { route })
+                      : phaseLabel
+                        ? phaseLabel +
+                          " · " +
+                          t("phase.elapsed", { seconds: connectElapsed }) +
+                          " · " +
+                          tr("Cancel")
+                        : automatic
+                          ? tr("Testing routes · Cancel")
+                          : tr("{route} · Cancel", { route })
                     : settingsPending
                       ? t("settings.applying")
                       : t("status.tapConnect")}

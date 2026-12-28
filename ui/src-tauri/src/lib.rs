@@ -204,6 +204,9 @@ struct Snapshot {
     tun: TunSnapshot,
     #[serde(default)]
     bridges: BridgesSnapshot,
+    /// Connect stage reported by the engine; absent on older engines.
+    #[serde(default)]
+    phase: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

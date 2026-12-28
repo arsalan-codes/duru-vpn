@@ -486,6 +486,15 @@ pub fn singbox_tun_config(
                 { "action": "reject" },
             ],
             "final": "bootstrap",
+            // sing-box >= 1.14 (bundled: 1.14.10) per-query timeout;
+            // the 10s default made a dead bootstrap resolver stall
+            // direct-outbound re-resolution for 10s per name. There is
+            // no fallback-resolver schema for `domain_resolver` in
+            // 1.14 (single server tag; evaluate/respond only apply to
+            // DNS-rule queries, which here are fake-IP/reject), so a
+            // second bootstrap server would be a no-op — the short
+            // timeout is the honest bound instead.
+            "timeout": "3s",
         },
         "inbounds": [tun_inbound],
         "outbounds": [
@@ -1062,6 +1071,7 @@ pub async fn start(
     if !has_net_admin() {
         bail!("{}", admin_required_message());
     }
+    super::status::set_phase(super::status::Phase::InstallingTun);
     if let Some(mut handle) = take_parked(cfg) {
         if !handle.is_finished()
             && handle.fingerprint == config_fingerprint(cfg, socks_listen, socks_password)
@@ -1084,6 +1094,55 @@ pub async fn start(
     {
         start_linux(cfg, socks_listen, socks_password).await
     }
+}
+
+/// Per-call bound for `netsh` probes. An unbounded netsh used to be
+/// able to stretch the 15s adapter wait (and the pre-check) forever.
+#[cfg(any(windows, test))]
+const NETSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Total bound for the Wintun adapter to appear, probe time included.
+#[cfg(any(windows, test))]
+const ADAPTER_WAIT: Duration = Duration::from_secs(15);
+/// Total bound for auto_route/strict_route to show up in the route
+/// table after the adapter exists (adapter != routes installed).
+#[cfg(any(windows, test))]
+const ROUTE_WAIT: Duration = Duration::from_secs(5);
+
+/// Cache key for a passed `sing-box check`: the generated config with
+/// SOCKS credentials stripped (so the persisted key hashes no secret)
+/// plus the binary's size/mtime, so an upgraded sing-box re-checks.
+/// `DefaultHasher` is not stable across Rust releases; a mismatch
+/// after an app update just re-runs the check once.
+#[cfg(any(windows, test))]
+fn singbox_check_key(config: &Value, binary_len: u64, binary_mtime_secs: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut redacted = config.clone();
+    if let Some(outbounds) = redacted.get_mut("outbounds").and_then(Value::as_array_mut) {
+        for outbound in outbounds {
+            if let Some(object) = outbound.as_object_mut() {
+                object.remove("username");
+                object.remove("password");
+            }
+        }
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    redacted.to_string().hash(&mut hasher);
+    binary_len.hash(&mut hasher);
+    binary_mtime_secs.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// True when `netsh interface ipv4 show route` output shows a default
+/// (or split-default `/1`) route via the TUN adapter. Pure so the
+/// parsing is tested off-Windows; labels are localized, the prefix
+/// and adapter name are not.
+#[cfg(any(windows, test))]
+fn route_table_has_tun_default(raw: &str, name: &str) -> bool {
+    raw.lines().any(|line| {
+        let line = line.trim_end();
+        line.ends_with(name)
+            && (line.contains("0.0.0.0/0") || line.contains("0.0.0.0/1"))
+    })
 }
 
 /// Windows system tunnel: run the bundled sing-box core as a TUN
@@ -1109,40 +1168,81 @@ async fn start_windows(
     super::psiphon::write_private(&config_path, &serde_json::to_vec_pretty(&config)?)
         .context("failed to write the sing-box TUN configuration")?;
 
+    super::status::set_phase(super::status::Phase::InstallingTun);
     // Validate before touching the network so a generated-config problem
     // surfaces as a clear error instead of a half-installed tunnel.
-    let check = tokio::process::Command::new(&binary)
-        .args(["check", "-c"])
-        .arg(&config_path)
-        .current_dir(&cfg.paths.data_dir)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output();
-    match tokio::time::timeout(Duration::from_secs(10), check).await {
-        Ok(Ok(output)) if output.status.success() => {}
-        Ok(Ok(output)) => {
-            let _ = std::fs::remove_file(&config_path);
-            bail!(
-                "sing-box rejected the TUN configuration: {}",
-                String::from_utf8_lossy(&output.stderr)
-                    .trim()
-                    .chars()
-                    .take(500)
-                    .collect::<String>()
-            );
-        }
-        Ok(Err(err)) => {
-            let _ = std::fs::remove_file(&config_path);
-            return Err(err).context("failed to run sing-box.exe to check the TUN configuration");
-        }
-        Err(_) => {
-            let _ = std::fs::remove_file(&config_path);
-            bail!("timed out checking the sing-box TUN configuration");
+    // An identical config already validated by this same binary (this
+    // process, or a previous run via the persisted key beside the
+    // config) skips the spawn: `check` is pure config validation and
+    // used to cost up to 10s on every install/Resume.
+    static CHECKED: Mutex<Option<u64>> = Mutex::new(None);
+    let (binary_len, binary_mtime) = std::fs::metadata(&binary)
+        .map(|meta| {
+            (
+                meta.len(),
+                meta.modified()
+                    .ok()
+                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |age| age.as_secs()),
+            )
+        })
+        .unwrap_or((0, 0));
+    let check_key = singbox_check_key(&config, binary_len, binary_mtime);
+    let check_stamp = config_path.with_extension("check");
+    let check_cached = CHECKED.lock().is_ok_and(|guard| *guard == Some(check_key))
+        || std::fs::read_to_string(&check_stamp)
+            .is_ok_and(|text| text.trim() == format!("{check_key:016x}"));
+    if check_cached {
+        info!(check_ms = 0, "sing-box TUN config check skipped (identical config already validated)");
+    } else {
+        let check_started = Instant::now();
+        let check = tokio::process::Command::new(&binary)
+            .args(["check", "-c"])
+            .arg(&config_path)
+            .current_dir(&cfg.paths.data_dir)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output();
+        match tokio::time::timeout(Duration::from_secs(10), check).await {
+            Ok(Ok(output)) if output.status.success() => {
+                info!(
+                    check_ms = check_started.elapsed().as_millis() as u64,
+                    "sing-box TUN config check passed"
+                );
+                if let Ok(mut guard) = CHECKED.lock() {
+                    *guard = Some(check_key);
+                }
+                let _ = super::psiphon::write_private(
+                    &check_stamp,
+                    format!("{check_key:016x}").as_bytes(),
+                );
+            }
+            Ok(Ok(output)) => {
+                let _ = std::fs::remove_file(&config_path);
+                let _ = std::fs::remove_file(&check_stamp);
+                bail!(
+                    "sing-box rejected the TUN configuration: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                        .trim()
+                        .chars()
+                        .take(500)
+                        .collect::<String>()
+                );
+            }
+            Ok(Err(err)) => {
+                let _ = std::fs::remove_file(&config_path);
+                return Err(err)
+                    .context("failed to run sing-box.exe to check the TUN configuration");
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&config_path);
+                bail!("timed out checking the sing-box TUN configuration");
+            }
         }
     }
 
-    if windows_interface_exists(&cfg.tun.name).await {
+    if windows_interface_exists(&cfg.tun.name, NETSH_TIMEOUT).await {
         warn!(
             tun = %cfg.tun.name,
             "a TUN adapter with this name already exists (leftover front-end?); sing-box may fail to start"
@@ -1190,8 +1290,11 @@ async fn start_windows(
         ));
     }
 
-    // Wait for the Wintun adapter to appear (or the child to die trying).
-    let deadline = Instant::now() + Duration::from_secs(15);
+    // Wait for the Wintun adapter to appear (or the child to die
+    // trying). The 15s bound includes each netsh probe's own time:
+    // every probe gets at most the remaining budget (capped at 2s).
+    let adapter_started = Instant::now();
+    let deadline = adapter_started + ADAPTER_WAIT;
     loop {
         if child.is_finished() {
             // Give the capture tasks a moment to record the final line.
@@ -1203,10 +1306,8 @@ async fn start_windows(
                  System tunnel needs an elevated (administrator) process"
             );
         }
-        if windows_interface_exists(&cfg.tun.name).await {
-            break;
-        }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             child.stop().await;
             let _ = std::fs::remove_file(&config_path);
             bail!(
@@ -1215,8 +1316,64 @@ async fn start_windows(
                 super::psiphon::core_detail(&last_line)
             );
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if windows_interface_exists(&cfg.tun.name, remaining.min(NETSH_TIMEOUT)).await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
     }
+    info!(
+        tun = %cfg.tun.name,
+        adapter_wait_ms = adapter_started.elapsed().as_millis() as u64,
+        "Wintun adapter appeared; waiting for routes to install"
+    );
+
+    // Adapter exists != routes installed: sing-box still has to apply
+    // auto_route (and strict_route firewall rules) after creating the
+    // adapter, and claiming "active" before that was both a hang
+    // mystery and a brief unprotected window. Poll the route table
+    // for a bounded 5s. Unconfirmed is a loud warning, not a failed
+    // start: route-table rendering varies by Windows version/locale,
+    // and the child + adapter are demonstrably alive.
+    super::status::set_phase(super::status::Phase::InstallingRoutes);
+    let route_started = Instant::now();
+    let route_deadline = route_started + ROUTE_WAIT;
+    let mut routes_confirmed = false;
+    loop {
+        if child.is_finished() {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let detail = super::psiphon::core_detail(&last_line);
+            let _ = std::fs::remove_file(&config_path);
+            bail!(
+                "the sing-box TUN front-end exited while installing routes{detail}. \
+                 System tunnel needs an elevated (administrator) process"
+            );
+        }
+        let remaining = route_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if windows_tun_route_installed(&cfg.tun.name, remaining.min(NETSH_TIMEOUT)).await {
+            routes_confirmed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
+    }
+    if routes_confirmed {
+        info!(
+            tun = %cfg.tun.name,
+            route_wait_ms = route_started.elapsed().as_millis() as u64,
+            strict_route = cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
+            "TUN default route confirmed in the Windows route table"
+        );
+    } else {
+        warn!(
+            tun = %cfg.tun.name,
+            route_wait_ms = route_started.elapsed().as_millis() as u64,
+            "could not confirm the TUN default route in the Windows route table; \
+             continuing with the adapter up (sing-box may still be applying auto_route)"
+        );
+    }
+    super::status::set_phase(super::status::Phase::SocksReady);
 
     info!(
         tun = %cfg.tun.name,
@@ -1233,23 +1390,37 @@ async fn start_windows(
     })
 }
 
-/// True when Windows knows an adapter with this name (`netsh` listing;
-/// the adapter name itself is not localized).
+/// Run one hidden `netsh` probe, bounded by `budget` (kill-on-drop
+/// reaps it on timeout). `None` on spawn failure or timeout.
 #[cfg(windows)]
-async fn windows_interface_exists(name: &str) -> bool {
+async fn netsh_output(args: &[&str], budget: Duration) -> Option<String> {
     let output = tokio::process::Command::new("netsh")
-        .args(["interface", "show", "interface"])
+        .args(args)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
-        .await;
-    match output {
-        Ok(output) => String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .any(|line| line.trim_end().ends_with(name)),
-        Err(_) => false,
+        .output();
+    match tokio::time::timeout(budget, output).await {
+        Ok(Ok(output)) => Some(String::from_utf8_lossy(&output.stdout).into_owned()),
+        _ => None,
     }
+}
+
+/// True when Windows knows an adapter with this name (`netsh` listing;
+/// the adapter name itself is not localized).
+#[cfg(windows)]
+async fn windows_interface_exists(name: &str, budget: Duration) -> bool {
+    netsh_output(&["interface", "show", "interface"], budget)
+        .await
+        .is_some_and(|raw| raw.lines().any(|line| line.trim_end().ends_with(name)))
+}
+
+/// True when the IPv4 route table shows the TUN default route.
+#[cfg(windows)]
+async fn windows_tun_route_installed(name: &str, budget: Duration) -> bool {
+    netsh_output(&["interface", "ipv4", "show", "route"], budget)
+        .await
+        .is_some_and(|raw| route_table_has_tun_default(&raw, name))
 }
 
 #[cfg(not(windows))]
@@ -1402,6 +1573,11 @@ pub async fn stop(mut handle: TunHandle) {
 /// up loudly. A just-stopped Wintun adapter can linger briefly, so the
 /// first attempt after a fast Pause/Resume may legitimately fail.
 const RESUME_START_ATTEMPTS: usize = 3;
+/// Initial start gets one attempt: there is no just-stopped adapter to
+/// race, and retrying the whole install (check + adapter wait + route
+/// wait) three times turned a fast failure into a long silent hang.
+/// The connectivity layer above decides whether to retry the session.
+const INITIAL_START_ATTEMPTS: usize = 1;
 const RESUME_START_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// Owns the TUN front-end across desktop Pause transitions.
@@ -1467,7 +1643,7 @@ impl PausableTun {
             handle,
             state,
             || start(cfg, listen, socks_password.as_deref()),
-            RESUME_START_ATTEMPTS,
+            INITIAL_START_ATTEMPTS,
             RESUME_START_RETRY_DELAY,
             |active| tun_active.store(active, std::sync::atomic::Ordering::Release),
         )
@@ -1575,6 +1751,9 @@ where
             }
             Err(err) => {
                 warn!(error = %err, attempt = attempt + 1, "TUN front-end start failed");
+                if attempt + 1 < attempts.max(1) {
+                    super::status::set_phase(super::status::Phase::Retrying);
+                }
                 last_error = Some(err);
             }
         }
@@ -1979,7 +2158,71 @@ mod tests {
             assert_eq!(bootstrap["server"], "9.9.9.9");
             assert_eq!(bootstrap["detour"], "direct");
             assert_eq!(config["route"]["default_domain_resolver"], "bootstrap");
+            // Explicit short per-query timeout (sing-box >= 1.14);
+            // no fallback server exists in the schema for
+            // domain_resolver, so none is emitted as a no-op.
+            assert_eq!(config["dns"]["timeout"], "3s");
+            assert_eq!(config["dns"]["final"], "bootstrap");
         }
+    }
+
+    #[test]
+    fn singbox_check_key_ignores_credentials_but_tracks_config_and_binary() {
+        let cfg = tun_cfg();
+        let listen: SocketAddr = "127.0.0.1:19050".parse().unwrap();
+        let with_secret = singbox_tun_config(&cfg, listen, Some("hunter2"), &[]);
+        let other_secret = singbox_tun_config(&cfg, listen, Some("correct horse"), &[]);
+        let no_secret = singbox_tun_config(&cfg, listen, None, &[]);
+        // Credentials are stripped before hashing: the persisted key
+        // must not be a hash of the SOCKS password.
+        assert_eq!(
+            singbox_check_key(&with_secret, 100, 7),
+            singbox_check_key(&other_secret, 100, 7)
+        );
+        assert_eq!(
+            singbox_check_key(&with_secret, 100, 7),
+            singbox_check_key(&no_secret, 100, 7)
+        );
+        // A changed config or a replaced binary re-runs the check.
+        let mut changed = cfg.clone();
+        changed.tun.mtu += 1;
+        let changed = singbox_tun_config(&changed, listen, None, &[]);
+        assert_ne!(
+            singbox_check_key(&no_secret, 100, 7),
+            singbox_check_key(&changed, 100, 7)
+        );
+        assert_ne!(
+            singbox_check_key(&no_secret, 100, 7),
+            singbox_check_key(&no_secret, 101, 7)
+        );
+        assert_ne!(
+            singbox_check_key(&no_secret, 100, 7),
+            singbox_check_key(&no_secret, 100, 8)
+        );
+    }
+
+    #[test]
+    fn route_table_default_detection() {
+        let raw = "\
+Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name\n\
+No       Manual    0    0.0.0.0/0                 25   duru0\n\
+No       Manual    25   0.0.0.0/0                 12   Wi-Fi\n\
+No       Manual    0    192.168.1.0/24            12   Wi-Fi\n";
+        assert!(route_table_has_tun_default(raw, "duru0"));
+        assert!(!route_table_has_tun_default(raw, "duru1"));
+        // Split-default form also counts; a mere subnet route does not.
+        assert!(route_table_has_tun_default(
+            "No Manual 0 0.0.0.0/1 25 duru0\n",
+            "duru0"
+        ));
+        assert!(!route_table_has_tun_default(
+            "No Manual 0 172.19.0.0/30 25 duru0\n",
+            "duru0"
+        ));
+        assert_eq!(NETSH_TIMEOUT, Duration::from_secs(2));
+        assert_eq!(ADAPTER_WAIT, Duration::from_secs(15));
+        assert_eq!(INITIAL_START_ATTEMPTS, 1);
+        assert_eq!(RESUME_START_ATTEMPTS, 3);
     }
 
     #[test]

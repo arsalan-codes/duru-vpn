@@ -43,6 +43,11 @@ fn has_route(v4: &str, v6: &str, tunnel: &str, carrier: impl Fn(&str) -> bool) -
 }
 
 #[cfg(target_os = "linux")]
+fn online_state(tunnel: &str) -> (bool, Option<String>) {
+    (online(tunnel), None)
+}
+
+#[cfg(target_os = "linux")]
 fn online(tunnel: &str) -> bool {
     // The app's own route lives in table 202, not the physical default table.
     // Unknown OS state must not force a working connection offline.
@@ -66,7 +71,7 @@ fn online(tunnel: &str) -> bool {
 /// non-own-TUN adapter with a unicast address (or a gateway) is enough;
 /// the exit health monitors catch a genuinely dead uplink.
 #[cfg(windows)]
-fn online(tunnel: &str) -> bool {
+fn online_state(tunnel: &str) -> (bool, Option<String>) {
     use std::ffi::c_void;
 
     const GAA_FLAG_INCLUDE_GATEWAYS: u32 = 0x0080;
@@ -101,11 +106,23 @@ fn online(tunnel: &str) -> bool {
         result = call(&mut buffer, &mut size);
     }
     if result != 0 {
-        return true;
+        // Fail open, but say so: a silent "online" here once hid why
+        // the gate never let an engine start.
+        return (
+            true,
+            Some(format!(
+                "GetAdaptersAddresses failed ({result}); failing open"
+            )),
+        );
     }
     buffer.truncate(size as usize);
-    // Malformed OS data fails open, never offline-forever.
-    parse_adapters(&buffer, tunnel).unwrap_or(true)
+    // Malformed OS data fails open, never offline-forever. The adapter
+    // summary rides along for transition logging; discarding it made
+    // Windows gate decisions undebuggable from the log alone.
+    match parse_adapters_logged(&buffer, tunnel) {
+        Some((online, summary)) => (online, Some(summary)),
+        None => (true, Some("malformed adapter list; failing open".into())),
+    }
 }
 
 /// Pure parser for a `GetAdaptersAddresses` buffer (64-bit
@@ -113,7 +130,7 @@ fn online(tunnel: &str) -> bool {
 /// test it on any platform. `None` = malformed (caller fails open);
 /// `Some(false)` only for a well-formed list with no usable adapter.
 /// Also returns a one-line adapter summary for transition logging.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn parse_adapters(buf: &[u8], tunnel: &str) -> Option<bool> {
     parse_adapters_logged(buf, tunnel).map(|(online, _)| online)
 }
@@ -229,9 +246,16 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) 
     let (tx, link) = watch::channel(true);
     #[cfg(any(target_os = "linux", windows))]
     let _poll = {
+        let gate_started = std::time::Instant::now();
         let name = cfg.tun.name.clone();
-        let initial = online(&name);
-        tracing::info!(online = initial, "initial link state");
+        let (initial, adapters) = online_state(&name);
+        tracing::info!(
+            stage = "gate",
+            online = initial,
+            adapters = adapters.as_deref().unwrap_or(""),
+            elapsed_ms = gate_started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
         tx.send_replace(initial);
         super::AbortOnDrop(tokio::spawn(async move {
             let mut last_tick = std::time::Instant::now();
@@ -247,9 +271,14 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) 
                     sleep(Duration::from_millis(1100)).await;
                 }
                 last_tick = std::time::Instant::now();
-                let next = online(&name);
+                let (next, adapters) = online_state(&name);
                 if next != *tx.borrow() {
-                    tracing::info!(online = next, "link state changed");
+                    tracing::info!(
+                        stage = "gate",
+                        online = next,
+                        adapters = adapters.as_deref().unwrap_or(""),
+                        "link state changed"
+                    );
                 }
                 tx.send_if_modified(|old| {
                     let changed = next != *old;
@@ -294,35 +323,75 @@ pub(super) async fn run_with_link(
             }
         }))
     };
-    // Fail-closed from the first second: with TUN + kill switch, install
-    // the front-end before the engine bootstraps and park it. Until the
-    // engine binds its SOCKS port, system traffic is refused by the
-    // tunnel instead of going direct while the user believes the kill
-    // switch is already protecting them. Engines reuse the parked
-    // front-end; Pause stops it (guard above); shutdown stops it below.
+    // Parked TUN ordering vs bootstrap. Install the front-end before
+    // the engine bootstraps and park it, forwarding to the public
+    // SOCKS port: until the engine (or the Auto winner relay) binds
+    // that port, system traffic is refused by the tunnel instead of
+    // going direct while the UI says "connecting". This was
+    // kill-switch-only; on Windows it now applies to every TUN
+    // connect, because the sing-box front-end bypasses engine
+    // processes by name, so bootstrapping behind the parked tunnel is
+    // safe there — and it is what lets Smart keep its race winner
+    // warm under TUN instead of killing it and re-bootstrapping.
+    // Linux stays kill-switch-only here: a parked front-end captures
+    // the pluggable-transport helpers' unmarked sockets before their
+    // bridge endpoints are known, so non-kill-switch Linux engines
+    // still install TUN after bootstrap. Engines reuse the parked
+    // front-end (fingerprint match); Pause stops it (guard above);
+    // shutdown stops it below. A pre-install failure is fatal only
+    // with the kill switch on (fail closed honestly); otherwise the
+    // engine retries the install after bootstrap, as before.
     #[cfg(not(target_os = "android"))]
-    if cfg.tun.enabled && cfg.tun.kill_switch && !super::pause::is_paused() {
+    if cfg.tun.enabled && (cfg.tun.kill_switch || cfg!(windows)) && !super::pause::is_paused() {
+        let stage_started = std::time::Instant::now();
+        status::set_phase(status::Phase::InstallingTun);
+        tracing::info!(
+            stage = "parked_tun_start",
+            kill_switch = cfg.tun.kill_switch,
+            socks = %cfg.socks.listen,
+            "connect stage"
+        );
         let password = match cfg.socks.resolve_password() {
-            Ok(password) => password,
+            Ok(password) => Some(password),
             Err(error) if cfg.tun.kill_switch => {
-                anyhow::bail!("could not load the SOCKS password for the kill-switch TUN front-end: {error}");
-            }
-            Err(_) => None,
-        };
-        match tun::start(&cfg, cfg.socks.listen, password.as_deref()).await {
-            Ok(handle) => {
-                tracing::info!("TUN front-end installed before bootstrap (fail-closed)");
-                tun::release(&cfg, handle).await;
-            }
-            Err(error) if cfg.tun.kill_switch => {
-                // Fail closed honestly: with the kill switch on, never
-                // bootstrap direct because the front-end could not start.
-                anyhow::bail!("kill switch is on but the TUN front-end could not start: {error}");
+                anyhow::bail!(
+                    "could not load the SOCKS password for the kill-switch TUN front-end: {error}"
+                );
             }
             Err(error) => {
-                tracing::warn!(%error, "could not pre-install TUN front-end; engine will retry");
+                // Never park a front-end with wrong SOCKS auth; the
+                // engine surfaces the password error itself.
+                tracing::warn!(%error, "could not load the SOCKS password; skipping TUN pre-install");
+                None
+            }
+        };
+        if let Some(password) = password {
+            match tun::start(&cfg, cfg.socks.listen, password.as_deref()).await {
+                Ok(handle) => {
+                    tun::release(&cfg, handle).await;
+                    tracing::info!(
+                        stage = "parked_tun_done",
+                        parked = tun::parked(&cfg),
+                        elapsed_ms = stage_started.elapsed().as_millis() as u64,
+                        "connect stage"
+                    );
+                }
+                Err(error) if cfg.tun.kill_switch => {
+                    anyhow::bail!(
+                        "kill switch is on but the TUN front-end could not start: {error}"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        stage = "parked_tun_failed",
+                        elapsed_ms = stage_started.elapsed().as_millis() as u64,
+                        "could not pre-install TUN front-end; engine will retry after bootstrap"
+                    );
+                }
             }
         }
+        status::set_phase(status::Phase::Bootstrapping);
     }
     let result = supervise(&cfg, link, shutdown, |attempt, stop| {
         super::attempt(attempt, async move {
@@ -355,6 +424,11 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
         pid: std::process::id(),
         running: true,
         state: state.into(),
+        phase: if state == "retrying" {
+            status::Phase::Retrying
+        } else {
+            status::Phase::WaitingNetwork
+        },
         started_at: unix_now(),
         updated_at: unix_now(),
         bootstrap_fraction: 0.,
@@ -374,9 +448,7 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
             // While desktop Pause is engaged the front-end is down and
             // the system is direct, whatever is still parked.
             active: tun::parked(cfg) && !super::pause::is_paused(),
-            kill_switch: tun::parked(cfg)
-                && !super::pause::is_paused()
-                && cfg.tun.kill_switch,
+            kill_switch: tun::parked(cfg) && !super::pause::is_paused() && cfg.tun.kill_switch,
             name: cfg.tun.name.clone(),
             ..Default::default()
         },
@@ -435,15 +507,96 @@ async fn hold_port(cfg: &Config) {
     std::future::pending().await
 }
 
-/// Restart policy for a failed engine attempt. `None` surfaces the error.
-fn retry_delay(recovering: bool, ran: Duration, retries: u32) -> Option<Duration> {
+/// Hard cap on one connect intent that never reaches ready: retries
+/// across attempts (and a single attempt still bootstrapping) stop
+/// here and the real error surfaces, instead of "connecting" forever.
+const CONNECT_INTENT_DEADLINE: Duration = Duration::from_secs(600);
+/// A ready attempt must also have run this long before its crash
+/// resets the retry budget; ready-then-crash flapping stays bounded.
+const READY_RESET_MIN_RUN: Duration = Duration::from_secs(240);
+
+/// Whether a finished attempt earns a fresh retry budget. Only an
+/// attempt that actually reached ready counts — the old rule reset on
+/// duration alone, so a never-ready attempt that merely ran long
+/// (Lantern's 900s startup budget, Smart+TUN re-bootstrap) reset the
+/// counter every time and retried forever.
+fn reset_retries(reached_ready: bool, ran: Duration) -> bool {
+    reached_ready && ran > READY_RESET_MIN_RUN
+}
+
+/// Restart policy for a failed engine attempt. `None` surfaces the
+/// error. Never-ready attempts are capped at three retries regardless
+/// of how long each ran, and the whole connect intent is capped by
+/// [`CONNECT_INTENT_DEADLINE`]; crash-after-ready recovery keeps its
+/// bounded backoff.
+fn retry_delay(
+    recovering: bool,
+    ran: Duration,
+    retries: u32,
+    reached_ready: bool,
+    intent_elapsed: Duration,
+) -> Option<Duration> {
     if retries >= 3 {
         return None;
     }
-    if !recovering && ran < Duration::from_secs(15) {
+    if !reached_ready && intent_elapsed >= CONNECT_INTENT_DEADLINE {
+        return None;
+    }
+    if !recovering && !reached_ready && ran < Duration::from_secs(15) {
+        // Quick startup failure (bad config, missing sidecar): fail
+        // fast instead of looping. A ready attempt that crashes
+        // quickly is recovery, not a startup failure.
         return None;
     }
     Some(Duration::from_secs(2 << retries))
+}
+
+/// True once the attempt is actually carrying traffic: the status
+/// file says ready (fresh, this process, public SOCKS port), or the
+/// public SOCKS port answers a greeting. The greeting covers engines
+/// whose status writer is slow and the Smart winner relay; during a
+/// Smart race the public listener is bound but not accepting, so the
+/// greeting simply times out until the winner relay starts. While
+/// desktop Pause relays direct the greeting also answers — the user
+/// chose direct, so the intent deadline must not kill the warm
+/// engine then either.
+async fn ready_probe(cfg: Config, ready: watch::Sender<bool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = tun::connectable_addr(cfg.socks.listen);
+    let fresh_for = Duration::from_secs((cfg.status.interval_s * 3).clamp(15, 180));
+    let mut last_greeting: Option<tokio::time::Instant> = None;
+    loop {
+        let status_ready = std::fs::read(&cfg.status.path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<status::Snapshot>(&bytes).ok())
+            .is_some_and(|snapshot| {
+                snapshot.pid == std::process::id()
+                    && snapshot.socks == cfg.socks.listen.to_string()
+                    && snapshot.bootstrap_ready
+                    && unix_now().saturating_sub(snapshot.updated_at) <= fresh_for.as_secs()
+            });
+        let greeting_due = last_greeting.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        let greeting_ready = if status_ready || addr.port() == 0 || !greeting_due {
+            status_ready
+        } else {
+            last_greeting = Some(tokio::time::Instant::now());
+            let probe = async {
+                let mut stream = tokio::net::TcpStream::connect(addr).await.ok()?;
+                stream.write_all(&[5, 1, 0]).await.ok()?;
+                let mut reply = [0u8; 2];
+                stream.read_exact(&mut reply).await.ok()?;
+                Some(())
+            };
+            tokio::time::timeout(Duration::from_secs(1), probe)
+                .await
+                .is_ok_and(|result| result.is_some())
+        };
+        if greeting_ready {
+            let _ = ready.send(true);
+            return;
+        }
+        sleep(Duration::from_millis(700)).await;
+    }
 }
 
 async fn supervise<F, Fut>(
@@ -460,9 +613,18 @@ where
     let mut recovering = false;
     let mut retries = 0;
     let mut lost = false;
+    // Start of the current never-ready connect intent; cleared when
+    // an attempt reaches ready or the link recovers, so the deadline
+    // bounds connecting, never a healthy session.
+    let mut intent_started: Option<tokio::time::Instant> = None;
     loop {
         if lost || !*link.borrow_and_update() {
-            tracing::info!("Network unavailable, pausing engine");
+            tracing::info!(
+                stage = "gate",
+                online = false,
+                "network unavailable, pausing engine"
+            );
+            status::set_phase(status::Phase::WaitingNetwork);
             let _state = paused(cfg, "paused");
             tokio::select! {
                 biased;
@@ -473,48 +635,147 @@ where
             lost = false;
             recovering = true;
             retries = 0;
+            intent_started = None;
         }
+        let intent_start = *intent_started.get_or_insert_with(tokio::time::Instant::now);
         let (stop, cancelled) = oneshot::channel();
         let started = tokio::time::Instant::now();
+        status::set_phase(status::Phase::Bootstrapping);
+        tracing::info!(
+            stage = "attempt_start",
+            retry = retries,
+            recovering,
+            parked_tun = tun::parked(cfg),
+            intent_elapsed_ms = intent_start.elapsed().as_millis() as u64,
+            "connect stage"
+        );
         let attempt = start(cfg.clone(), cancelled);
         tokio::pin!(attempt);
-        let result = tokio::select! {
-            biased;
-            _ = &mut shutdown => {
-                let _ = stop.send(());
-                return attempt.await;
+        let (ready_tx, mut ready_rx) = watch::channel(false);
+        let _ready_probe = super::AbortOnDrop(tokio::spawn(ready_probe(cfg.clone(), ready_tx)));
+        let mut reached_ready = false;
+        let mut watch_ready = true;
+        // Pinned outside the select loop: recreating it on every tick
+        // would reset its quiet-window timer and a link loss would
+        // never register as stable. Scoped so the link borrow ends
+        // before the retry logic below.
+        let result = {
+            let link_down = stable(&mut link, false, Duration::from_millis(1500));
+            tokio::pin!(link_down);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown => {
+                        let _ = stop.send(());
+                        return attempt.await;
+                    }
+                    _ = &mut link_down => {
+                        let _ = stop.send(());
+                        let _ = attempt.await;
+                        // The link may already be back by the time shutdown
+                        // finishes. Still wait for the full quiet window
+                        // before starting again.
+                        lost = true;
+                        break None;
+                    }
+                    result = &mut attempt => break Some(result),
+                    changed = ready_rx.changed(), if watch_ready && !reached_ready => {
+                        match changed {
+                            Ok(()) if *ready_rx.borrow() => {
+                                reached_ready = true;
+                                intent_started = None;
+                                status::set_phase(status::Phase::Connected);
+                                tracing::info!(
+                                    stage = "ready",
+                                    retry = retries,
+                                    elapsed_ms = started.elapsed().as_millis() as u64,
+                                    intent_elapsed_ms = intent_start.elapsed().as_millis() as u64,
+                                    "connect stage"
+                                );
+                            }
+                            Ok(()) => {}
+                            Err(_) => watch_ready = false,
+                        }
+                    }
+                    _ = sleep(Duration::from_secs(1)) => {
+                        if super::pause::is_paused() {
+                            // Pause is the user's choice to go direct with
+                            // a warm engine; it must not eat the deadline.
+                            if let Some(started) = intent_started.as_mut() {
+                                *started += Duration::from_secs(1);
+                            }
+                        } else if !reached_ready
+                            && intent_started
+                                .is_some_and(|t| t.elapsed() >= CONNECT_INTENT_DEADLINE)
+                        {
+                            tracing::warn!(
+                                stage = "intent_deadline",
+                                retry = retries,
+                                phase = status::current_phase().as_str(),
+                                elapsed_ms = started.elapsed().as_millis() as u64,
+                                intent_elapsed_ms = intent_start.elapsed().as_millis() as u64,
+                                "connect intent deadline exceeded; surfacing the failure"
+                            );
+                            let _ = stop.send(());
+                            let _ = attempt.await;
+                            anyhow::bail!(
+                                "connection did not become ready within {}s (phase: {}); \
+                                 check the log stages above for where it stalled, then try again",
+                                CONNECT_INTENT_DEADLINE.as_secs(),
+                                status::current_phase().as_str()
+                            );
+                        }
+                    }
+                }
             }
-            _ = stable(&mut link, false, Duration::from_millis(1500)) => {
-                let _ = stop.send(());
-                let _ = attempt.await;
-                // The link may already be back by the time shutdown finishes.
-                // Still wait for the full quiet window before starting again.
-                lost = true;
-                continue;
-            }
-            result = &mut attempt => result,
         };
+        if lost {
+            continue;
+        }
+        let Some(result) = result else { continue };
         if !*link.borrow() {
             continue;
         }
-        // Bounded crash recovery: an engine that ran healthily and then
-        // died (sidecar crash, network stack reset, sleep/wake) is
-        // restarted with backoff instead of leaving the user disconnected
-        // with no warning. Quick startup failures (bad config, missing
-        // sidecar) are not retried outside network recovery, and three
-        // consecutive failures always surface the real error — no restart
-        // loops, no silent direct traffic while retrying (the SOCKS port
-        // is held and rejects, TUN stays parked/fail-closed).
-        if started.elapsed() > Duration::from_secs(240) {
+        // Bounded crash recovery: an engine that reached ready and
+        // then died (sidecar crash, network stack reset, sleep/wake)
+        // is restarted with backoff instead of leaving the user
+        // disconnected with no warning. A never-ready attempt never
+        // resets the budget, however long it ran, and three
+        // consecutive failures always surface the real error — no
+        // restart loops, no silent direct traffic while retrying
+        // (the SOCKS port is held and rejects, TUN stays
+        // parked/fail-closed).
+        let ran = started.elapsed();
+        if reset_retries(reached_ready, ran) {
             retries = 0;
             recovering = false;
         }
-        let Some(delay) = retry_delay(recovering, started.elapsed(), retries) else {
+        let intent_elapsed = intent_started.map_or(Duration::ZERO, |t| t.elapsed());
+        let Some(delay) = retry_delay(recovering, ran, retries, reached_ready, intent_elapsed)
+        else {
+            tracing::warn!(
+                stage = "attempt_failed_final",
+                retry = retries,
+                reached_ready,
+                elapsed_ms = ran.as_millis() as u64,
+                intent_elapsed_ms = intent_elapsed.as_millis() as u64,
+                "connect stage"
+            );
             return result;
         };
         if let Err(error) = &result {
-            tracing::warn!(%error, retry = retries + 1, "engine attempt failed; restarting with backoff");
+            tracing::warn!(
+                %error,
+                stage = "retry",
+                retry = retries + 1,
+                reached_ready,
+                elapsed_ms = ran.as_millis() as u64,
+                intent_elapsed_ms = intent_elapsed.as_millis() as u64,
+                delay_ms = delay.as_millis() as u64,
+                "engine attempt failed; restarting with backoff"
+            );
         }
+        status::set_phase(status::Phase::Retrying);
         let _state = paused(cfg, "retrying");
         retries += 1;
         tokio::select! {
@@ -552,10 +813,13 @@ mod tests {
         assert!(is_own_tunnel("duru0", "Wintun Userspace Tunnel", "duru0"));
         // Another vendor's Wintun VPN can be the only uplink; do not
         // exclude it just for being Wintun.
-        assert!(!is_own_tunnel("Ethernet 2", "Wintun Userspace Tunnel", "duru0"));
+        assert!(!is_own_tunnel(
+            "Ethernet 2",
+            "Wintun Userspace Tunnel",
+            "duru0"
+        ));
         assert!(!is_own_tunnel("Wi-Fi", "Intel Wi-Fi 6 AX200", "duru0"));
     }
-
 
     /// Build a one-adapter GetAdaptersAddresses fixture at the exact
     /// 64-bit offsets the parser reads.
@@ -598,7 +862,14 @@ mod tests {
     fn windows_adapter_parser_accepts_gatewayless_uplink() {
         // PPPoE/WAN Miniport: up, unicast, no gateway — 0.9.13 read
         // this as offline forever and no core ever started.
-        let buf = adapter_fixture(23, 1, false, true, "Broadband Connection", "WAN Miniport (PPPOE)");
+        let buf = adapter_fixture(
+            23,
+            1,
+            false,
+            true,
+            "Broadband Connection",
+            "WAN Miniport (PPPOE)",
+        );
         assert_eq!(parse_adapters(&buf, "duru0"), Some(true));
         let buf = adapter_fixture(71, 1, true, true, "Wi-Fi", "Intel Wi-Fi 6 AX200");
         assert_eq!(parse_adapters(&buf, "duru0"), Some(true));
@@ -607,20 +878,32 @@ mod tests {
     #[test]
     fn windows_adapter_parser_rejects_loopback_down_and_own_tunnel() {
         assert_eq!(
-            parse_adapters(&adapter_fixture(24, 1, true, true, "Loopback", "Software Loopback"), "duru0"),
+            parse_adapters(
+                &adapter_fixture(24, 1, true, true, "Loopback", "Software Loopback"),
+                "duru0"
+            ),
             Some(false)
         );
         assert_eq!(
-            parse_adapters(&adapter_fixture(71, 2, true, true, "Wi-Fi", "Intel"), "duru0"),
+            parse_adapters(
+                &adapter_fixture(71, 2, true, true, "Wi-Fi", "Intel"),
+                "duru0"
+            ),
             Some(false)
         );
         assert_eq!(
-            parse_adapters(&adapter_fixture(53, 1, true, true, "duru0", "Wintun Userspace Tunnel"), "duru0"),
+            parse_adapters(
+                &adapter_fixture(53, 1, true, true, "duru0", "Wintun Userspace Tunnel"),
+                "duru0"
+            ),
             Some(false)
         );
         // Up but no address at all is not an uplink.
         assert_eq!(
-            parse_adapters(&adapter_fixture(71, 1, false, false, "Wi-Fi", "Intel"), "duru0"),
+            parse_adapters(
+                &adapter_fixture(71, 1, false, false, "Wi-Fi", "Intel"),
+                "duru0"
+            ),
             Some(false)
         );
     }
@@ -640,16 +923,101 @@ mod tests {
 
     #[test]
     fn crash_restart_is_bounded_and_skips_startup_failures() {
+        let zero = Duration::ZERO;
         // Bad config / missing sidecar: fail fast, no loop.
-        assert_eq!(retry_delay(false, Duration::from_secs(2), 0), None);
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(2), 0, false, zero),
+            None
+        );
         // Healthy run then crash: bounded backoff 2s, 4s, 8s, then surface.
-        assert_eq!(retry_delay(false, Duration::from_secs(600), 0), Some(Duration::from_secs(2)));
-        assert_eq!(retry_delay(false, Duration::from_secs(600), 1), Some(Duration::from_secs(4)));
-        assert_eq!(retry_delay(false, Duration::from_secs(600), 2), Some(Duration::from_secs(8)));
-        assert_eq!(retry_delay(false, Duration::from_secs(600), 3), None);
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(600), 0, true, zero),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(600), 1, true, zero),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(600), 2, true, zero),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(600), 3, true, zero),
+            None
+        );
+        // Ready-then-crash quickly is recovery, not a startup failure.
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(10), 0, true, zero),
+            Some(Duration::from_secs(2))
+        );
         // Network recovery keeps its previous quick-retry behaviour.
-        assert_eq!(retry_delay(true, Duration::from_secs(1), 0), Some(Duration::from_secs(2)));
-        assert_eq!(retry_delay(true, Duration::from_secs(1), 3), None);
+        assert_eq!(
+            retry_delay(true, Duration::from_secs(1), 0, false, zero),
+            Some(Duration::from_secs(2))
+        );
+        assert_eq!(
+            retry_delay(true, Duration::from_secs(1), 3, false, zero),
+            None
+        );
+    }
+
+    #[test]
+    fn never_ready_attempts_never_reset_the_retry_budget() {
+        // The 0.9.14 TUN hang: a never-ready attempt that merely ran
+        // long (Lantern 900s budget, Smart+TUN re-bootstrap) reset the
+        // counter on duration alone and retried forever.
+        assert!(!reset_retries(false, Duration::from_secs(900)));
+        assert!(!reset_retries(true, Duration::from_secs(240)));
+        assert!(reset_retries(true, Duration::from_secs(241)));
+        // Never-ready retries stay capped however long each attempt ran.
+        assert_eq!(
+            retry_delay(
+                false,
+                Duration::from_secs(300),
+                2,
+                false,
+                Duration::from_secs(500)
+            ),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(
+            retry_delay(
+                false,
+                Duration::from_secs(900),
+                3,
+                false,
+                Duration::from_secs(500)
+            ),
+            None
+        );
+        // And the whole never-ready intent is deadline-capped.
+        assert_eq!(
+            retry_delay(
+                false,
+                Duration::from_secs(900),
+                0,
+                false,
+                CONNECT_INTENT_DEADLINE
+            ),
+            None
+        );
+        assert_eq!(
+            retry_delay(
+                true,
+                Duration::from_secs(30),
+                0,
+                false,
+                CONNECT_INTENT_DEADLINE
+            ),
+            None
+        );
+        // Reaching ready clears the intent clock, so crash recovery
+        // after a long healthy session is not deadline-blocked.
+        assert_eq!(
+            retry_delay(false, Duration::from_secs(3600), 0, true, Duration::ZERO),
+            Some(Duration::from_secs(2))
+        );
     }
 
     #[tokio::test]

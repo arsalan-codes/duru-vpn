@@ -106,9 +106,104 @@ pub fn interfaces() -> Option<serde_json::Value> {
 
 // ---------------------------------------------------------------------------
 // Windows: netstat for streams, Get-NetAdapterStatistics for counters.
-// Both are spawned at most a few times per second (cached); parsing is pure
-// and unit-tested on every platform.
+// Spawning PowerShell/netstat on the UI poll path stalled `get_state`
+// (each spawn bounded at 8s, cache TTL shorter than the 1.2s poll), so
+// both samples now use a 10s stale-while-revalidate cache: polls always
+// return immediately (stale value, or `None` before the first sample)
+// and at most one background refresh per cache runs at a time.
+// Parsing and the cache decision are pure and unit-tested everywhere.
 // ---------------------------------------------------------------------------
+
+/// How long a Windows sample stays fresh. Well above the 1.2s UI poll,
+/// so steady-state polling spawns nothing.
+#[cfg(any(windows, test))]
+const WINDOWS_SAMPLE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+enum SwrDecision {
+    /// Fresh enough; serve as-is.
+    ServeFresh,
+    /// Stale but present; serve now, refresh in the background.
+    ServeStaleAndRefresh,
+    /// Stale but a refresh is already running; serve now only.
+    ServeStale,
+    /// Nothing cached yet; start a background fetch, serve `None`.
+    FetchInBackground,
+    /// Nothing cached and a fetch is already running; serve `None`.
+    WaitForFetch,
+}
+
+#[cfg(any(windows, test))]
+fn swr_decision(
+    age: Option<std::time::Duration>,
+    refreshing: bool,
+    ttl: std::time::Duration,
+) -> SwrDecision {
+    match age {
+        Some(age) if age < ttl => SwrDecision::ServeFresh,
+        Some(_) if refreshing => SwrDecision::ServeStale,
+        Some(_) => SwrDecision::ServeStaleAndRefresh,
+        None if refreshing => SwrDecision::WaitForFetch,
+        None => SwrDecision::FetchInBackground,
+    }
+}
+
+/// One stale-while-revalidate slot. `attempted_at` (not just the value
+/// timestamp) drives the TTL so a failing spawn is also retried at most
+/// once per TTL instead of on every poll.
+#[cfg(windows)]
+struct SwrSlot<T> {
+    value: Option<T>,
+    attempted_at: Option<std::time::Instant>,
+    refreshing: bool,
+}
+
+#[cfg(windows)]
+impl<T> SwrSlot<T> {
+    const fn new() -> Self {
+        Self { value: None, attempted_at: None, refreshing: false }
+    }
+}
+
+/// Serve `slot` without ever blocking on `fetch`: a stale/missing value
+/// starts a single-flight background refresh and returns immediately.
+#[cfg(windows)]
+fn swr<T, F>(slot: &'static std::sync::Mutex<SwrSlot<T>>, fetch: F) -> Option<T>
+where
+    T: Clone + Send + 'static,
+    F: FnOnce() -> Option<T> + Send + 'static,
+{
+    let (decision, cached) = {
+        let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+        let age = guard.attempted_at.map(|at| at.elapsed());
+        let decision = swr_decision(age, guard.refreshing, WINDOWS_SAMPLE_TTL);
+        if matches!(
+            decision,
+            SwrDecision::ServeStaleAndRefresh | SwrDecision::FetchInBackground
+        ) {
+            guard.refreshing = true;
+            guard.attempted_at = Some(std::time::Instant::now());
+        }
+        let cached = guard.value.clone();
+        (decision, cached)
+    };
+    if matches!(
+        decision,
+        SwrDecision::ServeStaleAndRefresh | SwrDecision::FetchInBackground
+    ) {
+        std::thread::spawn(move || {
+            let fresh = fetch();
+            let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+            guard.refreshing = false;
+            guard.attempted_at = Some(std::time::Instant::now());
+            if fresh.is_some() {
+                guard.value = fresh;
+            }
+        });
+    }
+    cached
+}
 
 #[cfg(any(windows, test))]
 fn parse_netstat(raw: &str, port: u16) -> Vec<String> {
@@ -234,45 +329,35 @@ fn run_hidden(program: &str, args: &[&str]) -> Option<String> {
 #[cfg(windows)]
 pub fn streams(port: u16) -> Option<Vec<String>> {
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, u16, Vec<String>)>> = Mutex::new(None);
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((at, cached_port, list)) = cache.as_ref() {
-            if *cached_port == port && at.elapsed() < Duration::from_millis(500) {
-                return Some(list.clone());
-            }
+    static CACHE: Mutex<SwrSlot<(u16, Vec<String>)>> = Mutex::new(SwrSlot::new());
+    // A sample for a different SOCKS port is not stale data, it is wrong
+    // data: drop it and let the background refresh repopulate.
+    {
+        let mut guard = CACHE.lock().unwrap_or_else(|err| err.into_inner());
+        if guard.value.as_ref().is_some_and(|(cached, _)| *cached != port) {
+            guard.value = None;
+            guard.attempted_at = None;
         }
     }
-    let raw = run_hidden("netstat", &["-ano", "-p", "TCP"])?;
-    let list = parse_netstat(&raw, port);
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some((Instant::now(), port, list.clone()));
-    }
-    Some(list)
+    swr(&CACHE, move || {
+        let raw = run_hidden("netstat", &["-ano", "-p", "TCP"])?;
+        Some((port, parse_netstat(&raw, port)))
+    })
+    .map(|(_, list)| list)
 }
 
 #[cfg(windows)]
 pub fn interfaces() -> Option<serde_json::Value> {
     use std::sync::Mutex;
-    use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, serde_json::Value)>> = Mutex::new(None);
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((at, value)) = cache.as_ref() {
-            if at.elapsed() < Duration::from_millis(700) {
-                return Some(value.clone());
-            }
-        }
-    }
+    static CACHE: Mutex<SwrSlot<serde_json::Value>> = Mutex::new(SwrSlot::new());
     const SCRIPT: &str = "$stats=@(Get-NetAdapterStatistics | Select-Object Name,ReceivedBytes,SentBytes,ReceivedUnicastPackets,ReceivedMulticastPackets,SentUnicastPackets,SentMulticastPackets,ReceivedDiscardedPackets,OutboundDiscardedPackets); $primary=(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric,InterfaceMetric | Select-Object -First 1).InterfaceAlias; [pscustomobject]@{primary=$primary;stats=$stats} | ConvertTo-Json -Compress -Depth 3";
-    let raw = run_hidden(
-        "powershell",
-        &["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
-    )?;
-    let value = parse_windows_interfaces(&raw)?;
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some((Instant::now(), value.clone()));
-    }
-    Some(value)
+    swr(&CACHE, move || {
+        let raw = run_hidden(
+            "powershell",
+            &["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
+        )?;
+        parse_windows_interfaces(&raw)
+    })
 }
 
 // DNS echoes from Cloudflare via the configured SOCKS UDP relay. No direct fallback.
@@ -390,6 +475,30 @@ mod tests {
 #[cfg(test)]
 mod windows_parse_tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn swr_never_blocks_and_refreshes_single_flight() {
+        let ttl = WINDOWS_SAMPLE_TTL;
+        assert_eq!(ttl, Duration::from_secs(10));
+        // Nothing cached: fetch in background, serve None meanwhile.
+        assert_eq!(swr_decision(None, false, ttl), SwrDecision::FetchInBackground);
+        assert_eq!(swr_decision(None, true, ttl), SwrDecision::WaitForFetch);
+        // Fresh (younger than the 1.2s UI poll and the TTL): no spawn.
+        assert_eq!(
+            swr_decision(Some(Duration::from_millis(1200)), false, ttl),
+            SwrDecision::ServeFresh
+        );
+        // Stale: serve immediately and refresh once.
+        assert_eq!(
+            swr_decision(Some(Duration::from_secs(11)), false, ttl),
+            SwrDecision::ServeStaleAndRefresh
+        );
+        assert_eq!(
+            swr_decision(Some(Duration::from_secs(11)), true, ttl),
+            SwrDecision::ServeStale
+        );
+    }
 
     #[test]
     fn netstat_counts_only_established_local_proxy_streams() {

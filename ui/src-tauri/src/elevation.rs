@@ -211,7 +211,15 @@ fn relaunch_elevated_inner(config: &std::path::Path) -> ElevateOutcome {
     info.lpParameters = params_w.as_ptr();
     info.lpDirectory = cwd_w.as_ptr();
     info.nShow = SW_SHOWNORMAL;
+    // Stage timing: the UAC prompt itself dominates this call, and a
+    // slow handoff used to be indistinguishable from a TUN hang.
+    let shell_started = std::time::Instant::now();
     let ok = unsafe { ShellExecuteExW(&mut info) };
+    tracing::info!(
+        shell_execute_ms = shell_started.elapsed().as_millis() as u64,
+        ok = ok != 0,
+        "UAC elevation ShellExecuteExW returned"
+    );
     if ok == 0 {
         let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
         // ERROR_CANCELLED: the user declined the UAC prompt.
@@ -221,10 +229,18 @@ fn relaunch_elevated_inner(config: &std::path::Path) -> ElevateOutcome {
         return ElevateOutcome::Failed("admin_launch_failed".to_owned());
     }
     // Give the child a moment: if it dies immediately (bad handoff),
-    // stay alive and report instead of exiting into nothing.
+    // stay alive and report instead of exiting into nothing. 200ms is
+    // enough to catch an instant crash without adding a visible stall
+    // to every TUN connect.
     if !info.hProcess.is_null() {
-        let waited = unsafe { WaitForSingleObject(info.hProcess, 800) };
+        let wait_started = std::time::Instant::now();
+        let waited = unsafe { WaitForSingleObject(info.hProcess, 200) };
         unsafe { windows_sys::Win32::Foundation::CloseHandle(info.hProcess) };
+        tracing::info!(
+            child_wait_ms = wait_started.elapsed().as_millis() as u64,
+            child_exited = waited == 0,
+            "UAC elevation child handoff wait finished"
+        );
         if waited == 0 {
             return ElevateOutcome::Failed("admin_launch_failed".to_owned());
         }

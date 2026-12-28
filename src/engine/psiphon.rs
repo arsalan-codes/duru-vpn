@@ -16,7 +16,7 @@ use tracing::info;
 
 use crate::config::Config;
 
-use super::sidecar::{ChildProcess, wait_for_socks};
+use super::sidecar::ChildProcess;
 use super::status::{self, Snapshot, TunStatus};
 use super::{AbortOnDrop, runtime, tun, unix_now};
 
@@ -46,6 +46,63 @@ fn startup_timeout(name: &str) -> Duration {
     }
 }
 
+/// No core output (and no SOCKS greeting) for this long during startup
+/// means the attempt is stalled, not slow: fail it with a clear reason
+/// so the connectivity/Auto layer can fall back instead of burning the
+/// whole startup budget. Lantern gets a longer leash because a single
+/// kindling request may legitimately run silent for up to 360s (see
+/// [`LANTERN_STARTUP_TIMEOUT`]); 420s still cuts a truly stuck first
+/// run well before the 900s budget.
+fn stall_timeout(name: &str) -> Duration {
+    match name {
+        "lantern" => Duration::from_secs(420),
+        _ => Duration::from_secs(120),
+    }
+}
+
+/// Last sign of life from a starting core: any stdout/stderr line, or
+/// the first successful SOCKS greeting.
+pub(super) type Progress = Arc<std::sync::Mutex<std::time::Instant>>;
+
+fn bump(progress: &Progress) {
+    *progress.lock().unwrap() = std::time::Instant::now();
+}
+
+/// Resolves when no progress has been recorded for `stall`. Re-arms
+/// whenever the core shows a sign of life.
+async fn stall_watchdog(progress: Progress, stall: Duration) {
+    loop {
+        let last = *progress.lock().unwrap();
+        let remaining = stall.saturating_sub(last.elapsed());
+        if remaining.is_zero() {
+            return;
+        }
+        tokio::time::sleep(remaining).await;
+        if *progress.lock().unwrap() <= last {
+            return;
+        }
+    }
+}
+
+/// One SOCKS5 greeting attempt against a core's private port.
+/// `pub(super)` so Aether's wait (aether.rs, still gated on its
+/// "socks5 listening on …" stdout line via sidecar::wait_for_socks)
+/// can adopt the same greeting-OR-flag readiness.
+pub(super) async fn socks_greeting(target: std::net::SocketAddr) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let check = async {
+        let mut stream = tokio::net::TcpStream::connect(target).await?;
+        stream.write_all(&[5, 1, 0]).await?;
+        let mut response = [0; 2];
+        stream.read_exact(&mut response).await?;
+        Ok::<_, std::io::Error>(response == [5, 0])
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), check).await,
+        Ok(Ok(true))
+    )
+}
+
 /// Make one line of core output safe to log and show: strip control
 /// characters, cap the length, and redact anything that looks like a
 /// credential. Returns None for empty lines.
@@ -73,14 +130,29 @@ fn sanitize_core_line(line: &str) -> Option<String> {
 
 /// Drain a core output stream into the Duru log (bounded) and remember the
 /// last meaningful line so startup errors can quote the real cause.
+/// Progress-free variant for the TUN front-end's own core output
+/// (tun.rs, Windows); supervise uses the progress variant below.
+#[allow(dead_code)]
 pub(super) async fn capture_core_output(
     stream: impl tokio::io::AsyncRead + Unpin,
     name: &'static str,
     last_line: Arc<std::sync::Mutex<Option<String>>>,
 ) {
+    capture_core_output_progress(stream, name, last_line, None).await
+}
+
+async fn capture_core_output_progress(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    name: &'static str,
+    last_line: Arc<std::sync::Mutex<Option<String>>>,
+    progress: Option<Progress>,
+) {
     let mut lines = BufReader::new(stream).lines();
     let mut logged = 0usize;
     while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(progress) = &progress {
+            bump(progress);
+        }
         let Some(line) = sanitize_core_line(&line) else {
             continue;
         };
@@ -326,9 +398,14 @@ pub(super) fn find_binary(cfg: &Config) -> Result<PathBuf> {
         .context("Psiphon sidecar not found. Run packaging/psiphon/build-engine.sh host or use the bundled app")
 }
 
-async fn read_tunnels(stdout: impl tokio::io::AsyncRead + Unpin, online: Arc<AtomicBool>) {
+async fn read_tunnels(
+    stdout: impl tokio::io::AsyncRead + Unpin,
+    online: Arc<AtomicBool>,
+    progress: Progress,
+) {
     let mut notices = BufReader::new(stdout).lines();
     while let Ok(Some(line)) = notices.next_line().await {
+        bump(&progress);
         if let Some(count) = line
             .strip_prefix("tunnels ")
             .and_then(|line| line.parse::<u32>().ok())
@@ -369,6 +446,85 @@ pub(super) enum Monitor {
     Proton(String),
 }
 
+/// Startup readiness for a supervised core. Readiness used to be gated
+/// solely on stdout strings ("tunnels N" for Psiphon/Proton), so a core
+/// whose SOCKS port already worked was ignored until the startup budget
+/// burned. Now the stdout flag is OR-ed with live SOCKS probes:
+///
+/// * proxy cores (xray/sing-box/subscription): greeting, then the exit
+///   check (with one retry) as before;
+/// * Lantern: greeting, then the exit check retried for up to
+///   [`LANTERN_TUNNEL_CHECK_TIMEOUT`] as before;
+/// * Psiphon/Proton: flag + greeting (the old fast path), OR greeting +
+///   a successful exit check through the tunnel — the greeting alone is
+///   not enough there, because their SOCKS listener can accept before
+///   any tunnel is up.
+///
+/// All probes go through the core's private SOCKS port, never direct
+/// and never through the TUN front-end, so readiness stays honest in
+/// TUN mode. The first successful greeting counts as progress for the
+/// stall watchdog.
+async fn wait_ready(
+    name: &str,
+    internal: std::net::SocketAddr,
+    online: &AtomicBool,
+    progress: &Progress,
+) -> Result<()> {
+    let mut greeted = false;
+    let greeting = async |greeted: &mut bool| {
+        if socks_greeting(internal).await {
+            if !*greeted {
+                *greeted = true;
+                bump(progress);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if name == "lantern" || matches!(name, "xray" | "sing-box" | "subscription") {
+        while !greeting(&mut greeted).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if name == "lantern" {
+            // SOCKS is open but Smart Location may need a while to
+            // carry traffic; retry the probe instead of discarding a
+            // healthy core. The outer startup deadline still applies.
+            let deadline = tokio::time::Instant::now() + LANTERN_TUNNEL_CHECK_TIMEOUT;
+            loop {
+                match super::proxy::check_tunnel(internal).await {
+                    Ok(()) => break,
+                    Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
+                    Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+                }
+            }
+        } else {
+            super::proxy::check_tunnel_retry(internal).await?;
+        }
+        return Ok(());
+    }
+    // Psiphon/Proton.
+    let mut last_tunnel_check: Option<std::time::Instant> = None;
+    loop {
+        if greeting(&mut greeted).await {
+            if online.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let due = last_tunnel_check
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
+            if due {
+                last_tunnel_check = Some(std::time::Instant::now());
+                if super::proxy::check_tunnel(internal).await.is_ok() {
+                    online.store(true, Ordering::Release);
+                    info!("{name} tunnel verified through SOCKS before its stdout notice");
+                    return Ok(());
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// Supervise a sidecar core. The core itself listens on `internal`
 /// (private loopback); once it is verified, this binds the public SOCKS
 /// port with the Pause-aware front relay ([`super::pause::serve_front`])
@@ -385,6 +541,7 @@ pub(super) async fn supervise(
 ) -> Result<()> {
     let started = std::time::Instant::now();
     let name = cfg.engine.backend.as_str();
+    status::set_phase(status::Phase::Bootstrapping);
     let listen = cfg.socks.listen;
     command
         .stdin(Stdio::piped())
@@ -417,18 +574,21 @@ pub(super) async fn supervise(
     // bootstrap failure surfaced as a bare exit code. Capture it (bounded
     // and redacted) and keep the last line for the final error message.
     let last_core_line = Arc::new(std::sync::Mutex::new(None));
+    let progress: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     let reader_online = online.clone();
     let stdout_line = last_core_line.clone();
+    let stdout_progress = progress.clone();
     let _reader = AbortOnDrop(tokio::spawn(async move {
         if proxy {
-            capture_core_output(stdout, name, stdout_line).await;
+            capture_core_output_progress(stdout, name, stdout_line, Some(stdout_progress)).await;
         } else {
-            read_tunnels(stdout, reader_online).await;
+            read_tunnels(stdout, reader_online, stdout_progress).await;
         }
     }));
     let stderr_line = last_core_line.clone();
+    let stderr_progress = progress.clone();
     let _errors = AbortOnDrop(tokio::spawn(async move {
-        capture_core_output(stderr, name, stderr_line).await;
+        capture_core_output_progress(stderr, name, stderr_line, Some(stderr_progress)).await;
     }));
     let _status = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
         publish(
@@ -454,23 +614,7 @@ pub(super) async fn supervise(
                 .await
                 .context("could not send the provider profile to provider")?;
             drop(stdin);
-            wait_for_socks(internal, &online).await;
-            if name == "lantern" {
-                // SOCKS is open but Smart Location may need a while to
-                // carry traffic; retry the probe instead of discarding a
-                // healthy core. The outer startup deadline still applies.
-                let deadline = tokio::time::Instant::now() + LANTERN_TUNNEL_CHECK_TIMEOUT;
-                loop {
-                    match super::proxy::check_tunnel(internal).await {
-                        Ok(()) => break,
-                        Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
-                        Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
-                    }
-                }
-            } else if proxy {
-                super::proxy::check_tunnel(internal).await?;
-            }
-            Ok::<_, anyhow::Error>(())
+            wait_ready(name, internal, &online, &progress).await
         };
         tokio::select! {
             biased;
@@ -478,6 +622,11 @@ pub(super) async fn supervise(
             status = child.wait() => bail!(
                 "{name} stopped during startup ({}){}",
                 status?,
+                core_detail(&last_core_line)
+            ),
+            _ = stall_watchdog(progress.clone(), stall_timeout(name)) => bail!(
+                "{name} made no progress for {}s during startup (no core output and no SOCKS greeting); giving up this attempt{}",
+                stall_timeout(name).as_secs(),
                 core_detail(&last_core_line)
             ),
             result = tokio::time::timeout(startup_timeout(name), startup) => {
@@ -499,6 +648,12 @@ pub(super) async fn supervise(
                 }
             }
         }
+        info!(
+            stage = "core_ready",
+            backend = name,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
         // Core verified on its private port; now own the public SOCKS
         // port with the Pause front relay (direct while paused, engine
         // while resumed), before TUN forwards into it.
@@ -511,6 +666,8 @@ pub(super) async fn supervise(
             super::pause::receiver(),
         )));
         if cfg.tun.enabled {
+            status::set_phase(status::Phase::InstallingTun);
+            let tun_started = std::time::Instant::now();
             tokio::select! {
                 biased;
                 _ = &mut shutdown => return Ok(()),
@@ -521,11 +678,23 @@ pub(super) async fn supervise(
                 ),
                 started = pausable_tun.start_initial() => started?,
             }
+            info!(
+                stage = "tun_start",
+                backend = name,
+                elapsed_ms = tun_started.elapsed().as_millis() as u64,
+                "connect stage"
+            );
         }
         if let Some(Monitor::Proton(peer)) = &monitor {
             super::proton::observe(&cfg, peer, Some(started.elapsed()));
         }
         ready.store(true, Ordering::Release);
+        info!(
+            stage = "ready",
+            backend = name,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
         info!("{name} SOCKS proxy ready on {listen}");
         tokio::select! {
             biased;
@@ -589,6 +758,12 @@ async fn publish(
             pid: std::process::id(),
             running: true,
             state: if ready { "ready" } else { "bootstrapping" }.to_owned(),
+            phase: status::derive_phase(
+                ready,
+                cfg.tun.enabled,
+                active,
+                status::current_phase(),
+            ),
             started_at,
             updated_at: unix_now(),
             // Lantern's first run can bootstrap for minutes with no SOCKS
@@ -653,6 +828,129 @@ mod tests {
     }
 
     #[test]
+    fn stall_watchdog_leashes_are_bounded() {
+        assert_eq!(stall_timeout("psiphon"), Duration::from_secs(120));
+        assert_eq!(stall_timeout("proton"), Duration::from_secs(120));
+        // Above one silent kindling request (360s), below the budget.
+        assert!(stall_timeout("lantern") > Duration::from_secs(360));
+        assert!(stall_timeout("lantern") < startup_timeout("lantern"));
+        assert!(stall_timeout("psiphon") < startup_timeout("psiphon"));
+    }
+
+    #[tokio::test]
+    async fn stall_watchdog_fires_only_without_progress() {
+        let stale: Progress = Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now() - Duration::from_secs(10),
+        ));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            stall_watchdog(stale, Duration::from_millis(50)),
+        )
+        .await
+        .expect("watchdog must fire when progress is stale");
+        let live: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let bumper = {
+            let live = live.clone();
+            tokio::spawn(async move {
+                for _ in 0..10 {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    bump(&live);
+                }
+            })
+        };
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                stall_watchdog(live, Duration::from_millis(80)),
+            )
+            .await
+            .is_err(),
+            "watchdog must re-arm while the core shows progress"
+        );
+        bumper.abort();
+    }
+
+    /// Fake core SOCKS port: answers the greeting and, when `tunnel`
+    /// is set, a CONNECT to example.com with an HTTP reply (what
+    /// check_tunnel needs). With `tunnel` unset it only greets.
+    async fn fake_socks(tunnel: bool) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut hello = [0u8; 3];
+                    if stream.read_exact(&mut hello).await.is_err() {
+                        return;
+                    }
+                    if stream.write_all(&[5, 0]).await.is_err() || !tunnel {
+                        return;
+                    }
+                    // CONNECT example.com:80 (domain form).
+                    let mut request = [0u8; 18];
+                    if stream.read_exact(&mut request).await.is_err() {
+                        return;
+                    }
+                    if stream
+                        .write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let mut buffer = [0u8; 256];
+                    let _ = stream.read(&mut buffer).await;
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                });
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn psiphon_ready_via_greeting_and_tunnel_without_stdout_notice() {
+        let addr = fake_socks(true).await;
+        let online = AtomicBool::new(false);
+        let progress: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_ready("psiphon", addr, &online, &progress),
+        )
+        .await
+        .expect("working SOCKS must not wait for the stdout notice")
+        .unwrap();
+        assert!(online.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn psiphon_greeting_alone_is_not_ready_without_flag_or_tunnel() {
+        let addr = fake_socks(false).await;
+        let online = AtomicBool::new(false);
+        let progress: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(800),
+                wait_ready("psiphon", addr, &online, &progress),
+            )
+            .await
+            .is_err(),
+            "greeting without flag or tunnel must keep waiting"
+        );
+        // The stdout flag plus greeting is the old fast path.
+        online.store(true, Ordering::Release);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            wait_ready("psiphon", addr, &online, &progress),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    #[test]
     fn core_lines_are_sanitized_capped_and_redacted() {
         assert_eq!(
             sanitize_core_line("  \u{1b}[31mhello\u{7}  ").as_deref(),
@@ -700,7 +998,8 @@ mod tests {
     async fn ignores_unrecognized_notices_and_clears_state_on_eof() {
         let (reader, mut writer) = tokio::io::duplex(64);
         let online = Arc::new(AtomicBool::new(false));
-        let consumer = tokio::spawn(read_tunnels(reader, online.clone()));
+        let progress: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let consumer = tokio::spawn(read_tunnels(reader, online.clone(), progress));
         writer.write_all(b"tunnels 1\n").await.unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while !online.load(Ordering::Acquire) {

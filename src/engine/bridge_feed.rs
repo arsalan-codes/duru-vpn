@@ -75,6 +75,10 @@ pub struct FeedSummary {
 
 fn http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        // Never inherit HTTP(S)_PROXY from the environment: the feed is
+        // fetched before any tunnel exists, and a stale system proxy
+        // (possibly our own previous local proxy) must not black-hole it.
+        .no_proxy()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(Duration::from_secs(6))
         .user_agent(format!("DuruVPN/{}", env!("CARGO_PKG_VERSION")))

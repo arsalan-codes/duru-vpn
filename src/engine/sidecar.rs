@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -125,7 +125,14 @@ impl Drop for ChildProcess {
 }
 
 pub(super) async fn wait_for_socks(target: SocketAddr, listening: &AtomicBool) {
-    while !listening.load(Ordering::Acquire) || !socks_greeting(target).await {
+    // A live SOCKS greeting is sufficient on its own: gating on the core's
+    // stdout "listening" line meant a working port was ignored until the
+    // full startup budget burned if log wording/buffering differed.
+    loop {
+        if socks_greeting(target).await {
+            return;
+        }
+        let _ = listening;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

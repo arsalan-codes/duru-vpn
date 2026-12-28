@@ -755,16 +755,16 @@ pub async fn report_with(cfg: &Config, probe: bool, update: bool) -> Result<Brid
         super::bridge_feed::update(cfg, &mut state, true).await?;
     }
     if probe {
-        if linux_tun_running(cfg) {
-            bail!("stop the Linux TUN connection before measuring bridge routes");
+        if tun_running(cfg) {
+            bail!("stop the system tunnel connection before measuring bridge routes");
         }
         let cands = candidates(cfg, &state);
         if !cands.is_empty() {
             let mut progress =
                 |_: usize, _: usize, _: &str, _: &ProbeRecord| {};
             probe_many(cfg, &cands, &mut state, &mut progress).await;
-            if linux_tun_running(cfg) {
-                bail!("discarded the bridge measurements because Linux TUN started during the test");
+            if tun_running(cfg) {
+                bail!("discarded the bridge measurements because the system tunnel started during the test");
             }
             state.monitor_at = unix_now();
             state.save(cfg)?;
@@ -911,20 +911,73 @@ fn failed(error: String) -> ProbeRecord {
 }
 
 /// Managed transports need access to the candidate bridge's actual network
-/// path. Linux TUN can route a test through the current tunnel or block the
+/// path. A running system tunnel (Linux TUN or the Windows sing-box
+/// front-end) can route a test through the current tunnel or block the
 /// helper entirely, neither of which measures the candidate's real route.
-pub(crate) fn linux_tun_running(cfg: &Config) -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
+/// Detection reads the engine status snapshot: TUN active, the snapshot
+/// fresh (the writer republishes at least every 60s, so a stale file is
+/// a dead engine whose pid may have been reused), and the engine pid
+/// still alive.
+pub(crate) fn tun_running(cfg: &Config) -> bool {
     std::fs::read(&cfg.status.path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<super::status::Snapshot>(&bytes).ok())
-        .is_some_and(|snapshot| {
-            snapshot.tun.active
-                && snapshot.pid > 0
-                && std::path::Path::new(&format!("/proc/{}", snapshot.pid)).is_dir()
-        })
+        .is_some_and(|snapshot| snapshot_tun_running(&snapshot, unix_now(), pid_alive))
+}
+
+/// Backwards-compatible name for existing callers (bridge monitor);
+/// the guard now covers the Windows system tunnel as well.
+pub(crate) fn linux_tun_running(cfg: &Config) -> bool {
+    tun_running(cfg)
+}
+
+fn snapshot_tun_running(
+    snapshot: &super::status::Snapshot,
+    now: u64,
+    pid_alive: impl Fn(u32) -> bool,
+) -> bool {
+    snapshot.running
+        && snapshot.tun.active
+        && snapshot.pid > 0
+        && now.saturating_sub(snapshot.updated_at) <= 180
+        && pid_alive(snapshot.pid)
+}
+
+#[cfg(target_os = "linux")]
+fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).is_dir()
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use std::ffi::c_void;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const STILL_ACTIVE: u32 = 259;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GetLastError() -> u32;
+    }
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            // The TUN engine runs elevated; a non-elevated probe may be
+            // denied a handle to a live engine. Denied means it exists.
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut exit_code = 0u32;
+        let alive = GetExitCodeProcess(process, &mut exit_code) != 0 && exit_code == STILL_ACTIVE;
+        CloseHandle(process);
+        alive
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn pid_alive(_pid: u32) -> bool {
+    false
 }
 
 /// Probe one candidate with an isolated Tor client: measure bootstrap
@@ -1228,6 +1281,32 @@ mod tests {
             bypass_cidrs(&lines),
             vec!["192.0.2.10/32".to_owned(), "192.0.2.30/32".to_owned()]
         );
+    }
+
+    #[test]
+    fn tun_probe_suppression_needs_fresh_snapshot_and_live_pid() {
+        let snapshot = |updated_at: u64, active: bool| {
+            serde_json::from_value::<crate::engine::status::Snapshot>(serde_json::json!({
+                "version": "test", "pid": 4242, "running": true, "state": "ready",
+                "started_at": 0, "updated_at": updated_at, "bootstrap_fraction": 1.0,
+                "bootstrap_ready": true, "blocked": false, "mode": "optimistic",
+                "lanes": 1, "socks": "127.0.0.1:19050",
+                "tun": {"enabled": true, "active": active, "name": "duru0",
+                        "kill_switch": true, "dns": "fakeip"}
+            }))
+            .unwrap()
+        };
+        let alive = |pid: u32| pid == 4242;
+        // Fresh snapshot, TUN active, engine alive: suppress probes
+        // (Linux TUN and the Windows front-end alike).
+        assert!(snapshot_tun_running(&snapshot(1_000, true), 1_060, alive));
+        // TUN not active yet: probes measure the real path.
+        assert!(!snapshot_tun_running(&snapshot(1_000, false), 1_060, alive));
+        // Stale snapshot: dead engine, pid may be reused — do not
+        // suppress forever.
+        assert!(!snapshot_tun_running(&snapshot(1_000, true), 1_000 + 181, alive));
+        // Engine process gone.
+        assert!(!snapshot_tun_running(&snapshot(1_000, true), 1_060, |_| false));
     }
 
     #[test]

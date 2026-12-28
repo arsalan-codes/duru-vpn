@@ -625,8 +625,22 @@ pub(super) async fn check_tunnel(addr: SocketAddr) -> Result<()> {
     check_either(http_check(addr), https_check(addr, ALTERNATE)).await
 }
 
+/// Startup exit check with one retry: a single transient failure (slow
+/// first circuit, filtered origin) must not discard a working core.
+/// Each attempt is capped at 6s, so the worst case stays bounded.
+pub(super) async fn check_tunnel_retry(addr: SocketAddr) -> Result<()> {
+    match check_tunnel(addr).await {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            tracing::warn!(error = %first, "exit check failed; retrying once before discarding the core");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            check_tunnel(addr).await
+        }
+    }
+}
+
 async fn http_check(addr: SocketAddr) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(12), async {
+    tokio::time::timeout(Duration::from_secs(6), async {
         let mut s = tokio::net::TcpStream::connect(addr).await?;
         s.write_all(&[5, 1, 0]).await?;
         let mut hello = [0; 2];
@@ -808,7 +822,43 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
     };
     let count = order.len();
     let mut last = None;
-    for [i, index] in order {
+    for (attempt_no, [i, index]) in order.into_iter().enumerate() {
+        // Cheap DNS/TCP precheck before spawning a core (2s budget,
+        // same check the health rounds use): a dead endpoint fails in
+        // seconds instead of burning the core startup + exit check.
+        // Skipped for chain hops — the endpoint is only reachable
+        // through the carrier, and dialing it direct would both leak
+        // and false-fail. The engine process itself bypasses the TUN
+        // front-end (Windows process rule / Linux mark), so the
+        // precheck measures the real path in TUN mode too. If this is
+        // the last candidate, spawn anyway: the core may resolve or
+        // dial where the precheck could not.
+        if cfg.upstream.is_none() {
+            let precheck = tokio::select! {
+                _ = &mut shutdown => return Ok(()),
+                result = health::precheck(&cfg, &c.feeds[i].nodes[index]) => result,
+            };
+            if let health::Precheck::Failed(reason) = precheck {
+                if attempt_no + 1 < count {
+                    tracing::warn!(
+                        reason = reason.as_str(),
+                        "server endpoint unreachable; skipping to the next candidate"
+                    );
+                    if automatic {
+                        latency::failed(&cfg, &c, [i, index]).await;
+                    }
+                    last = Some(anyhow::anyhow!(
+                        "server endpoint unreachable before start ({})",
+                        reason.as_str()
+                    ));
+                    continue;
+                }
+                tracing::warn!(
+                    reason = reason.as_str(),
+                    "server endpoint precheck failed; trying the core anyway (last candidate)"
+                );
+            }
+        }
         let mut cmd = match command(core(&c.feeds[i].nodes[index])) {
             Ok(cmd) => cmd,
             Err(e) => {

@@ -113,15 +113,24 @@ pub fn run(args: &[OsString]) -> i32 {
         }
     };
     #[cfg(windows)]
-    let _job = job::attach(&child);
-
-    proxy_stdio(&mut child)
+    {
+        let job = job::attach(&child);
+        // Dropping the job kills the whole transport tree; proxy_stdio
+        // does that only if a grandchild keeps the pipes open after the
+        // transport itself has exited.
+        proxy_stdio(&mut child, move || drop(job))
+    }
+    #[cfg(not(windows))]
+    proxy_stdio(&mut child, || {})
 }
 
 /// Pump stdin → child and child stdout/stderr → ours until the child
 /// exits. Closing our stdin kills the child (managed PTs are expected to
 /// exit then; do not rely on the transport honouring it).
-fn proxy_stdio(child: &mut Child) -> i32 {
+/// `kill_tree_extra` tears down anything the child spawned (on Windows,
+/// dropping the kill-on-close Job); it runs only if the output pumps do
+/// not finish promptly after the child exits.
+fn proxy_stdio(child: &mut Child, kill_tree_extra: impl FnOnce()) -> i32 {
     let mut child_stdin = child.stdin.take();
     let mut child_stdout = child.stdout.take();
     let mut child_stderr = child.stderr.take();
@@ -141,15 +150,19 @@ fn proxy_stdio(child: &mut Child) -> i32 {
             }
         }
     }
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let out_done = done_tx.clone();
     let out_thread = std::thread::spawn(move || {
         if let Some(source) = child_stdout.take() {
             pump(source, std::io::stdout().lock());
         }
+        let _ = out_done.send(());
     });
     let err_thread = std::thread::spawn(move || {
         if let Some(source) = child_stderr.take() {
             pump(source, std::io::stderr().lock());
         }
+        let _ = done_tx.send(());
     });
 
     // Forward our stdin on this thread; EOF means the PT manager is done
@@ -206,8 +219,41 @@ fn proxy_stdio(child: &mut Child) -> i32 {
         }
     };
 
-    let _ = out_thread.join();
-    let _ = err_thread.join();
+    // Bounded join: the transport has exited, but a grandchild that
+    // inherited its stdout/stderr pipe would keep a pump blocked on
+    // read forever and hang the launcher (and with it Arti's PT
+    // manager). Give the pumps a short grace to drain to EOF; if they
+    // are still stuck, kill the whole tree (process group on Unix,
+    // Job Object on Windows) and give them one more short grace.
+    // Anything still stuck after that is detached — process exit
+    // closes our side of the pipes.
+    let mut finished = 0;
+    let drain = |finished: &mut usize, budget: std::time::Duration| {
+        let deadline = std::time::Instant::now() + budget;
+        while *finished < 2 {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+            else {
+                break;
+            };
+            match done_rx.recv_timeout(remaining) {
+                Ok(()) => *finished += 1,
+                Err(_) => break,
+            }
+        }
+    };
+    drain(&mut finished, std::time::Duration::from_millis(300));
+    if finished < 2 {
+        kill_tree(child);
+        kill_tree_extra();
+        drain(&mut finished, std::time::Duration::from_millis(700));
+    }
+    if finished == 2 {
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+    } else {
+        drop(out_thread);
+        drop(err_thread);
+    }
     // The stdin thread may still be blocked reading a pipe the manager
     // keeps open after the transport died; do not wait for it.
     drop(in_thread);

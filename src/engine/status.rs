@@ -30,12 +30,114 @@ fn sustained_blockage(
     now.saturating_duration_since(start) >= grace
 }
 
+/// Fine-grained startup phase for the UI's connecting view. `state`
+/// stays the coarse ready/bootstrapping/blocked signal; `phase` says
+/// *where* startup currently is (notably the Windows TUN stages, where
+/// "Connecting" used to hide adapter/route waits for tens of seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Installing the TUN front-end (sing-box/Wintun on Windows,
+    /// tun2proxy on Linux).
+    InstallingTun = 1,
+    /// Tunnel backend bootstrapping (Tor/Aether/Psiphon/...).
+    Bootstrapping = 2,
+    /// SOCKS listener is up; traffic path not verified yet.
+    SocksReady = 3,
+    /// Adapter exists; routes / strict-route rules still settling.
+    InstallingRoutes = 4,
+    /// Verifying the installed tunnel actually carries traffic/DNS.
+    Verifying = 5,
+    Connected = 6,
+    /// No usable network; waiting for connectivity to return.
+    WaitingNetwork = 7,
+    /// A startup attempt failed and another is being tried.
+    Retrying = 8,
+    /// Engine process up, nothing else settled yet. Also the fallback
+    /// for a missing/unknown phase (older/newer status files), so a
+    /// phase this build does not know never breaks status parsing.
+    /// (`#[serde(other)]` must sit on the last variant.)
+    #[default]
+    #[serde(other)]
+    Starting = 0,
+}
+
+impl Phase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Phase::Starting => "starting",
+            Phase::InstallingTun => "installing_tun",
+            Phase::Bootstrapping => "bootstrapping",
+            Phase::SocksReady => "socks_ready",
+            Phase::InstallingRoutes => "installing_routes",
+            Phase::Verifying => "verifying",
+            Phase::Connected => "connected",
+            Phase::WaitingNetwork => "waiting_network",
+            Phase::Retrying => "retrying",
+        }
+    }
+}
+
+/// Process-wide current phase, set at startup-stage transitions
+/// (see `tun::start_windows`, and other engines as they adopt it) and
+/// read by every status writer, so writers that do not own a stage
+/// still publish the phase that stage announced.
+static CURRENT_PHASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_phase(phase: Phase) {
+    CURRENT_PHASE.store(phase as u8, Ordering::Release);
+}
+
+pub fn current_phase() -> Phase {
+    match CURRENT_PHASE.load(Ordering::Acquire) {
+        1 => Phase::InstallingTun,
+        2 => Phase::Bootstrapping,
+        3 => Phase::SocksReady,
+        4 => Phase::InstallingRoutes,
+        5 => Phase::Verifying,
+        6 => Phase::Connected,
+        7 => Phase::WaitingNetwork,
+        8 => Phase::Retrying,
+        _ => Phase::Starting,
+    }
+}
+
+/// Phase a status writer should publish, given what it knows locally.
+/// Local facts (ready / TUN active) win over the announced stage, so a
+/// stale announcement can never claim "installing" after connect, and
+/// ready-with-TUN-still-installing never claims "connected".
+pub(crate) fn derive_phase(
+    is_ready: bool,
+    tun_enabled: bool,
+    tun_active: bool,
+    announced: Phase,
+) -> Phase {
+    if is_ready {
+        if tun_enabled && !tun_active {
+            return match announced {
+                Phase::InstallingTun | Phase::InstallingRoutes | Phase::Verifying => announced,
+                _ => Phase::InstallingRoutes,
+            };
+        }
+        return Phase::Connected;
+    }
+    match announced {
+        // A previous session's terminal announcement must not leak
+        // into a fresh bootstrap.
+        Phase::Connected => Phase::Bootstrapping,
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub version: String,
     pub pid: u32,
     pub running: bool,
     pub state: String,
+    /// Startup phase; absent in status files from older engines.
+    #[serde(default)]
+    pub phase: Phase,
     pub started_at: u64,
     pub updated_at: u64,
     pub bootstrap_fraction: f32,
@@ -214,6 +316,7 @@ pub(super) async fn writer(
             pid: std::process::id(),
             running: true,
             state: state.to_owned(),
+            phase: derive_phase(is_ready, tun_enabled, tun_is_active, current_phase()),
             started_at,
             updated_at: super::unix_now(),
             bootstrap_fraction: bootstrap.as_ref().map_or(0.0, |progress| progress.as_frac()),
@@ -278,6 +381,7 @@ pub fn print(cfg: &Config, json: bool) -> Result<()> {
 
     println!("Duru VPN {}", snapshot.version);
     println!("state:      {}", snapshot.state);
+    println!("phase:      {}", snapshot.phase.as_str());
     if snapshot.paused {
         println!("paused:     yes (desktop Pause, fail-closed)");
     }
@@ -406,6 +510,78 @@ fn ensure_private_dir(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot_json(extra: serde_json::Value) -> Snapshot {
+        let mut value = serde_json::json!({
+            "version": "test", "pid": 1, "running": true, "state": "ready",
+            "started_at": 0, "updated_at": 0, "bootstrap_fraction": 1.0,
+            "bootstrap_ready": true, "blocked": false, "mode": "optimistic",
+            "lanes": 1, "socks": "127.0.0.1:19050"
+        });
+        value.as_object_mut().unwrap().extend(
+            extra.as_object().cloned().unwrap_or_default(),
+        );
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn phase_is_backward_and_forward_compatible() {
+        // Older engine: no phase field at all.
+        assert_eq!(snapshot_json(serde_json::json!({})).phase, Phase::Starting);
+        // Known phase round-trips as snake_case.
+        let snap = snapshot_json(serde_json::json!({"phase": "installing_routes"}));
+        assert_eq!(snap.phase, Phase::InstallingRoutes);
+        let text = serde_json::to_string(&snap).unwrap();
+        assert!(text.contains("\"phase\":\"installing_routes\""), "{text}");
+        // Newer engine: unknown phase must not break parsing.
+        assert_eq!(
+            snapshot_json(serde_json::json!({"phase": "some_future_stage"})).phase,
+            Phase::Starting
+        );
+        for phase in [
+            Phase::Starting,
+            Phase::InstallingTun,
+            Phase::Bootstrapping,
+            Phase::SocksReady,
+            Phase::InstallingRoutes,
+            Phase::Verifying,
+            Phase::Connected,
+            Phase::WaitingNetwork,
+            Phase::Retrying,
+        ] {
+            let encoded = serde_json::to_string(&phase).unwrap();
+            assert_eq!(encoded, format!("\"{}\"", phase.as_str()));
+            assert_eq!(serde_json::from_str::<Phase>(&encoded).unwrap(), phase);
+        }
+    }
+
+    #[test]
+    fn derive_phase_never_claims_connected_before_tun_is_active() {
+        // Ready + TUN still installing: stage announcement wins.
+        assert_eq!(
+            derive_phase(true, true, false, Phase::InstallingTun),
+            Phase::InstallingTun
+        );
+        assert_eq!(
+            derive_phase(true, true, false, Phase::Bootstrapping),
+            Phase::InstallingRoutes
+        );
+        // Ready + TUN active, or ready in proxy mode: connected.
+        assert_eq!(derive_phase(true, true, true, Phase::Verifying), Phase::Connected);
+        assert_eq!(derive_phase(true, false, false, Phase::Starting), Phase::Connected);
+        // Not ready: announced stage, except a stale Connected.
+        assert_eq!(
+            derive_phase(false, true, false, Phase::WaitingNetwork),
+            Phase::WaitingNetwork
+        );
+        assert_eq!(
+            derive_phase(false, false, false, Phase::Connected),
+            Phase::Bootstrapping
+        );
+        set_phase(Phase::InstallingRoutes);
+        assert_eq!(current_phase(), Phase::InstallingRoutes);
+        set_phase(Phase::Starting);
+    }
 
     #[test]
     fn blockages_must_persist_before_being_reported() {

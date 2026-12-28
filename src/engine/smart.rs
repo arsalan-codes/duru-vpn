@@ -2,8 +2,8 @@
 use super::quality::{self, Record};
 use super::{
     aether, auto, proton, proxy, psiphon,
-    status::{Snapshot, WriterGuard},
-    unix_now,
+    status::{Phase, Snapshot, WriterGuard},
+    tun, unix_now,
 };
 use crate::config::{AetherMode, AetherProtocol, AetherScan, BackendKind, Config};
 use anyhow::{Context, Result, bail, ensure};
@@ -12,6 +12,10 @@ use std::{
     future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -30,6 +34,46 @@ fn save(path: &Path, history: &History) {
         let _ = psiphon::write_private(path, &data);
     }
 }
+/// Hard cap on one Auto race. Was 208s; with the winner kept warm
+/// under TUN (no second bootstrap) a longer race only delays the
+/// honest "no verified route" error.
+const RACE_DEADLINE: Duration = Duration::from_secs(150);
+/// Cap on the legacy Linux fallback that re-bootstraps the winner
+/// under TUN (see `keep_winner_under_tun`); previously unbounded.
+const REBOOTSTRAP_DEADLINE: Duration = Duration::from_secs(240);
+
+/// Race deadline after a candidate verifies: a short tie-break window,
+/// never past the hard cap.
+fn verified_until(started: Instant, now: Instant, window: Duration) -> Instant {
+    (started + RACE_DEADLINE).min(now + window)
+}
+
+/// Whether the race winner can stay warm while TUN is installed
+/// around it, relaying public SOCKS -> winner like the local-proxy
+/// path. The winner ran with `tun.enabled = false`, so its own
+/// outbound sockets must bypass the tunnel by some other means:
+/// Windows bypasses every engine process by name in the sing-box
+/// front-end (in-process Tor, PT helpers and all sidecars), and on
+/// Linux a front-end parked before the race made every candidate
+/// configure its SO_MARK bypass (`tun::parked` checks at engine
+/// start). Linux with no parked front-end (first connect, kill
+/// switch off) has neither: installing TUN around the warm winner
+/// would capture its new outbound connections and loop them into
+/// itself, so that case keeps the capped re-bootstrap fallback.
+fn keep_winner_under_tun(tun_enabled: bool, windows: bool, parked_during_race: bool) -> bool {
+    !tun_enabled || windows || parked_during_race
+}
+
+/// Human-readable race progress for the status file's `auto_route`
+/// and the log: who is still trying, who already verified.
+fn progress_text(still_trying: &[String], verified: &[String]) -> String {
+    let mut text = format!("trying: {}", still_trying.join(", "));
+    if !verified.is_empty() {
+        text.push_str(&format!("; verified: {}", verified.join(", ")));
+    }
+    text
+}
+
 #[derive(Debug)]
 struct Checks {
     samples: Vec<f64>,
@@ -255,9 +299,12 @@ struct Race {
     entries: Vec<Candidate>,
     tasks: JoinSet<usize>,
     rx: mpsc::Receiver<(usize, Checks)>,
+    /// Shared with the status writer in `run`: names still trying /
+    /// already verified, so "connecting" is never a black box.
+    progress: Arc<Mutex<String>>,
 }
 impl Race {
-    async fn launch(cfg: &Config) -> Result<Self> {
+    async fn launch(cfg: &Config, progress: Arc<Mutex<String>>) -> Result<Self> {
         let dir = cfg.paths.data_dir.join("auto");
         std::fs::create_dir_all(&dir)?;
         let (tx, rx) = mpsc::channel(16);
@@ -281,6 +328,18 @@ impl Race {
             });
         }
         drop(ports);
+        tracing::info!(
+            stage = "race_start",
+            candidates = entries
+                .iter()
+                .map(|entry| entry.route.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            tun_enabled = cfg.tun.enabled,
+            parked_tun = tun::parked(cfg),
+            deadline_ms = RACE_DEADLINE.as_millis() as u64,
+            "connect stage"
+        );
         for (id, entry) in entries.iter().enumerate() {
             let mut trial = entry.route.cfg.clone();
             trial.tun.enabled = false;
@@ -309,21 +368,52 @@ impl Race {
                 id
             });
         }
-        Ok(Self { entries, tasks, rx })
+        Ok(Self {
+            entries,
+            tasks,
+            rx,
+            progress,
+        })
+    }
+
+    fn publish_progress(&self, dead: &[bool], verified: &[String]) {
+        let still: Vec<String> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, entry)| !dead[*i] && !verified.contains(&entry.route.name))
+            .map(|(_, entry)| entry.route.name.clone())
+            .collect();
+        if let Ok(mut progress) = self.progress.lock() {
+            *progress = progress_text(&still, verified);
+        }
     }
 
     async fn choose(&mut self, history: &mut History) -> Result<usize> {
         let started = Instant::now();
-        let mut until = started + Duration::from_secs(208);
+        let mut until = started + RACE_DEADLINE;
         let mut scores = BTreeMap::new();
         let mut done = 0;
         let mut dead = vec![false; self.entries.len()];
+        let mut verified: Vec<String> = Vec::new();
+        self.publish_progress(&dead, &verified);
         loop {
             if done >= self.entries.len() || self.tasks.is_empty() || Instant::now() >= until {
                 break;
             }
             tokio::select! {
                 _ = tokio::time::sleep_until(until) => break,
+                // Periodic progress so a long race names who it is
+                // still waiting on, in the log and the status file.
+                _ = sleep(Duration::from_secs(5)) => {
+                    self.publish_progress(&dead, &verified);
+                    tracing::info!(
+                        stage = "race_progress",
+                        progress = %self.progress.lock().map(|p| p.clone()).unwrap_or_default(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "connect stage"
+                    );
+                }
                 Some(result) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     let Ok(i) = result else {
                         done += 1;
@@ -335,31 +425,71 @@ impl Race {
                     }
                     record(history, &self.entries[i].route.name, None);
                     if scores.is_empty() {
-                        until = started + Duration::from_secs(208);
+                        // Back to the full cap, never past it.
+                        until = started + RACE_DEADLINE;
                     }
+                    self.publish_progress(&dead, &verified);
+                    tracing::info!(
+                        stage = "candidate_failed",
+                        route = %self.entries[i].route.name,
+                        progress = %self.progress.lock().map(|p| p.clone()).unwrap_or_default(),
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "connect stage"
+                    );
                 }
                 Some((i, values)) = self.rx.recv() => {
                     if dead[i] { continue; }
-                    let name = &self.entries[i].route.name;
+                    let name = self.entries[i].route.name.clone();
                     let startup = started.elapsed().as_secs_f64() * 1000.;
-                    let raw=quality::live(&values.samples,startup,values.missed);
-                    let score=history.get(name).map_or(raw,|r|r.estimate(raw,unix_now()));
-                    record(history,name,Some(raw));
-                    tracing::info!(route = %name, score_ms = score as u64, "Auto verified route");
+                    let raw = quality::live(&values.samples, startup, values.missed);
+                    let score = history.get(&name).map_or(raw, |r| r.estimate(raw, unix_now()));
+                    record(history, &name, Some(raw));
+                    let first = verified.is_empty();
+                    verified.push(name.clone());
+                    self.publish_progress(&dead, &verified);
+                    tracing::info!(
+                        stage = if first { "first_verified" } else { "verified" },
+                        route = %name,
+                        score_ms = score as u64,
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "connect stage"
+                    );
                     // Prefer a stable route over the first listener to open,
                     // without making fast networks wait for blocked transports.
-                    until = until.min(Instant::now() + values.window(score));
+                    until = until.min(verified_until(started, Instant::now(), values.window(score)));
                     scores.insert(i, score);
                     done += 1;
                 }
                 else => break,
             }
         }
-        scores
+        let winner = scores
             .into_iter()
             .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
-            .context("No verified route. Check connectivity or choose a specific engine.")
+            .map(|(i, _)| i);
+        match winner {
+            Some(i) => {
+                tracing::info!(
+                    stage = "winner",
+                    route = %self.entries[i].route.name,
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "connect stage"
+                );
+                Ok(i)
+            }
+            None => {
+                tracing::warn!(
+                    stage = "race_failed",
+                    progress = %self.progress.lock().map(|p| p.clone()).unwrap_or_default(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "connect stage"
+                );
+                Err(anyhow::anyhow!(
+                    "No verified route within {}s. Check connectivity or choose a specific engine.",
+                    RACE_DEADLINE.as_secs()
+                ))
+            }
+        }
     }
     fn cancel_except(&self, keep: Option<usize>) {
         for (i, c) in self.entries.iter().enumerate() {
@@ -472,6 +602,58 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
     }
 }
 
+/// Status published while the race runs: coarse state stays
+/// "bootstrapping", `auto_route` names the candidates still trying,
+/// and the TUN fields reflect the parked front-end honestly.
+fn race_snapshot(cfg: &Config, progress: &str, started_at: u64) -> Snapshot {
+    let tun_active = cfg.tun.enabled && tun::parked(cfg) && !super::pause::is_paused();
+    Snapshot {
+        version: env!("CARGO_PKG_VERSION").into(),
+        pid: std::process::id(),
+        running: true,
+        state: "bootstrapping".into(),
+        phase: Phase::Bootstrapping,
+        started_at,
+        updated_at: unix_now(),
+        bootstrap_fraction: 0.,
+        bootstrap_ready: false,
+        paused: super::pause::is_paused(),
+        blocked: false,
+        blocked_reason: None,
+        mode: cfg.tor.connect_mode,
+        backend: cfg.engine.backend.as_str().into(),
+        auto_route: Some(progress.to_owned()),
+        aether_mode: None,
+        lanes: cfg.tor.lanes,
+        socks: cfg.socks.listen.to_string(),
+        bridges: Default::default(),
+        tun: super::status::TunStatus {
+            enabled: cfg.tun.enabled,
+            active: tun_active,
+            name: if cfg.tun.enabled {
+                cfg.tun.name.clone()
+            } else {
+                String::new()
+            },
+            kill_switch: tun_active && cfg.tun.kill_switch,
+            dns: if cfg.tun.enabled {
+                cfg.tun.dns.as_str().to_owned()
+            } else {
+                String::new()
+            },
+        },
+    }
+}
+
+/// Keep the verified winner warm and relay the public SOCKS port to
+/// it — the Android/local-proxy behaviour, now also under desktop
+/// TUN when `keep_winner_under_tun` allows it. The TUN front-end is
+/// installed (or the parked one reused) against the *public* port,
+/// so system traffic flows TUN -> public relay -> warm winner with
+/// no second bootstrap. Pause stops/restarts the front-end via
+/// `PausableTun` and switches the relay direct, exactly as in
+/// local-proxy mode; the health monitor probes the winner directly.
+#[allow(clippy::too_many_arguments)]
 async fn keep(
     race: &mut Race,
     i: usize,
@@ -479,6 +661,10 @@ async fn keep(
     listener: &TcpListener,
     history: &mut History,
     history_path: &Path,
+    install_tun: bool,
+    run_started: Instant,
+    ready_flag: &AtomicBool,
+    shutdown: impl Future<Output = ()> + Unpin,
 ) -> Result<()> {
     race.cancel_except(Some(i));
     let entry = &race.entries[i];
@@ -486,25 +672,143 @@ async fn keep(
     let path = entry.path.clone();
     let public = cfg.socks.listen;
     let name = entry.route.name.clone();
+    let tun_active = Arc::new(AtomicBool::new(false));
+    let writer_tun_active = tun_active.clone();
+    let tun_cfg = cfg.clone();
     let _guard = WriterGuard::spawn(&cfg.status.path, |publisher| async move {
         loop {
             if let Some(mut s) = snapshot(&path, addr) {
                 s.socks = public.to_string();
                 s.auto_route = Some(name.clone());
+                let active = writer_tun_active.load(Ordering::Acquire);
+                let paused = super::pause::is_paused();
+                s.paused = paused;
+                // In TUN mode "ready" means the front-end is up too,
+                // not just the winner; while paused the system is
+                // direct on purpose and ready stays latched.
+                let ready = s.bootstrap_ready && (!install_tun || active || paused);
+                s.bootstrap_ready = ready;
+                s.state = if ready { "ready" } else { "bootstrapping" }.into();
+                s.phase = if ready {
+                    Phase::Connected
+                } else if install_tun {
+                    Phase::InstallingTun
+                } else {
+                    Phase::Bootstrapping
+                };
+                s.tun.enabled = tun_cfg.tun.enabled;
+                s.tun.active = active && !paused;
+                s.tun.name = if tun_cfg.tun.enabled {
+                    tun_cfg.tun.name.clone()
+                } else {
+                    String::new()
+                };
+                s.tun.kill_switch = s.tun.active && tun_cfg.tun.kill_switch;
+                s.tun.dns = if tun_cfg.tun.enabled {
+                    tun_cfg.tun.dns.as_str().to_owned()
+                } else {
+                    String::new()
+                };
                 let _ = publisher.write(&s);
             }
             sleep(Duration::from_millis(500)).await;
         }
     });
-    tokio::select! {
+    tokio::pin!(shutdown);
+    // Eligible Smart configs carry no SOCKS password, so the
+    // front-end forwards to the public relay unauthenticated, like
+    // the parked pre-install in connectivity.
+    let mut pausable_tun =
+        install_tun.then(|| tun::PausableTun::new(cfg.clone(), public, None, tun_active.clone()));
+    if let Some(front_end) = pausable_tun.as_mut() {
+        let stage_started = Instant::now();
+        super::status::set_phase(Phase::InstallingTun);
+        tracing::info!(
+            stage = "tun_install_start",
+            route = %entry.route.name,
+            parked_tun = tun::parked(cfg),
+            elapsed_ms = run_started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
+        let started = tokio::select! {
+            biased;
+            _ = &mut shutdown => None,
+            started = front_end.start_initial() => Some(started),
+        };
+        let Some(started) = started else {
+            if let Some(front_end) = pausable_tun.take() {
+                front_end.release().await;
+            }
+            return Ok(());
+        };
+        if let Err(error) = started {
+            tracing::warn!(
+                %error,
+                stage = "tun_install_failed",
+                route = %entry.route.name,
+                elapsed_ms = stage_started.elapsed().as_millis() as u64,
+                "connect stage"
+            );
+            if let Some(front_end) = pausable_tun.take() {
+                front_end.release().await;
+            }
+            return Err(
+                error.context("the Auto winner verified but the TUN front-end could not start")
+            );
+        }
+        tracing::info!(
+            stage = "tun_ready",
+            route = %entry.route.name,
+            tun_active = tun_active.load(Ordering::Acquire),
+            paused = super::pause::is_paused(),
+            elapsed_ms = stage_started.elapsed().as_millis() as u64,
+            total_elapsed_ms = run_started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
+    }
+    ready_flag.store(true, Ordering::Release);
+    super::status::set_phase(Phase::Connected);
+    tracing::info!(
+        stage = "ready",
+        route = %entry.route.name,
+        tun_enabled = cfg.tun.enabled,
+        elapsed_ms = run_started.elapsed().as_millis() as u64,
+        "connect stage"
+    );
+    let outcome = tokio::select! {
+        biased;
+        _ = &mut shutdown => Ok(()),
         result = relay(listener, addr) => result,
-        result = health(addr,&entry.route.name,history,history_path) => result,
+        result = health(addr, &entry.route.name, history, history_path) => result,
+        exit = async {
+            match pausable_tun.as_mut() {
+                Some(front_end) => front_end.run().await,
+                None => std::future::pending().await,
+            }
+        } => match exit {
+            Ok(()) => Err(anyhow::anyhow!("the TUN forwarder stopped unexpectedly")),
+            Err(error) => Err(error),
+        },
         _ = async {
             while let Some(done) = race.tasks.join_next().await {
                 if done.is_ok_and(|id| id == i) { break; }
             }
         } => bail!("Selected route stopped"),
+    };
+    if let Some(front_end) = pausable_tun.take() {
+        // Park for the next attempt/reselection; connectivity stops
+        // it at session end and the Pause guard stops it while
+        // paused, so routes never outlive the connect intent.
+        front_end.release().await;
+        tracing::info!(
+            stage = "tun_released",
+            route = %entry.route.name,
+            parked_tun = tun::parked(cfg),
+            elapsed_ms = run_started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
     }
+    outcome
 }
 
 pub(super) async fn run(
@@ -530,6 +834,8 @@ pub(super) async fn run(
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
     let mut shutdown = Box::pin(shutdown);
+    let run_started = Instant::now();
+    let started_at = unix_now();
     let mut retries = 0;
     loop {
         if listener.is_none() {
@@ -539,16 +845,36 @@ pub(super) async fn run(
                     .context("Auto proxy port is in use")?,
             );
         }
-        let mut race = Race::launch(&cfg).await?;
+        // Sampled before launch: candidates configure their TUN
+        // bypass from the parked front-end at engine start, so this
+        // decides whether the winner may stay warm under TUN.
+        let parked_during_race = tun::parked(&cfg);
+        let progress = Arc::new(Mutex::new("trying: ".to_owned()));
+        let writer_progress = progress.clone();
+        let writer_cfg = cfg.clone();
+        let race_writer = WriterGuard::spawn(&cfg.status.path, |publisher| async move {
+            loop {
+                let text = writer_progress
+                    .lock()
+                    .map(|progress| progress.clone())
+                    .unwrap_or_default();
+                let _ = publisher.write(&race_snapshot(&writer_cfg, &text, started_at));
+                sleep(Duration::from_millis(500)).await;
+            }
+        });
+        let mut race = Race::launch(&cfg, progress).await?;
         let decision = tokio::select! {
             biased;
             _ = &mut shutdown => {
+                drop(race_writer);
                 race.close().await;
                 return Ok(());
             }
             r = race.choose(&mut history) => r,
         };
         save(&history_path, &history);
+        // The winner's own status writer takes over from here.
+        drop(race_writer);
         let i = match decision {
             Ok(i) => i,
             Err(e) => {
@@ -557,48 +883,114 @@ pub(super) async fn run(
             }
         };
         let name = race.entries[i].route.name.clone();
-        tracing::info!(route=%name,"Auto selected route");
+        tracing::info!(
+            stage = "selected",
+            route = %name,
+            retry = retries,
+            tun_enabled = cfg.tun.enabled,
+            parked_tun = parked_during_race,
+            elapsed_ms = run_started.elapsed().as_millis() as u64,
+            "connect stage"
+        );
         let selected_at = Instant::now();
-        let outcome = if cfg.tun.enabled {
-            // Only the winner installs routes. Continue monitoring its new
-            // listener and keep system routes in place across re-selection.
+        let ready_flag = AtomicBool::new(false);
+        let outcome = if cfg.tun.enabled
+            && !keep_winner_under_tun(true, cfg!(windows), parked_during_race)
+        {
+            // Linux, first connect, kill switch off: the warm winner
+            // has no SO_MARK bypass, so TUN cannot be installed
+            // around it without looping its outbound traffic into
+            // itself. Re-bootstrap the winner with TUN enabled (the
+            // old path), but capped and phase-surfaced instead of
+            // hanging in "connecting" while it redoes the work.
+            tracing::warn!(
+                stage = "tun_fallback_rebootstrap",
+                route = %name,
+                deadline_ms = REBOOTSTRAP_DEADLINE.as_millis() as u64,
+                elapsed_ms = run_started.elapsed().as_millis() as u64,
+                "no parked TUN during the race; winner must re-bootstrap under TUN"
+            );
             race.close().await;
             drop(listener.take());
             let mut winner = race.entries[i].route.cfg.clone();
             winner.auto_route = Some(name.clone());
             let (stop, cancelled) = tokio::sync::oneshot::channel::<()>();
+            let mut stop = Some(stop);
             let run = super::run_engine(winner, async move {
                 let _ = cancelled.await;
             });
             tokio::pin!(run);
-            let monitor = async {
+            let ready_wait = async {
                 while !snapshot(&cfg.status.path, cfg.socks.listen)
                     .is_some_and(|s| s.bootstrap_ready)
                 {
                     sleep(Duration::from_millis(500)).await;
                 }
-                health(cfg.socks.listen, &name, &mut history, &history_path).await
             };
-            tokio::select! {
+            let phase = tokio::select! {
                 biased;
                 _ = &mut shutdown => {
-                    let _ = stop.send(());
+                    if let Some(stop) = stop.take() { let _ = stop.send(()); }
                     return run.await;
                 }
-                r = &mut run => r,
-                error = monitor => {
-                    let _ = stop.send(());
-                    let _ = run.await;
-                    error
+                r = &mut run => Some(r),
+                waited = timeout(REBOOTSTRAP_DEADLINE, ready_wait) => match waited {
+                    Ok(()) => None,
+                    Err(_) => {
+                        if let Some(stop) = stop.take() { let _ = stop.send(()); }
+                        let _ = run.as_mut().await;
+                        Some(Err(anyhow::anyhow!(
+                            "Auto winner {} did not become ready under TUN within {}s",
+                            name.clone(),
+                            REBOOTSTRAP_DEADLINE.as_secs()
+                        )))
+                    }
+                },
+            };
+            match phase {
+                Some(result) => result,
+                None => {
+                    ready_flag.store(true, Ordering::Release);
+                    tracing::info!(
+                        stage = "tun_ready",
+                        route = %name,
+                        elapsed_ms = run_started.elapsed().as_millis() as u64,
+                        "connect stage"
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => {
+                            if let Some(stop) = stop.take() { let _ = stop.send(()); }
+                            return run.await;
+                        }
+                        r = &mut run => r,
+                        error = health(cfg.socks.listen, &name, &mut history, &history_path) => {
+                            if let Some(stop) = stop.take() { let _ = stop.send(()); }
+                            let _ = run.await;
+                            error
+                        }
+                    }
                 }
             }
         } else {
+            // Local proxy, Windows TUN, or TUN with a parked
+            // front-end during the race: keep the winner warm and
+            // relay public -> winner, installing/reusing TUN against
+            // the public port when TUN is on. No second bootstrap.
             let public = listener.as_ref().context("Auto listener closed")?;
-            let result = tokio::select! {
-                biased;
-                _ = &mut shutdown => Ok(()),
-                r = keep(&mut race, i, &cfg, public, &mut history, &history_path) => r,
-            };
+            let result = keep(
+                &mut race,
+                i,
+                &cfg,
+                public,
+                &mut history,
+                &history_path,
+                cfg.tun.enabled,
+                run_started,
+                &ready_flag,
+                &mut shutdown,
+            )
+            .await;
             race.close().await;
             result
         };
@@ -606,16 +998,24 @@ pub(super) async fn run(
             history.entry(name.clone()).or_default().lost(unix_now());
         }
         save(&history_path, &history);
-        // A brief outage hours ago must not consume today's recovery budget.
-        // Keep a hard cap on repeated failures during startup or flapping.
-        if selected_at.elapsed() >= Duration::from_secs(600) {
+        // A brief outage hours ago must not consume today's recovery
+        // budget — but only a selection that actually reached ready
+        // earns the reset; a long never-ready re-bootstrap must not.
+        if ready_flag.load(Ordering::Acquire) && selected_at.elapsed() >= Duration::from_secs(600) {
             retries = 0;
         }
         if outcome.is_ok() || retries >= 2 {
             return outcome;
         }
         retries += 1;
-        tracing::warn!(route=%name,"Auto route lost, checking alternatives");
+        tracing::warn!(
+            stage = "smart_retry",
+            route = %name,
+            retry = retries,
+            reached_ready = ready_flag.load(Ordering::Acquire),
+            elapsed_ms = run_started.elapsed().as_millis() as u64,
+            "Auto route lost, checking alternatives"
+        );
     }
 }
 
@@ -770,6 +1170,7 @@ mod tests {
             entries: vec![],
             tasks: JoinSet::new(),
             rx,
+            progress: Arc::new(Mutex::new(String::new())),
         };
         let mut history = History::new();
         for (i, (name, ms, missed)) in
@@ -847,6 +1248,55 @@ mod tests {
         })
         .await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn race_deadline_is_150s_and_verified_window_never_extends_it() {
+        assert_eq!(RACE_DEADLINE, Duration::from_secs(150));
+        let started = Instant::now();
+        // Fast verification: tie-break window from now.
+        assert_eq!(
+            verified_until(
+                started,
+                started + Duration::from_secs(10),
+                Duration::from_secs(5)
+            ),
+            started + Duration::from_secs(15)
+        );
+        // Late verification: hard cap wins over the window.
+        assert_eq!(
+            verified_until(
+                started,
+                started + Duration::from_secs(149),
+                Duration::from_secs(6)
+            ),
+            started + RACE_DEADLINE
+        );
+    }
+
+    #[test]
+    fn winner_stays_warm_under_tun_only_with_a_bypass() {
+        // Local proxy: always keep (Android baseline).
+        assert!(keep_winner_under_tun(false, false, false));
+        // Windows TUN: process-name bypass covers every engine.
+        assert!(keep_winner_under_tun(true, true, false));
+        // Linux TUN with a parked front-end during the race:
+        // candidates configured SO_MARK, keep is safe.
+        assert!(keep_winner_under_tun(true, false, true));
+        // Linux TUN, nothing parked: winner would loop into itself.
+        assert!(!keep_winner_under_tun(true, false, false));
+    }
+
+    #[test]
+    fn progress_names_still_trying_and_verified_candidates() {
+        assert_eq!(
+            progress_text(&["tor".into(), "psiphon".into()], &[]),
+            "trying: tor, psiphon"
+        );
+        assert_eq!(
+            progress_text(&["tor".into()], &["lantern".into()]),
+            "trying: tor; verified: lantern"
+        );
     }
 
     #[tokio::test]

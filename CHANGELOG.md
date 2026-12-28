@@ -1,5 +1,13 @@
 # Duru VPN changelog
 
+## Unreleased · 0.9.15
+
+- Connect is faster and steadier: the winning route is kept warm, so reconnects and Resume skip the full search.
+- No more endless connecting: a stalled attempt now fails with a clear reason and falls back instead of spinning forever.
+- Windows status updates are near-instant, so connecting and connected show without the old lag.
+- System Tunnel installation is time-bounded; a stuck setup fails cleanly instead of hanging Connect.
+- Connecting shows progressive phases, so you can see what the app is doing at each step.
+
 ## Unreleased · 0.9.14
 
 - Windows System Tunnel now asks for administrator approval (UAC) when you press Connect, reopens elevated and connects; declining changes nothing and offers local-proxy instead.
