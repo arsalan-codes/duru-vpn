@@ -1280,25 +1280,46 @@ mod tests {
                 .await
                 .unwrap();
             let task = tokio::spawn(async move {
-                // Serve once for the initial failover and again after link recovery.
-                for _ in 0..2 {
+                // Serve once for the initial failover and again after link
+                // recovery. A real SOCKS server also sees the engine's
+                // bare TCP precheck connections (connect + close, no
+                // greeting) before each core start; tolerate those like
+                // a real server instead of counting them as serves.
+                let mut served = 0;
+                while served < 2 {
                     let (mut s, _) = listener.accept().await.unwrap();
                     let mut buf = [0; 512];
-                    s.read_exact(&mut buf[..2]).await.unwrap();
+                    if s.read_exact(&mut buf[..2]).await.is_err() {
+                        continue; // bare precheck connection
+                    }
                     let size = buf[1] as usize;
-                    s.read_exact(&mut buf[..size]).await.unwrap();
-                    s.write_all(&[5, 0]).await.unwrap();
-                    s.read_exact(&mut buf[..5]).await.unwrap();
+                    if s.read_exact(&mut buf[..size]).await.is_err() {
+                        continue;
+                    }
+                    if s.write_all(&[5, 0]).await.is_err() {
+                        continue;
+                    }
+                    if s.read_exact(&mut buf[..5]).await.is_err() {
+                        continue;
+                    }
                     let size = buf[4] as usize + 2;
-                    s.read_exact(&mut buf[..size]).await.unwrap();
-                    s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
+                    if s.read_exact(&mut buf[..size]).await.is_err() {
+                        continue;
+                    }
+                    if s.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80])
                         .await
-                        .unwrap();
-                    let n = s.read(&mut buf).await.unwrap();
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let Ok(n) = s.read(&mut buf).await else {
+                        continue;
+                    };
                     assert!(buf[..n].starts_with(b"HEAD"));
                     s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                         .await
                         .unwrap();
+                    served += 1;
                 }
             });
             let recent = path(&cfg).with_extension("recent");
