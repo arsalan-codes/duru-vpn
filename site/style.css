@@ -59,3 +59,4 @@ main section{padding-top:26px}#list{padding:0 16px;margin-top:14px}.row{display:
 .description{grid-column:1/-1}.type{display:none}.get{grid-area:2/1;width:fit-content}.hash{grid-area:2/2}
 footer{gap:12px;font-size:12px}footer bdi{font-size:14px}
 }
+.globe img{display:block;width:100%;height:auto}
