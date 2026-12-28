@@ -243,6 +243,8 @@ if ($greeting -notmatch 'VERSION 1' -or $greeting -notmatch 'CMETHODS DONE') {
 }
 Write-Output 'pt-launch lyrebird greeting OK (VERSION/CMETHODS DONE, no console)'
 
+python tests/proxy_smoke.py "$stage"
+if ($LASTEXITCODE) { throw "Local SOCKS round trip failed" }
 & "$stage/duru-vpn.exe" check --config examples/duru-vpn.toml
 if ($LASTEXITCODE) { throw 'Configuration smoke test failed' }
 

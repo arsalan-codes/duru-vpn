@@ -1562,9 +1562,10 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
         extern "system" {
             fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
             fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+            fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
             fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
         }
-        let handle = unsafe { OpenProcess(0x0001, 0, snapshot.pid) };
+        let handle = unsafe { OpenProcess(0x0010_0001, 0, snapshot.pid) };
         if handle.is_null() {
             // Elevated external engine + non-elevated UI: say so
             // instead of pretending Disconnect worked.
@@ -1573,11 +1574,21 @@ fn stop_impl(inner: &Arc<Mutex<Inner>>) -> Result<(), String> {
                     .to_owned(),
             );
         }
-        unsafe {
+        // TerminateProcess is asynchronous. Wait for the port to be released
+        // before reconnecting, and never erase a replacement process's snapshot.
+        let stopped = unsafe {
             TerminateProcess(handle, 0);
+            let result = WaitForSingleObject(handle, 3000);
             CloseHandle(handle);
+            result == 0
+        };
+        if !stopped {
+            return Err("The external engine did not stop. Check its process before reconnecting.".into());
         }
-        let _ = fs::remove_file(current_status_path());
+        let path = current_status_path();
+        if read_snapshot(&path).is_some_and(|s| s.pid == snapshot.pid) {
+            let _ = fs::remove_file(path);
+        }
     }
     clear_pause_flag();
     Ok(())

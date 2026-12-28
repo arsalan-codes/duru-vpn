@@ -85,7 +85,7 @@ impl Checks {
         Duration::from_millis(if self.missed > 0 {
             6000
         } else {
-            (1600. + raw * 3.).clamp(2000., 5000.) as u64
+            (350. + raw * 2.).clamp(650., 5000.) as u64
         })
     }
 }
@@ -420,6 +420,7 @@ impl Race {
                         continue;
                     };
                     dead[i] = true;
+                    verified.retain(|name| name != &self.entries[i].route.name);
                     if scores.remove(&i).is_none() {
                         done += 1;
                     }
@@ -1251,6 +1252,15 @@ mod tests {
         })
         .await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn fast_verified_routes_have_a_short_grace_period_but_loss_keeps_the_full_window() {
+        let mut checks = Checks { samples: vec![80., 100., 110.], missed: 0 };
+        assert_eq!(checks.window(120.), Duration::from_millis(650));
+        assert_eq!(checks.window(3000.), Duration::from_secs(5));
+        checks.missed = 1;
+        assert_eq!(checks.window(120.), Duration::from_secs(6));
     }
 
     #[test]

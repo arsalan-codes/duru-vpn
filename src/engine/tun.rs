@@ -1157,10 +1157,6 @@ async fn start_inner(
     }
 }
 
-/// Per-call bound for `netsh` probes. An unbounded netsh used to be
-/// able to stretch the 15s adapter wait (and the pre-check) forever.
-#[cfg(any(windows, test))]
-const NETSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Total bound for the Wintun adapter to appear, probe time included.
 /// Generous: the first-ever Wintun driver install on a slow/old
 /// machine (spinning disk, AV scanning the new driver) can take far
@@ -1198,17 +1194,30 @@ fn singbox_check_key(config: &Value, binary_len: u64, binary_mtime_secs: u64) ->
     hasher.finish()
 }
 
-/// True when `netsh interface ipv4 show route` output shows a default
-/// (or split-default `/1`) route via the TUN adapter. Pure so the
-/// parsing is tested off-Windows; labels are localized, the prefix
-/// and adapter name are not.
+/// Probe both halves of IPv4, respecting explicit split-tunnel exclusions.
+/// These are local routing lookups only. No packets leave the machine.
 #[cfg(any(windows, test))]
-fn route_table_has_tun_default(raw: &str, name: &str) -> bool {
-    raw.lines().any(|line| {
-        let line = line.trim_end();
-        line.ends_with(name)
-            && (line.contains("0.0.0.0/0") || line.contains("0.0.0.0/1"))
-    })
+fn route_targets(bypass: &[IpCidr]) -> Vec<Ipv4Addr> {
+    let mut targets = vec![
+        Ipv4Addr::new(1,1,1,1), Ipv4Addr::new(8,8,8,8),
+        Ipv4Addr::new(93,184,216,34), Ipv4Addr::new(149,112,112,112),
+        Ipv4Addr::new(208,67,222,222), Ipv4Addr::new(185,228,168,9),
+    ];
+    for range in bypass.iter().filter(|range| !range.is_ipv6()) {
+        let prefix = prefix_string(range);
+        if let Some((ip, bits)) = prefix.split_once('/')
+            && let (Ok(ip), Ok(bits)) = (ip.parse::<Ipv4Addr>(), bits.parse::<u32>())
+        {
+            let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
+            targets.retain(|addr| (u32::from(*addr) ^ u32::from(ip)) & mask != 0);
+        }
+    }
+    targets
+}
+
+#[cfg(any(windows, test))]
+fn routes_ready(targets: &[Ipv4Addr], index: u32, lookup: impl Fn(Ipv4Addr) -> Option<u32>) -> bool {
+    !targets.is_empty() && targets.iter().all(|ip| lookup(*ip) == Some(index))
 }
 
 /// Adapter names to try when the configured one is already taken by
@@ -1381,7 +1390,7 @@ async fn start_windows(
         strict_route: cfg.tun.kill_switch || cfg.tun.ip_leak_protection,
         ipv6: true,
     };
-    if windows_interface_exists(&attempt.name, NETSH_TIMEOUT).await {
+    if interface_index(&attempt.name).is_some() {
         warn!(
             tun = %attempt.name,
             "a TUN adapter with this name already exists before sing-box starts \
@@ -1465,7 +1474,7 @@ async fn start_windows(
                 // A just-died front-end's adapter can linger briefly;
                 // never respawn into a name that still exists (the
                 // adapter-wait would mistake it for our own).
-                if windows_interface_exists(&attempt.name, NETSH_TIMEOUT).await
+                if interface_index(&attempt.name).is_some()
                     && !wait_interface_gone(&attempt.name, Duration::from_secs(3)).await
                 {
                     match free_alternate_name(cfg, &attempt.name).await {
@@ -1486,7 +1495,7 @@ async fn start_windows(
 #[cfg(windows)]
 async fn free_alternate_name(cfg: &Config, current: &str) -> Option<String> {
     for name in alternate_adapter_names(&cfg.tun.name) {
-        if name != current && !windows_interface_exists(&name, NETSH_TIMEOUT).await {
+        if name != current && interface_index(&name).is_none() {
             return Some(name);
         }
     }
@@ -1500,12 +1509,12 @@ async fn wait_interface_gone(name: &str, budget: Duration) -> bool {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return !windows_interface_exists(name, NETSH_TIMEOUT).await;
+            return interface_index(name).is_none();
         }
-        if !windows_interface_exists(name, remaining.min(NETSH_TIMEOUT)).await {
+        if interface_index(name).is_none() {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
+        tokio::time::sleep(Duration::from_millis(100).min(remaining)).await;
     }
 }
 
@@ -1793,8 +1802,7 @@ async fn start_windows_once(
     }
 
     // Wait for the Wintun adapter to appear (or the child to die
-    // trying). The bound includes each netsh probe's own time:
-    // every probe gets at most the remaining budget (capped at 2s).
+    // trying). Use a local adapter lookup without launching a subprocess.
     let adapter_started = Instant::now();
     let deadline = adapter_started + ADAPTER_WAIT;
     loop {
@@ -1831,10 +1839,10 @@ async fn start_windows_once(
                 attempt.name
             )));
         }
-        if windows_interface_exists(&attempt.name, remaining.min(NETSH_TIMEOUT)).await {
+        if interface_index(&attempt.name).is_some() {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
+        tokio::time::sleep(Duration::from_millis(100).min(remaining)).await;
     }
     info!(
         tun = %attempt.name,
@@ -1842,13 +1850,8 @@ async fn start_windows_once(
         "Wintun adapter appeared; waiting for routes to install"
     );
 
-    // Adapter exists != routes installed: sing-box still has to apply
-    // auto_route (and strict_route firewall rules) after creating the
-    // adapter, and claiming "active" before that was both a hang
-    // mystery and a brief unprotected window. Poll the route table
-    // for a bounded time. Unconfirmed is a loud warning, not a failed
-    // start: route-table rendering varies by Windows version/locale,
-    // and the child + adapter are demonstrably alive.
+    // An adapter may be up before the OS starts routing through it.
+    let targets = route_targets(bypass);
     super::status::set_phase(super::status::Phase::InstallingRoutes);
     let route_started = Instant::now();
     let route_deadline = route_started + ROUTE_WAIT;
@@ -1878,11 +1881,11 @@ async fn start_windows_once(
         if remaining.is_zero() {
             break;
         }
-        if windows_tun_route_installed(&attempt.name, remaining.min(NETSH_TIMEOUT)).await {
+        if interface_index(&attempt.name).is_some_and(|idx| routes_ready(&targets, idx, best_interface)) {
             routes_confirmed = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(250).min(remaining)).await;
+        tokio::time::sleep(Duration::from_millis(100).min(remaining)).await;
     }
     if routes_confirmed {
         info!(
@@ -1892,12 +1895,12 @@ async fn start_windows_once(
             "TUN default route confirmed in the Windows route table"
         );
     } else {
-        warn!(
-            tun = %attempt.name,
-            route_wait_ms = route_started.elapsed().as_millis() as u64,
-            "could not confirm the TUN default route in the Windows route table; \
-             continuing with the adapter up (sing-box may still be applying auto_route)"
-        );
+        child.stop().await;
+        let _ = std::fs::remove_file(config_path);
+        return Err(fail(anyhow!(
+            "System Tunnel routes not active on {}. Check bypass ranges and competing VPN routes.",
+            attempt.name
+        )));
     }
     super::status::set_phase(super::status::Phase::SocksReady);
 
@@ -1919,37 +1922,33 @@ async fn start_windows_once(
     })
 }
 
-/// Run one hidden `netsh` probe, bounded by `budget` (kill-on-drop
-/// reaps it on timeout). `None` on spawn failure or timeout.
+// Use IP Helper instead of launching netsh on each poll. This also handles
+// localized adapter names, gateway routes and non-contiguous route sets.
 #[cfg(windows)]
-async fn netsh_output(args: &[&str], budget: Duration) -> Option<String> {
-    let output = tokio::process::Command::new("netsh")
-        .args(args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output();
-    match tokio::time::timeout(budget, output).await {
-        Ok(Ok(output)) => Some(String::from_utf8_lossy(&output.stdout).into_owned()),
-        _ => None,
+#[link(name = "iphlpapi")]
+unsafe extern "system" {
+    fn ConvertInterfaceAliasToLuid(alias: *const u16, luid: *mut u64) -> u32;
+    fn ConvertInterfaceLuidToIndex(luid: *const u64, index: *mut u32) -> u32;
+    fn GetBestInterface(destination: u32, index: *mut u32) -> u32;
+}
+
+#[cfg(windows)]
+fn interface_index(name: &str) -> Option<u32> {
+    let alias: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    let mut luid = 0;
+    let mut index = 0;
+    // SAFETY: NUL terminated UTF-16 and aligned NET_LUID / NET_IFINDEX storage.
+    unsafe {
+        (ConvertInterfaceAliasToLuid(alias.as_ptr(), &mut luid) == 0
+            && ConvertInterfaceLuidToIndex(&luid, &mut index) == 0).then_some(index)
     }
 }
 
-/// True when Windows knows an adapter with this name (`netsh` listing;
-/// the adapter name itself is not localized).
 #[cfg(windows)]
-async fn windows_interface_exists(name: &str, budget: Duration) -> bool {
-    netsh_output(&["interface", "show", "interface"], budget)
-        .await
-        .is_some_and(|raw| raw.lines().any(|line| line.trim_end().ends_with(name)))
-}
-
-/// True when the IPv4 route table shows the TUN default route.
-#[cfg(windows)]
-async fn windows_tun_route_installed(name: &str, budget: Duration) -> bool {
-    netsh_output(&["interface", "ipv4", "show", "route"], budget)
-        .await
-        .is_some_and(|raw| route_table_has_tun_default(&raw, name))
+fn best_interface(address: Ipv4Addr) -> Option<u32> {
+    let mut index = 0;
+    // SAFETY: IPAddr uses network byte order. The output lives through the call.
+    unsafe { (GetBestInterface(u32::from_ne_bytes(address.octets()), &mut index) == 0).then_some(index) }
 }
 
 #[cfg(not(windows))]
@@ -2736,24 +2735,13 @@ mod tests {
     }
 
     #[test]
-    fn route_table_default_detection() {
-        let raw = "\
-Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name\n\
-No       Manual    0    0.0.0.0/0                 25   duru0\n\
-No       Manual    25   0.0.0.0/0                 12   Wi-Fi\n\
-No       Manual    0    192.168.1.0/24            12   Wi-Fi\n";
-        assert!(route_table_has_tun_default(raw, "duru0"));
-        assert!(!route_table_has_tun_default(raw, "duru1"));
-        // Split-default form also counts; a mere subnet route does not.
-        assert!(route_table_has_tun_default(
-            "No Manual 0 0.0.0.0/1 25 duru0\n",
-            "duru0"
-        ));
-        assert!(!route_table_has_tun_default(
-            "No Manual 0 172.19.0.0/30 25 duru0\n",
-            "duru0"
-        ));
-        assert_eq!(NETSH_TIMEOUT, Duration::from_secs(2));
+    fn route_checks_require_both_halves_and_respect_bypass() {
+        let targets = route_targets(&["1.0.0.0/8".parse().unwrap()]);
+        assert!(!targets.contains(&Ipv4Addr::new(1,1,1,1)));
+        assert!(routes_ready(&targets, 25, |_| Some(25)));
+        assert!(!routes_ready(&targets, 25, |ip| Some(if ip.octets()[0] < 128 {25} else {12})));
+        assert!(!routes_ready(&targets, 25, |_| None));
+        assert!(!routes_ready(&[], 25, |_| Some(25)));
         assert_eq!(ADAPTER_WAIT, Duration::from_secs(30));
         assert_eq!(INITIAL_START_ATTEMPTS, 1);
         assert_eq!(RESUME_START_ATTEMPTS, 3);
