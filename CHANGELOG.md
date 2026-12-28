@@ -1,6 +1,20 @@
 # Duru VPN changelog
 
-## Unreleased · 0.9.16
+## 0.9.17-1
+
+### Desktop connections
+
+- Windows checks the active IPv4 routes using IP Helper before reporting System Tunnel as ready. It waits for the external engine to stop before reconnecting.
+- Auto shortens the comparison window for healthy routes and stops waiting on sustained bootstrap failures. Connections with sample loss retain the longer comparison window.
+- Windows packaging now verifies repeated local SOCKS5 connections and data transfer through Xray and sing-box.
+
+### Downloads
+
+[Choose a download for your device](https://arsalan-codes.github.io/duru-vpn/). The new page offers platform-specific downloads, checksums and installation tips. The network globe respects reduced motion.
+
+Windows users can install Setup or extract the full portable ZIP. Check the matching `.sha256` file for Windows or `SHA256SUMS` for Android and Linux.
+
+## 0.9.16-1
 
 - Fixed a false "System Tunnel did not start" warning on Windows: it no longer appears while connecting or when administrator approval is already granted, and a real tunnel failure now shows its exact reason.
 - System Tunnel self-heals on Windows: stale adapters from crashed runs are cleaned up or bypassed, and setup retries with safer settings instead of failing outright.
