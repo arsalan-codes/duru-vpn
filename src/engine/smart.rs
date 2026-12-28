@@ -231,7 +231,17 @@ pub(super) async fn sample(c: &reqwest::Client, url: &str) -> Result<f64> {
 pub(super) const TEST: &str = "https://speed.cloudflare.com/__down?bytes=32768";
 pub(super) const BACKUP: &str = "https://example.com/";
 async fn measure(path: &Path, addr: SocketAddr) -> Result<Checks> {
-    while !snapshot(path, addr).is_some_and(|s| s.bootstrap_ready) {
+    loop {
+        if let Some(state) = snapshot(path, addr) {
+            if state.bootstrap_ready {
+                break;
+            }
+            // The status writer already applies a sustained-blockage grace
+            // period. Do not spend the rest of the race on a blocked exit.
+            if state.blocked && !state.paused {
+                bail!("Route blocked: {}", state.blocked_reason.as_deref().unwrap_or("bootstrap stalled"));
+            }
+        }
         sleep(Duration::from_millis(120)).await;
     }
     // During desktop Pause the candidate SOCKS ports relay direct, so a
@@ -1209,6 +1219,20 @@ mod tests {
             .lost(unix_now());
         assert_eq!(race.choose(&mut history).await.unwrap(), 2);
         race.tasks.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn sustained_blockage_retires_candidate_before_race_deadline() {
+        let cfg = Config::default();
+        let mut state = race_snapshot(&cfg, "trying", unix_now());
+        state.blocked = true;
+        state.paused = false;
+        state.blocked_reason = Some("offline".into());
+        let path = std::env::temp_dir().join(format!("duru-blocked-{}.json", std::process::id()));
+        psiphon::write_private(&path, &serde_json::to_vec(&state).unwrap()).unwrap();
+        let result = timeout(Duration::from_secs(1), measure(&path, cfg.socks.listen)).await;
+        let _ = std::fs::remove_file(path);
+        assert!(result.unwrap().unwrap_err().to_string().contains("offline"));
     }
 
     #[tokio::test]

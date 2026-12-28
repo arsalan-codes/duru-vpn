@@ -1203,15 +1203,7 @@ fn route_targets(bypass: &[IpCidr]) -> Vec<Ipv4Addr> {
         Ipv4Addr::new(93,184,216,34), Ipv4Addr::new(149,112,112,112),
         Ipv4Addr::new(208,67,222,222), Ipv4Addr::new(185,228,168,9),
     ];
-    for range in bypass.iter().filter(|range| !range.is_ipv6()) {
-        let prefix = prefix_string(range);
-        if let Some((ip, bits)) = prefix.split_once('/')
-            && let (Ok(ip), Ok(bits)) = (ip.parse::<Ipv4Addr>(), bits.parse::<u32>())
-        {
-            let mask = u32::MAX.checked_shl(32 - bits).unwrap_or(0);
-            targets.retain(|addr| (u32::from(*addr) ^ u32::from(ip)) & mask != 0);
-        }
-    }
+    targets.retain(|ip| !bypass.iter().any(|range| range.contains(&IpAddr::V4(*ip))));
     targets
 }
 
