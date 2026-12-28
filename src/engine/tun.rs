@@ -1805,10 +1805,13 @@ async fn start_windows_once(
                 .wait()
                 .await
                 .ok()
-                .and_then(|status| {
-                    use std::os::windows::process::ExitStatusExt;
-                    status.code()
-                });
+                // On Windows `ExitStatus::code()` is the raw
+                // NTSTATUS bit pattern reinterpreted as i32
+                // (0xC0000135 arrives negative); cast back to
+                // u32 for the hint table / hex formatting.
+                // (`ExitStatusExt` has no code getter.)
+                .and_then(|status| status.code())
+                .map(|code| code as u32);
             let _ = std::fs::remove_file(config_path);
             return Err(fail(front_end_exit_error("during startup", code, &lines)));
         }
@@ -1857,10 +1860,13 @@ async fn start_windows_once(
                 .wait()
                 .await
                 .ok()
-                .and_then(|status| {
-                    use std::os::windows::process::ExitStatusExt;
-                    status.code()
-                });
+                // On Windows `ExitStatus::code()` is the raw
+                // NTSTATUS bit pattern reinterpreted as i32
+                // (0xC0000135 arrives negative); cast back to
+                // u32 for the hint table / hex formatting.
+                // (`ExitStatusExt` has no code getter.)
+                .and_then(|status| status.code())
+                .map(|code| code as u32);
             let _ = std::fs::remove_file(config_path);
             return Err(fail(front_end_exit_error(
                 "while installing routes",
