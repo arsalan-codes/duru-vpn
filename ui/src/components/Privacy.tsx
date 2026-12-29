@@ -131,6 +131,12 @@ export function PrivacyPanel({ panel, draft, patch, data, rotation }: {
           ? tr("Keep IPv4 and IPv6 inside the VPN and prevent apps from explicitly switching to a physical network. Off lets apps request a direct network.")
           : tr("Block DNS and IPv6 packets that escape the System Tunnel. Turning this off keeps the standard routing rules.")}</p>
         <p className="privacy-note">{tr("Explicit bypass rules still apply. Use Internet Kill Switch for additional protection.")}</p>
+        {data.mobile && data.privateDns === "hostname" && <>
+          <p className="privacy-note" role="alert">{tr("Android Private DNS is set to a hostname{name}. It can override the VPN resolver and leak DNS queries; set Private DNS to Off or Automatic for full DNS protection.", { name: data.privateDnsSpecifier ? " (" + data.privateDnsSpecifier + ")" : "" })}</p>
+          <button type="button" className="line privacy-link" onClick={() => {
+            void native("vpn_privacy", { action: "private_dns" }).catch(() => undefined);
+          }}>{tr("Open Private DNS settings")}<Icon name="chevronRight" size={17}/></button>
+        </>}
         {data.guarded != null && data.guarded !== draft.ip_leak_protection &&
           <p className="privacy-note">{data.guarded
             ? tr("Current tunnel protection is on. Changes take effect on reconnect.")

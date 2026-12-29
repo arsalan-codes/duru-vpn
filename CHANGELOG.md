@@ -1,5 +1,19 @@
 # Duru VPN changelog
 
+## 0.9.19-1
+
+### Connecting and settings
+
+- While connected, choosing another connection mode or route in Settings only changes the draft; the Reconnect prompt is gone and nothing restarts until Done is pressed. Closing the app window while a draft has changes applies them once, and Dashboard quick mode switches still apply immediately.
+- Lantern's first Smart Location exit check uses the longer 12-second budget again and retries every 2 seconds, so a healthy Lantern core is no longer marked stuck in bootstrap while its first circuit is slow.
+
+### IP leak protection
+
+- Windows never retries the System Tunnel without `strict_route` while either Internet Kill Switch or IP Leak Protection is on; a WFP failure now stays fail-closed.
+- Linux ignores legacy `tun.dns = "direct"` while IP Leak Protection is on (uses virtual DNS), preventing direct UDP DNS from escaping the tunnel.
+- Android reports whether Private DNS is set to a hostname and shows a warning with a shortcut to Private DNS settings, since Android lets a Private DNS hostname override the VPN resolver.
+- Android VPN status now passes `direct` and `resumeInMs` through the Rust bridge, fixing pause/resume countdown and direct-pause state detection.
+
 ## 0.9.18-1
 
 ### Faster, clearer connecting

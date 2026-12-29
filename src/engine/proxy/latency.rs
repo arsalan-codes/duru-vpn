@@ -104,8 +104,8 @@ async fn measure(mut cfg: Config, node: Node) -> Result<(u64, u64), Reason> {
         let ping = elapsed(start);
         let start = Instant::now();
         check_either(
-            https_check(addr, super::super::smart::BACKUP),
-            https_check(addr, ALTERNATE),
+            https_check(addr, super::super::smart::BACKUP, std::time::Duration::from_secs(6)),
+            https_check(addr, ALTERNATE, std::time::Duration::from_secs(6)),
         )
         .await
         .map_err(|e| {

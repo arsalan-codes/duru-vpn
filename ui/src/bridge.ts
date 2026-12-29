@@ -248,6 +248,8 @@ const tauriBackend: Backend = {
     state.lockdown = vpn?.lockdown;
     state.guarded = vpn?.guarded;
     state.direct = vpn?.direct;
+    state.privateDns = vpn?.privateDns ?? null;
+    state.privateDnsSpecifier = vpn?.privateDnsSpecifier ?? null;
     state.trafficPaused = vpn?.running && vpn.paused;
     pauseResumeAtMs =
       state.trafficPaused && vpn?.resumeInMs
@@ -371,6 +373,9 @@ interface VpnStatus {
   lockdown?: boolean | null;
   guarded?: boolean | null;
   direct?: boolean | null;
+  /** Android Private DNS mode: off | opportunistic | hostname. */
+  privateDns?: string | null;
+  privateDnsSpecifier?: string | null;
   resumeInMs?: number;
   dns?: string;
   paused?: boolean;

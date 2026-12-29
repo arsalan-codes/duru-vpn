@@ -298,4 +298,7 @@ export const dict: Record<string, string> = {
   Cyan: "فیروزه‌ای",
   Teal: "سبزآبی",
   Navy: "سرمه‌ای",
+  "Android Private DNS is set to a hostname{name}. It can override the VPN resolver and leak DNS queries; set Private DNS to Off or Automatic for full DNS protection.":
+    "DNS خصوصی اندروید روی نام میزبان{name} تنظیم شده است. این گزینه می‌تواند DNS VPN را دور بزند و پرس‌وجوهای DNS را خارج از تونل ارسال کند؛ برای محافظت کامل DNS، DNS خصوصی را روی خاموش یا خودکار بگذارید.",
+  "Open Private DNS settings": "باز کردن تنظیمات DNS خصوصی",
 };

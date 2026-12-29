@@ -423,17 +423,33 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             }, "duru-local-usage").start()
             return
         }
-        val screen = when (action) {
-            "vpn" -> android.provider.Settings.ACTION_VPN_SETTINGS
-            "usage" -> android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS
+        val screens = when (action) {
+            "vpn" -> listOf(android.provider.Settings.ACTION_VPN_SETTINGS)
+            // The literal is the documented Private DNS settings action on
+            // Android 9+; fall back to Wireless settings if unavailable.
+            "private_dns" -> listOf(
+                "android.settings.PRIVATE_DNS_SETTINGS",
+                android.provider.Settings.ACTION_WIRELESS_SETTINGS,
+            )
+            "usage" -> listOf(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
             else -> { invoke.reject("Unknown privacy action"); return }
         }
         activity.runOnUiThread {
-            try {
-                activity.startActivity(Intent(screen))
+            var lastError: Exception? = null
+            var opened = false
+            for (screen in screens) {
+                try {
+                    activity.startActivity(Intent(screen))
+                    opened = true
+                    break
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+            if (opened) {
                 invoke.resolve(JSObject())
-            } catch (_: Exception) {
-                invoke.reject("Open Android Settings manually to change this option.")
+            } else {
+                invoke.reject("Open Android Settings manually to change this option: ${lastError?.message ?: ""}")
             }
         }
     }
@@ -453,6 +469,24 @@ class VpnPlugin(private val activity: Activity) : Plugin(activity) {
             put("packets", counters?.packets ?: 0L)
             put("interfaces", runCatching { interfaces() }.getOrDefault(org.json.JSONArray()))
         })
+        // Private DNS hostname bypasses the resolver a VpnService sets;
+        // expose it so the UI can warn and open the system setting.
+        val privateDns = runCatching {
+            android.provider.Settings.Global.getString(
+                activity.contentResolver, "private_dns_mode"
+            )
+        }.getOrNull()
+        if (!privateDns.isNullOrBlank()) result.put("privateDns", privateDns)
+        if (privateDns == "hostname") {
+            val specifier = runCatching {
+                android.provider.Settings.Global.getString(
+                    activity.contentResolver, "private_dns_specifier"
+                )
+            }.getOrNull()
+            if (!specifier.isNullOrBlank()) {
+                result.put("privateDnsSpecifier", specifier.take(120))
+            }
+        }
         DuruVpnService.privacyStatus(result)
         result.put("paused", DuruVpnService.isPaused())
         // Paused with the TUN removed: internet is direct and unprotected.

@@ -612,9 +612,9 @@ async fn check_either(
     }
 }
 
-async fn https_check(addr: SocketAddr, url: &str) -> Result<()> {
+async fn https_check(addr: SocketAddr, url: &str, limit: Duration) -> Result<()> {
     super::install_crypto_provider();
-    let client = super::smart::client(addr)?;
+    let client = super::smart::client_with_timeout(addr, limit)?;
     let status = client.head(url).send().await?.status();
     ensure!(status.is_success(), "HTTPS test failed");
     Ok(())
@@ -622,7 +622,18 @@ async fn https_check(addr: SocketAddr, url: &str) -> Result<()> {
 
 const ALTERNATE: &str = "https://speed.cloudflare.com/__down?bytes=1";
 pub(super) async fn check_tunnel(addr: SocketAddr) -> Result<()> {
-    check_either(http_check(addr), https_check(addr, ALTERNATE)).await
+    check_tunnel_with_timeout(addr, Duration::from_secs(6)).await
+}
+
+/// Check a core's exit path with an explicit per-origin timeout.
+/// Lantern's first Smart Location connection can take longer than the
+/// generic 6-second health-check budget; a short budget made a healthy
+/// core fail readiness repeatedly and look stuck in bootstrap.
+pub(super) async fn check_tunnel_with_timeout(
+    addr: SocketAddr,
+    limit: Duration,
+) -> Result<()> {
+    check_either(http_check(addr, limit), https_check(addr, ALTERNATE, limit)).await
 }
 
 /// Startup exit check with one retry: a single transient failure (slow
@@ -639,8 +650,8 @@ pub(super) async fn check_tunnel_retry(addr: SocketAddr) -> Result<()> {
     }
 }
 
-async fn http_check(addr: SocketAddr) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(6), async {
+async fn http_check(addr: SocketAddr, limit: Duration) -> Result<()> {
+    tokio::time::timeout(limit, async {
         let mut s = tokio::net::TcpStream::connect(addr).await?;
         s.write_all(&[5, 1, 0]).await?;
         let mut hello = [0; 2];

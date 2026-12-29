@@ -94,7 +94,7 @@ export const dict: Record<string, string> = {
     "پیش از اتصال، فهرست دیگری وارد کنید.",
 
   // Proton
-  "Your current route stays connected while you choose a Proton server.":
+  "Select Done to apply the new route after choosing a Proton server.":
     "تا وقتی سرور Proton را انتخاب می‌کنید، مسیر فعلی‌تان متصل می‌ماند.",
   "Use installed Proton profile": "استفاده از پروفایل نصب‌شده Proton",
   "Replace Proton VPN profile": "جایگزینی پروفایل Proton VPN",

@@ -73,7 +73,6 @@ export default function App() {
     setTheme(mode);
   }, []);
 
-  const [editingText, setEditingText] = useState(false);
   const [closePending, setClosePending] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [adminDeclined, setAdminDeclined] = useState(false);
@@ -84,6 +83,7 @@ export default function App() {
   const busyRef = useRef<Busy>(null);
   const stateEpoch = useRef(0);
   const dataRef = useRef<UiState | null>(null);
+  const draftRef = useRef<Settings | null>(null);
   const saveRef = useRef(false);
 
   const updateBusy = useCallback((value: Busy) => {
@@ -94,7 +94,6 @@ export default function App() {
   const actionSeq = useRef(0);
 
   useEffect(() => {
-    setEditingText(false);
     const suffix = `${window.location.search}#${page}`;
     try {
       window.history.replaceState(
@@ -249,12 +248,6 @@ export default function App() {
     void start();
   }, [data, start]);
 
-  const connectWithoutTun = useCallback(() => {
-    setAdminDeclined(false);
-    patch({ tun_enabled: false });
-    connectRevision.current = draftRevision.current;
-  }, []);
-
   const stop = useCallback(async () => {
     if (busyRef.current === "stop" || busyRef.current === "save") return;
     const seq = ++actionSeq.current;
@@ -341,6 +334,7 @@ export default function App() {
       updateBusy(null);
     }
     draftRevision.current++;
+    if (connectRevision.current >= 0) connectRevision.current = draftRevision.current;
     dirtyRef.current = true;
     setDraft((current) => (current ? { ...current, ...value } : current));
     setDirty(true);
@@ -350,6 +344,7 @@ export default function App() {
   const discard = useCallback(() => {
     if (saveRef.current || !dataRef.current) return;
     draftRevision.current++;
+    connectRevision.current = -1;
     dirtyRef.current = false;
     setDraft(dataRef.current.settings);
     setDirty(false);
@@ -368,68 +363,118 @@ export default function App() {
           ? tr("This mode requires the SOCKS listener on 127.0.0.1.")
           : null
   );
+  draftRef.current = draft;
 
-  useEffect(() => {
-    if (!draft || !dirty || editingText || validation || saveError || busy) return;
-    const revision = draftRevision.current;
-    const timer = window.setTimeout(async () => {
-      if (busyRef.current || saveRef.current || draftRevision.current !== revision) return;
-      saveRef.current = true;
+  // Save a concrete settings snapshot and restart/start an active managed
+  // engine when needed. Settings drafts are only persisted from an explicit
+  // action (Done, Dashboard quick mode, or window-close save), never while
+  // browsing options connected.
+  const persistDraft = useCallback(async (next: Settings, revision: number): Promise<boolean> => {
+    if (saveRef.current) return false;
+    const current = dataRef.current;
+    if (!current) return false;
+    saveRef.current = true;
+    stateEpoch.current++;
+    const manager = current.settings;
+    const shareOnly =
+      Boolean(manager) &&
+      sameSettingsExceptShare(
+        manager as unknown as Record<string, unknown>,
+        next as unknown as Record<string, unknown>,
+      );
+    const restart =
+      current.managed && engineInfo(current).active && !current.trafficPaused && !shareOnly;
+    updateBusy("save");
+    try {
+      await backend.saveSettings(next);
       stateEpoch.current++;
-      const current = dataRef.current;
-      const manager = current?.settings;
-      const shareOnly =
-        Boolean(manager) &&
-        sameSettingsExceptShare(
-          manager as unknown as Record<string, unknown>,
-          draft as unknown as Record<string, unknown>,
-        );
-      const restart =
-        current?.managed && engineInfo(current).active && !current.trafficPaused && !shareOnly;
-      updateBusy("save");
-
-      try {
-        await backend.saveSettings(draft);
-        stateEpoch.current++;
-        // Keep this revision as the baseline even when a later edit is pending.
-        if (dataRef.current) {
-          dataRef.current = { ...dataRef.current, settings: draft };
-        }
-        if (draftRevision.current === revision) {
-          dirtyRef.current = false;
-          setDirty(false);
-        }
-        if (current?.trafficPaused) {
-          showToast("info", tr("Settings saved for the next connection. The paused tunnel is unchanged."));
-        } else if (restart || (connectRevision.current === revision && draftRevision.current === revision && current?.engine !== "external")) {
-          setExit(null);
-          setExitError(null);
-          try {
-            const needsAdmin =
-              current?.platform === "windows" && draft.tun_enabled && !current?.elevated;
-            if (restart && !needsAdmin) await backend.stopEngine();
-            await backend.startEngine();
-            setAdminDeclined(false);
-            if (connectRevision.current === revision) setPage("dashboard");
-          } catch (error) {
-            if (errorText(error) === "admin_declined") setAdminDeclined(true);
-            else showToast("error", tr("Settings saved. Reconnect failed. {error}", { error: errorText(error) }));
-          }
-        } else if (current?.engine === "external") {
-          showToast("info", tr("Settings saved. Restart the external engine to apply them."));
-        }
-        stateEpoch.current++;
-        await refresh();
-      } catch (error) {
-        if (draftRevision.current === revision) setSaveError(errorText(error));
-      } finally {
-        saveRef.current = false;
-        updateBusy(null);
+      if (dataRef.current) {
+        dataRef.current = { ...dataRef.current, settings: next };
       }
-    }, 500);
+      if (draftRevision.current === revision) {
+        dirtyRef.current = false;
+        setDirty(false);
+      }
+      setSaveError(null);
+      if (current.trafficPaused) {
+        showToast("info", tr("Settings saved for the next connection. The paused tunnel is unchanged."));
+      } else if (restart || (connectRevision.current === revision && draftRevision.current === revision && current.engine !== "external")) {
+        setExit(null);
+        setExitError(null);
+        try {
+          const needsAdmin =
+            current.platform === "windows" && next.tun_enabled && !current.elevated;
+          if (restart && !needsAdmin) await backend.stopEngine();
+          await backend.startEngine();
+          setAdminDeclined(false);
+          if (connectRevision.current === revision) {
+            connectRevision.current = -1;
+            setPage("dashboard");
+          }
+        } catch (error) {
+          if (errorText(error) === "admin_declined") setAdminDeclined(true);
+          else showToast("error", tr("Settings saved. Reconnect failed. {error}", { error: errorText(error) }));
+        }
+      } else if (current.engine === "external") {
+        showToast("info", tr("Settings saved. Restart the external engine to apply them."));
+      }
+      stateEpoch.current++;
+      await refresh();
+      return true;
+    } catch (error) {
+      if (draftRevision.current === revision) setSaveError(errorText(error));
+      return false;
+    } finally {
+      saveRef.current = false;
+      updateBusy(null);
+    }
+  }, [refresh, showToast, updateBusy]);
 
-    return () => window.clearTimeout(timer);
-  }, [busy, dirty, draft, editingText, refresh, saveError, showToast, updateBusy, validation]);
+  const connectWithoutTun = useCallback(() => {
+    setAdminDeclined(false);
+    const current = dataRef.current;
+    if (!current) return;
+    const next = { ...current.settings, tun_enabled: false };
+    draftRevision.current++;
+    dirtyRef.current = true;
+    setDraft((old) => (old ? { ...old, tun_enabled: false } : old));
+    setDirty(true);
+    setSaveError(null);
+    const revision = draftRevision.current;
+    connectRevision.current = revision;
+    void persistDraft(next, revision);
+  }, [persistDraft]);
+
+  const applyMode = useCallback((mode: Settings["backend"]) => {
+    const current = dataRef.current;
+    if (!current || saveRef.current || busyRef.current) return;
+    const base = dirtyRef.current && draftRef.current ? draftRef.current : current.settings;
+    const next = { ...base, backend: mode };
+    draftRevision.current++;
+    dirtyRef.current = true;
+    setDraft((old) => (old ? { ...old, backend: mode } : old));
+    setDirty(true);
+    setSaveError(null);
+    void persistDraft(next, draftRevision.current);
+  }, [persistDraft]);
+
+  const finishSettings = useCallback(() => {
+    if (saveRef.current || busyRef.current === "save") return;
+    const currentDraft = draftRef.current;
+    if (!currentDraft) return;
+    if (validation || saveError) return;
+    if (!dirtyRef.current) {
+      setSettingsPanel(-1);
+      setPage("dashboard");
+      return;
+    }
+    const revision = draftRevision.current;
+    void persistDraft(currentDraft, revision).then((saved) => {
+      if (!saved) return;
+      setSettingsPanel(-1);
+      setPage("dashboard");
+    });
+  }, [persistDraft, saveError, validation]);
 
   const nativeDesktop = isTauri && data?.mobile === false;
   useEffect(() => {
@@ -439,7 +484,6 @@ export default function App() {
     void deferWindowClose(() => {
       if (!active || (!dirtyRef.current && !saveRef.current)) return false;
       setClosePending(true);
-      setEditingText(false);
       return true;
     }).then((cleanup) => {
       if (active) unlisten = cleanup;
@@ -458,11 +502,15 @@ export default function App() {
       setPage("settings");
       return;
     }
-    if (!dirty && busy !== "save") {
-      setClosePending(false);
-      void closeWindow().catch((error) => showToast("error", errorText(error)));
+    if (busy === "save" || saveRef.current) return;
+    if (dirty) {
+      const currentDraft = draftRef.current;
+      if (currentDraft) void persistDraft(currentDraft, draftRevision.current);
+      return;
     }
-  }, [busy, closePending, dirty, saveError, showToast, validation]);
+    setClosePending(false);
+    void closeWindow().catch((error) => showToast("error", errorText(error)));
+  }, [busy, closePending, dirty, persistDraft, saveError, showToast, validation]);
 
   const clearLogs = useCallback(async () => {
     try {
@@ -558,7 +606,7 @@ export default function App() {
                 data={data}
                 busy={busy}
                 settingsPending={dirty}
-                onMode={(mode) => patch({ backend: mode })}
+                onMode={(mode) => applyMode(mode)}
                 exit={exit}
                 exitError={exitError}
                 onStart={() => void start()}
@@ -577,7 +625,7 @@ export default function App() {
               <SettingsPage
                 onConnectAfterSave={()=>{connectRevision.current=draftRevision.current;}}
                 initialPanel={settingsPanel}
-                onDone={()=>{setSettingsPanel(-1);setPage("dashboard");}}
+                onDone={finishSettings}
                 onLogs={()=>setPage("logs")}
                 t={t}
                 data={data}
@@ -585,7 +633,6 @@ export default function App() {
                 dirty={dirty}
                 busy={busy}
                 onPatch={patch}
-                onEditText={setEditingText}
                 saveError={saveError || validation || null}
                 onDiscard={discard}
                 onOpenConfig={() => void openConfig()}

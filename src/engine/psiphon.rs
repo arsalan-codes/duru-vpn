@@ -489,13 +489,21 @@ async fn wait_ready(
         if name == "lantern" {
             // SOCKS is open but Smart Location may need a while to
             // carry traffic; retry the probe instead of discarding a
-            // healthy core. The outer startup deadline still applies.
+            // healthy core. Use the longer pre-0.9.15 per-origin
+            // timeout: a fresh Lantern circuit can take more than the
+            // generic 6s health-check budget, and failing such a probe
+            // made a working core look stuck in bootstrap.
             let deadline = tokio::time::Instant::now() + LANTERN_TUNNEL_CHECK_TIMEOUT;
             loop {
-                match super::proxy::check_tunnel(internal).await {
+                match super::proxy::check_tunnel_with_timeout(
+                    internal,
+                    Duration::from_secs(12),
+                )
+                .await
+                {
                     Ok(()) => break,
                     Err(err) if tokio::time::Instant::now() >= deadline => return Err(err),
-                    Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+                    Err(_) => tokio::time::sleep(Duration::from_secs(2)).await,
                 }
             }
         } else {

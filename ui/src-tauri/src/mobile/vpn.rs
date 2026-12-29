@@ -33,6 +33,14 @@ pub struct VpnStatus {
     #[serde(default)]
     pub guarded: Option<bool>,
     #[serde(default)]
+    pub direct: Option<bool>,
+    #[serde(default, rename = "resumeInMs")]
+    pub resume_in_ms: Option<u64>,
+    #[serde(default, rename = "privateDns")]
+    pub private_dns: Option<String>,
+    #[serde(default, rename = "privateDnsSpecifier")]
+    pub private_dns_specifier: Option<String>,
+    #[serde(default)]
     pub stopping: bool,
     #[serde(default)]
     pub error: Option<String>,

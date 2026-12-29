@@ -200,11 +200,18 @@ fn snapshot(path: &Path, addr: SocketAddr) -> Option<Snapshot> {
 }
 
 pub(super) fn client(addr: SocketAddr) -> Result<reqwest::Client> {
+    client_with_timeout(addr, Duration::from_secs(6))
+}
+
+pub(super) fn client_with_timeout(
+    addr: SocketAddr,
+    timeout: Duration,
+) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("socks5h://{addr}"))?)
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(6))
+        .timeout(timeout)
         .pool_max_idle_per_host(0)
         .build()?)
 }

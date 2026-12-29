@@ -248,6 +248,9 @@ export interface UiState {
   guarded?: boolean | null;
   /** Paused with the TUN removed: traffic is direct and unprotected. */
   direct?: boolean | null;
+  /** Android Private DNS mode (hostname can override the VPN resolver). */
+  privateDns?: string | null;
+  privateDnsSpecifier?: string | null;
   trafficPaused?: boolean;
   sounds?: boolean;
   engine: EngineState;

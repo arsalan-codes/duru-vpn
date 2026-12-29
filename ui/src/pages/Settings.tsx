@@ -42,7 +42,6 @@ export function SettingsPage({
   dirty,
   busy,
   onPatch,
-  onEditText,
   saveError,
   onDiscard,
   onOpenConfig,
@@ -68,7 +67,6 @@ export function SettingsPage({
   dirty: boolean;
   busy: Busy;
   onPatch: (patch: Partial<Settings>) => void;
-  onEditText: (editing: boolean) => void;
   saveError: string | null;
   onDiscard: () => void;
   onOpenConfig: () => void;
@@ -83,8 +81,7 @@ export function SettingsPage({
   const [panel,setPanel] = useState(initialPanel);
   useEffect(() => {
     document.querySelector(".page-body")?.scrollTo(0,0);
-    onEditText(false);
-  },[panel,onEditText]);
+  },[panel]);
   const windows = data.platform === "windows";
   const listen = parseListen(draft.socks_listen);
   const timeoutFill = Math.min(
@@ -103,7 +100,6 @@ export function SettingsPage({
   const [updating, setUpdating] = useState(false);
   const [feedNotice, setFeedNotice] = useState<string | null>(null);
   const [pending,setPending] = useState<{backend: Settings["backend"]; chain: string[]} | null>(null);
-  const [confirmRoute,setConfirmRoute] = useState<{backend: Settings["backend"]; chain: string[]; label: string} | null>(null);
   const [builder,setBuilder] = useState<string[] | null>(null);
   const selected = pending?.backend ?? draft.backend;
   const mode = selected === "xray" || selected === "sing-box" ? "subscription" : selected;
@@ -124,28 +120,10 @@ export function SettingsPage({
     void backend.psiphonProfileReady().then(setProfileReady).catch(() => undefined);
   }, [panel]);
 
-  function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string, confirmed = false) {
-    // Browsing engines must not restart a live connection: while
-    // connected, a route change asks first. Import flows and the
-    // confirmed apply pass through.
-    if (!imported && !confirmed && data.engine === "running" && !data.trafficPaused
-        && (engine !== draft.backend
-          || (engine === "chain" && chain.join() !== draft.chain.join()))) {
-      const label = engine === "chain"
-        ? chain.map(chainEngineLabel).join(" → ")
-        : modes.find(([id]) => id === engine)?.[1] ?? engine;
-      setConfirmRoute({ backend: engine, chain, label });
-      return;
-    }
+  function selectRoute(engine: Settings["backend"], chain: string[] = [], imported?: string) {
     setProfileError(null);
     setProfileSetup(false);
     const hops = engine === "chain" ? chain : [engine];
-    // Keep the working proxy up while the user refreshes Proton's directory.
-    // They can choose a new server or explicitly reuse the installed profile.
-    if (!imported && data.engine === "running" && hops.includes("proton")) {
-      setPending({backend:engine,chain});
-      return;
-    }
     if (!hops.length || proxyKinds.some(k=>hops.includes(k)&&k!==imported&&!libraries[k]) || (hops.includes("proton") && !protonReady && imported !== "proton")
         || (hops.includes("psiphon") && !profileReady && imported !== "psiphon")) {
       setPending({backend:engine,chain});
@@ -282,15 +260,7 @@ export function SettingsPage({
   };
 
   return (
-    <div
-      className="settings"
-      onFocusCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=search])")) onEditText(true);
-      }}
-      onBlurCapture={(event) => {
-        if (event.target.matches("textarea, input:not([type=range]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=search])")) onEditText(false);
-      }}
-    >
+    <div className="settings">
       <header className="bar">
         <button disabled={importing} onClick={() => panel < 0 ? onDone() : setPanel(-1)}>{panel < 0 ? t("action.done") : t("action.back")}</button>
         <strong>{panels[panel] ?? tr("Settings")}</strong>
@@ -332,29 +302,6 @@ export function SettingsPage({
         <Notice title={t("notice.attention")}>{data.error}</Notice>
       )}
 
-      {confirmRoute && (
-        <div className="confirm-overlay" role="presentation">
-          <div className="confirm-card" role="alertdialog" aria-modal="true"
-            aria-labelledby="reconnect-title" aria-describedby="reconnect-body">
-            <strong id="reconnect-title">{t("reconnect.title", { route: confirmRoute.label })}</strong>
-            <p id="reconnect-body">{t("reconnect.body")}</p>
-            <div className="confirm-actions">
-              <button type="button" className="btn btn-quiet"
-                onClick={() => setConfirmRoute(null)}>
-                {t("reconnect.keep")}
-              </button>
-              <button type="button" className="btn btn-primary" autoFocus
-                onClick={() => {
-                  const route = confirmRoute;
-                  setConfirmRoute(null);
-                  selectRoute(route.backend, route.chain, undefined, true);
-                }}>
-                {t("reconnect.apply")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       <div className="settings-status" role="status">
         <Icon name={saveError ? "alert" : dirty || busy === "save" ? "activity" : "check"} size={16} />
         <span>{saveError || (busy === "save" ? t("settings.applying") : dirty ? t("settings.applyingEdit") : data.engine === "running" && !data.trafficPaused ? t("settings.savedReconnect") : t("settings.savedAuto"))}</span>
@@ -515,7 +462,7 @@ export function SettingsPage({
           }}/>)}
           {includes("proton") && <div className="form-field">
             {pending && protonReady && <>
-              <p className="hint">{tr("Your current route stays connected while you choose a Proton server.")}</p>
+              <p className="hint">{tr("Select Done to apply the new route after choosing a Proton server.")}</p>
               <button type="button" className="btn btn-quiet" disabled={importing}
                 onClick={() => selectRoute(selected, order, "proton")}>{tr("Use installed Proton profile")}</button>
             </>}

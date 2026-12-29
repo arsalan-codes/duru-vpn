@@ -257,6 +257,17 @@ pub fn connectable_addr(listen: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, listen.port())
 }
 
+/// Effective DNS strategy. "direct" sends DNS over UDP directly, which
+/// bypasses the tunnel; while IP leak protection is on, fail safe to the
+/// virtual resolver instead of leaking system DNS.
+pub fn effective_tun_dns(cfg: &Config) -> TunDns {
+    if cfg.tun.ip_leak_protection && cfg.tun.dns == TunDns::Direct {
+        TunDns::Virtual
+    } else {
+        cfg.tun.dns
+    }
+}
+
 /// Effective bypass ranges: the private LAN ranges (when `bypass_lan` is on)
 /// plus the user's `tun.bypass` entries, without duplicates.
 pub fn effective_bypass(cfg: &Config) -> Result<Vec<IpCidr>> {
@@ -605,7 +616,7 @@ pub fn nft_script(cfg: &Config, bypass: &[IpCidr]) -> String {
 
     // tun2proxy only remaps DNS addressed to private resolvers. Pin other
     // system resolvers too, leaving local stubs and engine sockets alone.
-    if let (TunDns::OverTcp, IpAddr::V4(ip)) = (cfg.tun.dns, cfg.tun.dns_addr) {
+    if let (TunDns::OverTcp, IpAddr::V4(ip)) = (effective_tun_dns(cfg), cfg.tun.dns_addr) {
         script.push_str(&format!(
             "  chain dns_service {{\n    type nat hook output priority dstnat; policy accept;\n    meta mark 0x{DNS_MARK:x} ip daddr != 127.0.0.0/8 dnat ip to {ip}\n  }}\n"
         ));
@@ -1334,6 +1345,14 @@ struct WinTunAttempt {
     ipv6: bool,
 }
 
+/// Whether a strict_route/WFP start failure may retry with strict_route off.
+/// Only when both the kill switch and IP leak protection are explicitly off;
+/// otherwise keep failing closed instead of silently leaking DNS/IPv6.
+#[cfg(any(windows, test))]
+fn strict_route_fallback_allowed(cfg: &Config) -> bool {
+    !cfg.tun.kill_switch && !cfg.tun.ip_leak_protection
+}
+
 /// Windows system tunnel: run the bundled sing-box core as a TUN
 /// front-end forwarding into the engine's SOCKS listener. The child is
 /// owned by the returned handle; stopping it removes the adapter,
@@ -1348,8 +1367,8 @@ struct WinTunAttempt {
 ///   name used to fail outright, and worse, the adapter-wait could
 ///   see the *stale* adapter and claim success for a dying child;
 /// * a strict_route/WFP failure retries without strict_route only
-///   when the kill switch is off (leak protection reduced, loudly
-///   logged; with the kill switch on it stays fail-closed);
+///   when both the kill switch and IP leak protection are off (leak
+///   protection reduced, loudly logged; otherwise it stays fail-closed);
 /// * an IPv6 addressing failure retries IPv4-only.
 /// Elevation is verified by the caller (`start_inner`); failures
 /// here are therefore never reported as "needs administrator".
@@ -1443,10 +1462,10 @@ async fn start_windows(
                         }
                     }
                     TunFailClass::StrictRoute
-                        if attempt.strict_route && !cfg.tun.kill_switch =>
+                        if attempt.strict_route && strict_route_fallback_allowed(cfg) =>
                     {
                         warn!(
-                            "strict_route firewall rules failed and the kill switch is off; \
+                            "strict_route firewall rules failed and both kill switch and IP leak protection are off; \
                              retrying without strict_route (IP leak protection reduced)"
                         );
                         attempt.strict_route = false;
@@ -1962,11 +1981,14 @@ async fn start_linux(
     args.tun = Some(cfg.tun.name.clone());
     // Duru VPN installs routing, DNS and the kill switch itself.
     args.setup = false;
-    args.dns = match cfg.tun.dns {
+    args.dns = match effective_tun_dns(cfg) {
         TunDns::Virtual => ArgDns::Virtual,
         TunDns::OverTcp => ArgDns::OverTcp,
         TunDns::Direct => ArgDns::Direct,
     };
+    if cfg.tun.dns == TunDns::Direct && effective_tun_dns(cfg) != TunDns::Direct {
+        warn!("tun.dns = \"direct\" would bypass the tunnel; using virtual DNS while IP leak protection is on");
+    }
     args.dns_addr = cfg.tun.dns_addr;
     args.virtual_dns_pool = cfg.tun.parsed_pool()?;
     args.bypass = bypass.clone();
@@ -2461,6 +2483,36 @@ mod tests {
         assert!(!script.contains("chain leak_guard"));
         assert!(script.contains("dnat ip to 9.9.9.9"));
         assert!(script.contains("ip daddr != 127.0.0.0/8"));
+    }
+
+    #[test]
+    fn direct_dns_is_not_allowed_to_leak_when_protection_is_on() {
+        let mut cfg = tun_cfg();
+        cfg.tun.dns = TunDns::Direct;
+        cfg.tun.dns_addr = "9.9.9.9".parse().unwrap();
+        cfg.tun.ip_leak_protection = true;
+        assert_eq!(effective_tun_dns(&cfg), TunDns::Virtual);
+        let script = nft_script(&cfg, &[]);
+        assert!(script.contains("chain leak_guard"));
+        assert!(!script.contains("dnat ip to 9.9.9.9"));
+        // With leak protection off, an explicit direct DNS choice is kept.
+        cfg.tun.ip_leak_protection = false;
+        assert_eq!(effective_tun_dns(&cfg), TunDns::Direct);
+        assert!(!nft_script(&cfg, &[]).contains("chain leak_guard"));
+    }
+
+    #[test]
+    fn strict_route_is_never_downgraded_while_any_protection_is_on() {
+        let mut cfg = tun_cfg();
+        cfg.tun.kill_switch = false;
+        cfg.tun.ip_leak_protection = true;
+        assert!(!strict_route_fallback_allowed(&cfg));
+        cfg.tun.kill_switch = true;
+        cfg.tun.ip_leak_protection = false;
+        assert!(!strict_route_fallback_allowed(&cfg));
+        cfg.tun.kill_switch = false;
+        cfg.tun.ip_leak_protection = false;
+        assert!(strict_route_fallback_allowed(&cfg));
     }
 
     #[test]
