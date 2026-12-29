@@ -105,10 +105,25 @@ export function tunErrorNeedsElevation(error: string | null): boolean {
   );
 }
 
+/** Startup phases that warrant their own progress label. Generic engine
+ * startup ("starting"/"bootstrapping") keeps the familiar "Connecting",
+ * route name or "Testing routes" copy instead, so an ordinary connect never
+ * looks stuck on "Bootstrapping connection". */
+export function isDetailedPhase(phase: string | null | undefined): boolean {
+  return (
+    phase === "installing_tun" ||
+    phase === "socks_ready" ||
+    phase === "installing_routes" ||
+    phase === "verifying" ||
+    phase === "waiting_network" ||
+    phase === "retrying"
+  );
+}
+
 /**
  * Per-candidate / per-stage detail for the connecting label, so a
- * long bootstrap shows what is being tried instead of one static
- * "Bootstrapping connection · 32s". Falls back to `auto_route`
+ * long TUN/verify stage shows what is being tried instead of one static
+ * "Installing system tunnel · 32s". Falls back to `auto_route`
  * (which the engine updates with the candidates still trying) and
  * then to the backend name; appends bootstrap percent when known.
  */

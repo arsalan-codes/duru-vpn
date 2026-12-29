@@ -541,20 +541,48 @@ async fn bridge_routes(cfg: &Config, lines: &[String]) -> Vec<String> {
     if !cfg!(target_os = "linux") || tun::parked(cfg) {
         return routes;
     }
-    for host in domain_bridge_hosts(lines) {
-        let lookup = tokio::net::lookup_host((host.as_str(), 443));
-        if let Ok(Ok(addrs)) = tokio::time::timeout(Duration::from_secs(2), lookup).await {
-            for addr in addrs.take(4) {
-                let cidr = match addr.ip() {
-                    std::net::IpAddr::V4(v4) => format!("{v4}/32"),
-                    std::net::IpAddr::V6(v6) => format!("{v6}/128"),
-                };
-                if !routes.contains(&cidr) {
-                    routes.push(cidr);
+    let hosts = domain_bridge_hosts(lines);
+    if hosts.is_empty() {
+        return routes;
+    }
+    // Resolve all domain bridges concurrently under one shared deadline,
+    // so several blocked/fake-IP lookups cannot add two seconds each to
+    // every connect before Tor bootstrap starts.
+    let mut lookups = tokio::task::JoinSet::new();
+    for host in hosts {
+        lookups.spawn(async move {
+            let result = tokio::time::timeout(Duration::from_secs(2), async {
+                let addrs = tokio::net::lookup_host((host.as_str(), 443)).await?;
+                Ok::<_, std::io::Error>(addrs.take(4).map(|addr| addr.ip()).collect::<Vec<_>>())
+            })
+            .await;
+            (host, result)
+        });
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !lookups.is_empty() {
+        match tokio::time::timeout_at(deadline, lookups.join_next()).await {
+            Ok(Some(Ok((_host, Ok(Ok(ips)))))) => {
+                for ip in ips {
+                    let cidr = match ip {
+                        std::net::IpAddr::V4(v4) => format!("{v4}/32"),
+                        std::net::IpAddr::V6(v6) => format!("{v6}/128"),
+                    };
+                    if !routes.contains(&cidr) {
+                        routes.push(cidr);
+                    }
                 }
             }
-        } else {
-            warn!(host = %host, "could not resolve domain bridge for TUN bypass; PT traffic may be captured by the tunnel");
+            Ok(Some(Ok((host, _)))) => {
+                warn!(host = %host, "could not resolve domain bridge for TUN bypass; PT traffic may be captured by the tunnel");
+            }
+            Ok(Some(Err(_))) => {}
+            Ok(None) => break,
+            Err(_) => {
+                lookups.abort_all();
+                warn!("timed out resolving domain bridges for TUN bypass; PT traffic may be captured by the tunnel");
+                break;
+            }
         }
     }
     routes

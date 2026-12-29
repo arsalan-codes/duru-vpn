@@ -1,5 +1,15 @@
 # Duru VPN changelog
 
+## 0.9.18-1
+
+### Faster, clearer connecting
+
+- Regular engine startup no longer shows "Bootstrapping connection" on every connect: Tor and other engines keep the familiar "Connecting" / route wording and Auto keeps "Testing routes". Detailed phase labels remain for real tunnel stages (installing system tunnel, installing routes, verifying, waiting for network, retrying).
+- Auto skips Lantern until Lantern has a cached Smart Location profile (from using Lantern standalone or in a chain). A cold Lantern first run can spend minutes fetching its configuration and is too heavy to launch alongside every Auto race candidate, especially on Android; warm Lantern still joins Auto.
+- Psiphon/Proton readiness no longer waits for a slow exit check when the core's own tunnel notice arrives first.
+- Linux TUN resolves all domain bridge endpoints for the bypass concurrently under one 2-second deadline instead of up to 2 seconds per host before Tor bootstrap.
+- Fixed the UI translation test on Windows paths.
+
 ## 0.9.17-1
 
 ### Desktop connections

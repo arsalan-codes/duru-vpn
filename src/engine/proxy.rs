@@ -733,6 +733,24 @@ pub(super) fn lantern_tun_supported(tun_enabled: bool, windows: bool) -> bool {
     !tun_enabled || windows
 }
 
+/// Whether Lantern already has a fetched Smart Location configuration
+/// cached from an earlier standalone or chain connection. A cold first run
+/// creates an anonymous user and fetches its config through kindling, which
+/// can take minutes and is too heavy for an Auto race candidate; Auto only
+/// includes Lantern once its profile is warm (using Lantern standalone or in
+/// a chain warms it). Pure enough to test.
+pub(super) fn lantern_warm(cfg: &Config) -> bool {
+    let dir = cfg.paths.data_dir.join("lantern");
+    let config = std::fs::metadata(dir.join("config.json"));
+    if !config.is_ok_and(|metadata| metadata.len() > 0) {
+        return false;
+    }
+    std::fs::read(dir.join("servers.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok())
+        .is_some_and(|servers| !servers.is_empty())
+}
+
 /// Environment for the Lantern core. As a later chain hop, Radiance dials
 /// its servers through the previous hop's SOCKS listener (the
 /// `duru-carrier` detour our Radiance patch adds); as the entry hop or
@@ -925,6 +943,22 @@ mod tests {
         assert!(lantern_tun_supported(false, true));
         assert!(lantern_tun_supported(true, true));
         assert!(!lantern_tun_supported(true, false));
+    }
+    #[test]
+    fn lantern_auto_candidate_requires_a_cached_profile() {
+        let dir = std::env::temp_dir().join(format!("duru-lantern-warm-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.paths.data_dir = dir.clone();
+        let lantern = dir.join("lantern");
+        std::fs::create_dir_all(&lantern).unwrap();
+        assert!(!lantern_warm(&cfg), "missing files are cold");
+        std::fs::write(lantern.join("config.json"), b"{}").unwrap();
+        assert!(!lantern_warm(&cfg), "config without servers is cold");
+        std::fs::write(lantern.join("servers.json"), b"[]").unwrap();
+        assert!(!lantern_warm(&cfg), "an empty server list is cold");
+        std::fs::write(lantern.join("servers.json"), br#"[{"tag":"lantern-1"}]"#).unwrap();
+        assert!(lantern_warm(&cfg), "cached config and servers are warm");
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn lantern_chain_hop_dials_through_upstream_socks() {

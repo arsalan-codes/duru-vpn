@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
 import { CopyButton, Notice, Spinner } from "../components/ui";
 import { engineInfo } from "../format";
-import { connectDetail } from "../tunstatus";
+import { connectDetail, isDetailedPhase } from "../tunstatus";
 import { pauseResumeAt } from "../bridge";
 import { formatPauseCountdown } from "../platform";
 import { connectedSeconds, formatConnectedTime, pauseKind } from "../uiux";
@@ -101,28 +101,27 @@ export function Dashboard({
   // instead of one opaque "Connecting". Elapsed is local: it starts
   // when this view first sees the connecting state.
   const phase = data.snapshot?.phase ?? (busy === "start" ? "starting" : null);
-  // Candidate/stage detail (auto_route names candidates still trying),
-  // so a long bootstrap updates per candidate instead of one static
-  // "Bootstrapping connection" for the whole wait.
+  // Candidate/stage detail (auto_route names candidates still trying), so
+  // a long TUN stage updates instead of staying static. Generic engine
+  // startup keeps the old "Connecting"/"Testing routes" wording; only
+  // phases that genuinely differ from that get their own label.
   const phaseDetail = connectDetail(data.snapshot);
-  const phaseLabel =
-    phase === "starting"
-      ? t("phase.starting")
-      : phase === "installing_tun"
-        ? t("phase.installing_tun")
-        : phase === "bootstrapping"
-          ? t("phase.bootstrapping")
-          : phase === "socks_ready"
-            ? t("phase.socks_ready")
-            : phase === "installing_routes"
-              ? t("phase.installing_routes")
-              : phase === "verifying"
-                ? t("phase.verifying")
-                : phase === "waiting_network"
-                  ? t("phase.waiting_network")
-                  : phase === "retrying"
-                    ? t("phase.retrying")
-                    : null;
+  const detailed = isDetailedPhase(phase);
+  const phaseLabel = !detailed
+    ? null
+    : phase === "installing_tun"
+      ? t("phase.installing_tun")
+      : phase === "socks_ready"
+        ? t("phase.socks_ready")
+        : phase === "installing_routes"
+          ? t("phase.installing_routes")
+          : phase === "verifying"
+            ? t("phase.verifying")
+            : phase === "waiting_network"
+              ? t("phase.waiting_network")
+              : phase === "retrying"
+                ? t("phase.retrying")
+                : null;
   const connectStarted = useRef<number | null>(null);
   const [connectElapsed, setConnectElapsed] = useState(0);
   useEffect(() => {

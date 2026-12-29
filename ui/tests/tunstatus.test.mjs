@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   connectDetail,
+  isDetailedPhase,
   tunDiagnostics,
   tunErrorFrom,
   tunErrorNeedsElevation,
@@ -94,6 +95,23 @@ test("connect detail follows candidate, then auto_route, with percent", () => {
   );
   assert.equal(connectDetail({ backend: "auto", phase: "starting" }), null);
   assert.equal(connectDetail(null), null);
+});
+
+test("generic startup phases keep the familiar connecting wording", () => {
+  assert.equal(isDetailedPhase("starting"), false);
+  assert.equal(isDetailedPhase("bootstrapping"), false);
+  assert.equal(isDetailedPhase("connected"), false);
+  assert.equal(isDetailedPhase(null), false);
+  for (const phase of [
+    "installing_tun",
+    "socks_ready",
+    "installing_routes",
+    "verifying",
+    "waiting_network",
+    "retrying",
+  ]) {
+    assert.equal(isDetailedPhase(phase), true, phase);
+  }
 });
 
 test("diagnostics carry version/platform/elevated/tun/error/timings, no secrets", () => {

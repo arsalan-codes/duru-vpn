@@ -124,9 +124,13 @@ fn candidates(cfg: &Config) -> Vec<Route> {
         add(Proton, "proton");
     }
     // Lantern is a full Auto candidate too (it was standalone/chain
-    // only): gate on its binary and on TUN support for this platform.
+    // only): gate on its binary, TUN support for this platform, and a
+    // cached Smart Location profile. A cold Lantern first run can spend
+    // minutes fetching its config and slows/overshadows every other
+    // candidate in the race; standalone or chain Lantern warms it.
     if proxy::binary(BackendKind::Lantern).is_ok()
         && proxy::lantern_tun_supported(cfg.tun.enabled, cfg!(windows))
+        && proxy::lantern_warm(cfg)
     {
         add(Lantern, "lantern");
     }

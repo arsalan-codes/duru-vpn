@@ -2,9 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { faSource } from "../src/fa-dict.ts";
 
-const srcDir = new URL("../src", import.meta.url).pathname;
+const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+
+function isI18n(path) {
+  return path.replaceAll("\\", "/").endsWith("/i18n.ts");
+}
 
 function sourceFiles(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -20,12 +25,12 @@ function sourceFiles(dir) {
 function wrappedStrings() {
   const found = new Map();
   for (const file of sourceFiles(srcDir)) {
-    if (file.endsWith("/i18n.ts")) continue; // defines tr(), examples only
+    if (isI18n(file)) continue; // defines tr(), examples only
     const text = readFileSync(file, "utf8");
     for (const match of text.matchAll(/\btr\(\s*"((?:[^"\\]|\\.)*)"/g)) {
       const source = JSON.parse(`"${match[1]}"`);
       if (!found.has(source)) found.set(source, []);
-      found.get(source).push(file.slice(srcDir.length + 1));
+      found.get(source).push(file.slice(srcDir.length + 1).replaceAll("\\", "/"));
     }
   }
   return found;
@@ -44,7 +49,7 @@ test("no stale dictionary entries for strings that no longer exist", () => {
   // when its source still exists as a literal anywhere in src.
   const literals = new Set();
   for (const file of sourceFiles(srcDir)) {
-    if (file.endsWith("/i18n.ts")) continue;
+    if (isI18n(file)) continue;
     const text = readFileSync(file, "utf8");
     for (const match of text.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
       try {

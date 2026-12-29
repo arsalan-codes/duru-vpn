@@ -514,7 +514,21 @@ async fn wait_ready(
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(5));
             if due {
                 last_tunnel_check = Some(std::time::Instant::now());
-                if super::proxy::check_tunnel(internal).await.is_ok() {
+                // Don't let a slow exit check delay readiness when the
+                // core's own tunnel notice arrives meanwhile: that notice
+                // is the fast path and used to be checked every 100ms.
+                let mut check = Box::pin(super::proxy::check_tunnel(internal));
+                let verified = loop {
+                    tokio::select! {
+                        result = check.as_mut() => break result.is_ok(),
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                            if online.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                };
+                if verified {
                     online.store(true, Ordering::Release);
                     info!("{name} tunnel verified through SOCKS before its stdout notice");
                     return Ok(());
@@ -947,6 +961,25 @@ mod tests {
         )
         .await
         .unwrap()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn psiphon_stdout_notice_is_not_blocked_by_a_slow_tunnel_check() {
+        let addr = fake_socks(false).await;
+        let online = Arc::new(AtomicBool::new(false));
+        let progress: Progress = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+        let notice = online.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            notice.store(true, Ordering::Release);
+        });
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_ready("psiphon", addr, &online, &progress),
+        )
+        .await
+        .expect("the stdout notice must end readiness even while an exit check hangs")
         .unwrap();
     }
 
