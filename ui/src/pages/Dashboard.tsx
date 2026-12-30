@@ -80,11 +80,14 @@ export function Dashboard({
   const resumeAt = manual ? pauseResumeAt() : null;
   const countdown = formatPauseCountdown(resumeAt, nowMs);
   useEffect(() => {
-    if (!resumeAt && !manual) return;
+    // Tick while connected for uptime, and while paused for the countdown.
+    // Without connected here the only timer was the pause countdown, so
+    // uptime used the stale mount-time nowMs and stayed stuck at 0s.
+    if (!connected && !resumeAt && !manual) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [resumeAt, manual]);
+  }, [connected, resumeAt, manual]);
   // Optimistic pause/resume: the moment the user taps, traffic is
   // already going direct (or blocked), so the UI must stop saying
   // "Connected" immediately instead of waiting for the next poll.

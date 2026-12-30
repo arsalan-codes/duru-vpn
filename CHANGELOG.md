@@ -1,5 +1,10 @@
 # Duru VPN changelog
 
+## 0.9.20-1
+
+- Fixed the connected uptime counter staying at 0s because the dashboard's clock only ticked while paused.
+- Lantern connects again: the sidecar reported Duru's `0.9.x` app version to Lantern's config endpoint, which now rejects it with HTTP 400, so a cold profile could never fetch its configuration. The engine now reports a Lantern-compatible `9.x` app version and the packaged sidecar no longer embeds Duru's version.
+
 ## 0.9.19-1
 
 ### Connecting and settings

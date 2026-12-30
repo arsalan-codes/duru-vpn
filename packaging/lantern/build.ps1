@@ -39,17 +39,16 @@ try {
     $cmdDir = Join-Path $src 'cmd\duru'
     New-Item -ItemType Directory $cmdDir | Out-Null
     Copy-Item (Join-Path $PSScriptRoot 'main.go'), (Join-Path $PSScriptRoot 'location.go'), (Join-Path $PSScriptRoot 'umask_unix.go'), (Join-Path $PSScriptRoot 'umask_windows.go') $cmdDir
-    # Report the real app version to Lantern instead of upstream's "dev".
-    $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "([^"]+)"' |
-        Select-Object -First 1).Matches[0].Groups[1].Value
-    if (-not $version) { throw 'Could not read version from Cargo.toml' }
+    # The Duru engine passes RADIANCE_VERSION at runtime (a Lantern-compatible
+    # app version). Do not embed Duru's 0.9.x version here: Lantern's config
+    # endpoint rejects it with HTTP 400 and a cold profile never connects.
     $env:GOTOOLCHAIN = 'go1.26.12'
     $env:CGO_ENABLED = '0'
     Push-Location $src
     try {
         go build -mod=readonly -trimpath `
             -tags 'novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme' `
-            -ldflags "-s -w -checklinkname=0 -X github.com/getlantern/radiance/common.Version=$version" `
+            -ldflags "-s -w -checklinkname=0" `
             -o (Join-Path $cache 'lantern.exe') ./cmd/duru
         if ($LASTEXITCODE) { throw 'Lantern build failed' }
     } finally { Pop-Location }

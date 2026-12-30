@@ -762,6 +762,13 @@ pub(super) fn lantern_warm(cfg: &Config) -> bool {
         .is_some_and(|servers| !servers.is_empty())
 }
 
+/// Version reported to Lantern's cloud as X-Lantern-App-Version. Lantern's
+/// config endpoint rejects Duru's own 0.9.x version with HTTP 400, which
+/// leaves a cold profile unable to fetch its config and never connect.
+/// Report a Lantern-compatible 9.x app version instead; Duru's real version
+/// stays in Duru's logs and UI.
+pub(super) const LANTERN_COMPAT_VERSION: &str = "9.2.0";
+
 /// Environment for the Lantern core. As a later chain hop, Radiance dials
 /// its servers through the previous hop's SOCKS listener (the
 /// `duru-carrier` detour our Radiance patch adds); as the entry hop or
@@ -774,9 +781,8 @@ pub(super) fn lantern_env(
 ) -> Vec<(&'static str, String)> {
     let mut env = vec![
         ("RADIANCE_SOCKS_ADDRESS", internal.to_string()),
-        // Radiance reports this version to Lantern's servers; without it
-        // the core identifies as upstream's default "dev" build.
-        ("RADIANCE_VERSION", env!("CARGO_PKG_VERSION").to_owned()),
+        // Radiance reports this as the app version to Lantern's servers.
+        ("RADIANCE_VERSION", LANTERN_COMPAT_VERSION.to_owned()),
     ];
     if let Some(upstream) = upstream {
         env.push(("RADIANCE_OUTBOUND_SOCKS_ADDRESS", upstream.to_string()));
@@ -975,6 +981,7 @@ mod tests {
     fn lantern_chain_hop_dials_through_upstream_socks() {
         let internal: SocketAddr = "127.0.0.1:19090".parse().unwrap();
         let entry = lantern_env(internal, None, None);
+        assert!(entry.contains(&("RADIANCE_VERSION", "9.2.0".to_owned())));
         assert!(
             entry
                 .iter()

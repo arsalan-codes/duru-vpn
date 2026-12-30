@@ -37,10 +37,9 @@ mkdir "$src/cmd/duru"
 cp packaging/lantern/main.go packaging/lantern/location.go \
   packaging/lantern/umask_unix.go packaging/lantern/umask_windows.go \
   "$src/cmd/duru/"
-# Report the real app version to Lantern instead of upstream's "dev".
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-[[ -n $version ]]
-version_flag="-X github.com/getlantern/radiance/common.Version=$version"
+# The Duru engine passes RADIANCE_VERSION at runtime (a Lantern-compatible
+# app version). Do not embed Duru's 0.9.x version here: Lantern's config
+# endpoint rejects it with HTTP 400 and a cold profile never connects.
 linker_flags="-Wl,-z,max-page-size=16384"
 case "${1:-host}" in
   host) out="$cache/lantern" ;;
@@ -65,9 +64,9 @@ cd "$src"
 if [[ ${1:-host} == windows ]]; then
   GOTOOLCHAIN=go1.26.12 go build -mod=readonly -trimpath \
     -tags novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme \
-    -ldflags "-s -w -checklinkname=0 $version_flag" -o "$out" ./cmd/duru
+    -ldflags "-s -w -checklinkname=0" -o "$out" ./cmd/duru
 else
   GOTOOLCHAIN=go1.26.12 go build -mod=readonly -buildmode=pie -trimpath \
     -tags novpn,with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme \
-    -ldflags "-s -w -checklinkname=0 $version_flag '-extldflags=$linker_flags'" -o "$out" ./cmd/duru
+    -ldflags "-s -w -checklinkname=0 '-extldflags=$linker_flags'" -o "$out" ./cmd/duru
 fi
