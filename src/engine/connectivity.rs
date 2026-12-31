@@ -229,14 +229,20 @@ fn parse_adapters_logged(buf: &[u8], tunnel: &str) -> Option<(bool, String)> {
 
 /// Our own Wintun adapter must not count as the physical link, or losing
 /// Wi-Fi while TUN is up would look "online" through the tunnel itself.
-/// Match by interface name, or by a Wintun description only when the
-/// friendly name also looks like ours — another vendor's Wintun VPN may
+/// Match by interface name, or by a Wintun/sing-tun description only when
+/// the friendly name also looks like ours — another vendor's Wintun VPN may
 /// legitimately be the only uplink.
 #[cfg(any(windows, test))]
 fn is_own_tunnel(friendly: &str, description: &str, tunnel: &str) -> bool {
-    friendly.eq_ignore_ascii_case(tunnel)
-        || (description.to_ascii_lowercase().contains("wintun")
-            && friendly.to_ascii_lowercase().contains("duru"))
+    if friendly.eq_ignore_ascii_case(tunnel) {
+        return true;
+    }
+    let description = description.to_ascii_lowercase();
+    let friendly = friendly.to_ascii_lowercase();
+    friendly.contains("duru")
+        && (description.contains("wintun")
+            || description.contains("sing-tun")
+            || description.contains("sing-box"))
 }
 
 pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
@@ -816,6 +822,14 @@ mod tests {
     #[test]
     fn own_tunnel_adapter_is_not_the_physical_link() {
         assert!(is_own_tunnel("duru0", "Wintun Userspace Tunnel", "duru0"));
+        // Alternates (duru4, duru<pid>) use sing-box's own adapter
+        // description rather than the raw Wintun string.
+        assert!(is_own_tunnel("duru4", "sing-tun Tunnel", "duru0"));
+        assert!(is_own_tunnel(
+            "duru4242",
+            "Wintun Userspace Tunnel",
+            "duru0"
+        ));
         // Another vendor's Wintun VPN can be the only uplink; do not
         // exclude it just for being Wintun.
         assert!(!is_own_tunnel(

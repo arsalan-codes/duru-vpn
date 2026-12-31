@@ -1,5 +1,9 @@
 # Duru VPN changelog
 
+## 0.9.21-1
+
+- Windows System Tunnel now skips stale phantom Wintun interface entries that previously exhausted the fixed `duru0`..`duru3` alternate names and blocked every TUN connection, and falls back to a process-unique `duru...` adapter name if needed.
+
 ## 0.9.20-1
 
 - Fixed the connected uptime counter staying at 0s because the dashboard's clock only ticked while paused.

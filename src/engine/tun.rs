@@ -1237,7 +1237,21 @@ fn alternate_adapter_names(base: &str) -> Vec<String> {
     } else {
         (base, 0)
     };
-    (1..=3).map(|step| format!("{stem}{}", start + step)).collect()
+    (1..=32).map(|step| format!("{stem}{}", start + step)).collect()
+}
+
+/// Process-unique aliases used when every deterministic `duruN` name is
+/// already claimed by a stale Wintun entry. Windows keeps removed Wintun
+/// adapters as phantom interface registry entries, and
+/// `ConvertInterfaceAliasToLuid` still resolves those names after the
+/// sing-box process is gone. A fresh alias lets the tunnel start anyway;
+/// it still starts with the configured stem (so the default `duru...`
+/// names remain recognizable as our own adapter by the connectivity gate).
+#[cfg(any(windows, test))]
+fn fallback_adapter_names(base: &str, id: u32) -> Vec<String> {
+    let stem = base.trim_end_matches(|c: char| c.is_ascii_digit());
+    let stem = if stem.is_empty() { base } else { stem };
+    (0..16).map(|step| format!("{stem}{}", id.wrapping_add(step))).collect()
 }
 
 /// Why a sing-box TUN start failed, for the bounded self-heal retry.
@@ -1419,8 +1433,8 @@ async fn start_windows(
                     attempt.name = name;
                 }
                 None => bail!(
-                    "TUN adapter `{}` already exists and no alternate name is free; \
-                     end the leftover sing-box.exe started with duru-tun-singbox.json, or restart Windows",
+                    "TUN adapter `{}` is blocked by stale Wintun entries and no alternate name is free; \
+                     remove stale Wintun adapters or restart Windows",
                     attempt.name
                 ),
             }
@@ -1503,9 +1517,17 @@ async fn start_windows(
 }
 
 /// First alternate adapter name that Windows does not already know.
+/// The deterministic `duruN` aliases come first, then process-unique
+/// aliases: phantom Wintun interfaces linger in Windows' network registry
+/// after crashed/killed runs, so a fixed small set can all look taken and
+/// permanently break TUN mode on that machine.
 #[cfg(windows)]
 async fn free_alternate_name(cfg: &Config, current: &str) -> Option<String> {
-    for name in alternate_adapter_names(&cfg.tun.name) {
+    let fallback = fallback_adapter_names(&cfg.tun.name, std::process::id());
+    for name in alternate_adapter_names(&cfg.tun.name)
+        .into_iter()
+        .chain(fallback)
+    {
         if name != current && interface_index(&name).is_none() {
             return Some(name);
         }
@@ -2793,9 +2815,17 @@ mod tests {
 
     #[test]
     fn windows_self_heal_names_classification_and_error_extraction() {
-        assert_eq!(alternate_adapter_names("duru0"), ["duru1", "duru2", "duru3"]);
-        assert_eq!(alternate_adapter_names("duru9"), ["duru10", "duru11", "duru12"]);
-        assert_eq!(alternate_adapter_names("tun"), ["tun1", "tun2", "tun3"]);
+        let names = alternate_adapter_names("duru0");
+        assert_eq!(&names[..3], ["duru1", "duru2", "duru3"]);
+        assert_eq!(names.last().unwrap(), "duru32");
+        let names = alternate_adapter_names("duru9");
+        assert_eq!(names[0], "duru10");
+        assert_eq!(names.last().unwrap(), "duru41");
+        assert_eq!(alternate_adapter_names("tun")[0], "tun1");
+        let fallback = fallback_adapter_names("duru0", 4242);
+        assert_eq!(&fallback[..2], ["duru4242", "duru4243"]);
+        assert!(fallback_adapter_names("duru0", 4242).iter().all(|name| name.starts_with("duru")));
+        assert_eq!(fallback_adapter_names("tun", 7)[0], "tun7");
 
         assert_eq!(
             classify_tun_failure("create adapter: Cannot create a file when that file already exists"),
