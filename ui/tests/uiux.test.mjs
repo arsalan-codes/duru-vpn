@@ -7,6 +7,7 @@ import {
   formatConnectedTime,
   killSwitchLabel,
   pauseKind,
+  dnsProviderLabel,
   routeHealthNote,
   validChain,
 } from "../src/uiux.ts";
@@ -136,6 +137,15 @@ test("uptime excludes paused time", () => {
   assert.equal(formatConnectedTime(300, labels), "5m 0s");
   assert.equal(formatConnectedTime(9, labels), "9s");
   assert.equal(formatConnectedTime(null, labels), "—");
+});
+
+test("dns tunnel providers keep their Latin names", () => {
+  assert.equal(dnsProviderLabel("masterdns"), "MasterDNS");
+  assert.equal(dnsProviderLabel("stormdns"), "StormDNS");
+  assert.equal(dnsProviderLabel("dnstt"), "DNSTT");
+  assert.equal(dnsProviderLabel("vaydns"), "VayDNS");
+  assert.equal(dnsProviderLabel("soar"), "Soar");
+  assert.equal(dnsProviderLabel("unknown"), "DNS Tunnel");
 });
 
 test("route health note only marks degraded and switching routes", () => {

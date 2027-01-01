@@ -98,6 +98,8 @@ pub enum BackendKind {
     Subscription,
     Lantern,
     Proton,
+    /// DNS tunnel sidecars for networks where only DNS still works.
+    DnsTunnel,
     Chain,
 }
 
@@ -113,7 +115,42 @@ impl BackendKind {
             Self::Subscription => "subscription",
             Self::SingBox => "sing-box",
             Self::Proton => "proton",
+            Self::DnsTunnel => "dns-tunnel",
             Self::Chain => "chain",
+        }
+    }
+}
+
+/// DNS tunnel provider behind [`BackendKind::DnsTunnel`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DnsProvider {
+    /// MasterDnsVPN client (compatible with MasterDNS/StormDNS-lineage servers).
+    #[default]
+    #[serde(rename = "masterdns")]
+    MasterDns,
+    /// StormDNS client (MasterDnsVPN fork with separate resolver policy).
+    #[serde(rename = "stormdns")]
+    StormDns,
+    /// Classic dnstt client (DNS over UDP/DoT/DoH).
+    #[serde(rename = "dnstt")]
+    Dnstt,
+    /// VayDNS client (modern dnstt fork with multi-resolver support).
+    #[serde(rename = "vaydns")]
+    VayDns,
+    /// Lantern Soar multipath DNS tunnel (authenticated resolver discovery).
+    #[serde(rename = "soar")]
+    Soar,
+}
+
+impl DnsProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MasterDns => "masterdns",
+            Self::StormDns => "stormdns",
+            Self::Dnstt => "dnstt",
+            Self::VayDns => "vaydns",
+            Self::Soar => "soar",
         }
     }
 }
@@ -271,6 +308,27 @@ pub struct EngineConfig {
     /// countries an account is offered, so an unavailable choice
     /// falls back to Smart Location at connect time.
     pub lantern_country: Option<String>,
+    /// DNS tunnel provider when `backend = "dns-tunnel"`.
+    pub dns_provider: DnsProvider,
+    /// Tunnel domain delegated to the DNS tunnel server.
+    pub dns_domain: String,
+    /// Server public key: hex for DNSTT/VayDNS, base64 Ed25519 for Soar.
+    pub dns_pubkey: String,
+    /// Resolver list (newline/comma separated). MasterDNS/StormDNS/Soar take
+    /// IP or IP:port; DNSTT/VayDNS take UDP/DoT/DoH resolver specs.
+    pub dns_resolvers: String,
+    /// MasterDNS/StormDNS payload encryption method.
+    pub dns_encryption: String,
+    /// MasterDNS/StormDNS shared encryption key.
+    pub dns_key: String,
+    /// Soar TCP/53 mode: auto, on, only or off.
+    pub dns_transport: String,
+    /// Soar resolver discovery.
+    pub dns_discovery: bool,
+    /// Soar discovery country (two-letter code, optional).
+    pub dns_country: Option<String>,
+    /// Optional override for the DNS tunnel client sidecar.
+    pub dns_binary: Option<PathBuf>,
 }
 
 impl Default for EngineConfig {
@@ -296,6 +354,16 @@ impl Default for EngineConfig {
             psiphon_aggressive: false,
             psiphon_binary: None,
             lantern_country: None,
+            dns_provider: DnsProvider::MasterDns,
+            dns_domain: String::new(),
+            dns_pubkey: String::new(),
+            dns_resolvers: String::new(),
+            dns_encryption: "chacha20".into(),
+            dns_key: String::new(),
+            dns_transport: "auto".into(),
+            dns_discovery: false,
+            dns_country: None,
+            dns_binary: None,
         }
     }
 }
@@ -975,7 +1043,7 @@ impl Config {
             use BackendKind::*;
             let hops = &self.engine.chain;
             if !(2..=3).contains(&hops.len()) || hops.iter().enumerate().any(|(i, h)| {
-                matches!(h, Chain | Auto) || hops[..i].contains(h)
+                matches!(h, Chain | Auto | DnsTunnel) || hops[..i].contains(h)
             }) {
                 bail!("Choose two or three distinct engines in entry-to-exit order");
             }
@@ -995,7 +1063,7 @@ impl Config {
                 bail!("Aether after another engine requires MASQUE");
             }
         }
-        if matches!(self.engine.backend, BackendKind::Lantern | BackendKind::Subscription | BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::Chain) {
+        if matches!(self.engine.backend, BackendKind::Lantern | BackendKind::Subscription | BackendKind::Psiphon | BackendKind::Xray | BackendKind::SingBox | BackendKind::Proton | BackendKind::DnsTunnel | BackendKind::Chain) {
             if self.socks.listen.ip() != std::net::Ipv4Addr::LOCALHOST
                 || self.socks.listen.port() == 0
                 || self.socks.allow_non_loopback
@@ -1005,6 +1073,9 @@ impl Config {
             if self.socks.password.is_some() || self.socks.password_file.is_some() {
                 bail!("This SOCKS listener does not support local password authentication");
             }
+        }
+        if self.engine.backend == BackendKind::DnsTunnel {
+            self.validate_dns_tunnel()?;
         }
         let region = self.engine.psiphon_region.trim().to_ascii_uppercase();
         if !region.is_empty() && (region.len() != 2 || !region.bytes().all(|c| c.is_ascii_uppercase())) {
@@ -1064,8 +1135,207 @@ impl Config {
         let selected = self.bridges.selected.take().map(|line| line.trim().to_owned());
         self.bridges.selected = selected.filter(|line| !line.is_empty());
 
+        self.engine.dns_binary = self.engine.dns_binary.take().filter(|path| !path.as_os_str().is_empty());
+
         Ok(())
     }
+
+    fn validate_dns_tunnel(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.tun.enabled {
+            bail!("DNS Tunnel needs Local proxy mode on Linux: its DNS sockets cannot bypass the System Tunnel");
+        }
+        let provider = self.engine.dns_provider;
+        let domain = self.engine.dns_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if domain.is_empty() {
+            bail!("Set the DNS tunnel domain (the delegated tunnel zone, e.g. t.example.com)");
+        }
+        if domain.len() > 253
+            || !domain.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            bail!("engine.dns_domain must be a valid DNS name such as t.example.com");
+        }
+        self.engine.dns_domain = domain;
+        self.engine.dns_pubkey = self.engine.dns_pubkey.trim().to_owned();
+        match provider {
+            DnsProvider::MasterDns | DnsProvider::StormDns => {
+                let (name, id) = dns_encryption_method(&self.engine.dns_encryption)?;
+                self.engine.dns_encryption = name.to_owned();
+                if id != 0 && self.engine.dns_key.trim().is_empty() {
+                    bail!("Set the DNS tunnel encryption key (it must match the server key)");
+                }
+                if self.engine.dns_key.len() > 4096 {
+                    bail!("engine.dns_key is too long");
+                }
+                let lines = dns_resolver_lines(&self.engine.dns_resolvers);
+                if lines.is_empty() {
+                    bail!("Add at least one DNS resolver for the DNS tunnel");
+                }
+                for line in &lines {
+                    if !valid_dns_resolver_addr(line, true) {
+                        bail!("Invalid DNS resolver `{line}`; use an IP, IP:port or CIDR range");
+                    }
+                }
+            }
+            DnsProvider::Dnstt => {
+                if self.engine.dns_pubkey.len() != 64
+                    || !self.engine.dns_pubkey.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    bail!("DNSTT needs the 64-character hex server public key (server.pub)");
+                }
+                self.engine.dns_pubkey = self.engine.dns_pubkey.to_ascii_lowercase();
+                let lines = dns_resolver_lines(&self.engine.dns_resolvers);
+                if lines.len() != 1 {
+                    bail!("DNSTT supports exactly one resolver; use VayDNS or Soar for several resolvers");
+                }
+                validate_dnstt_resolver(&lines[0], false)?;
+            }
+            DnsProvider::VayDns => {
+                if self.engine.dns_pubkey.len() != 64
+                    || !self.engine.dns_pubkey.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    bail!("VayDNS needs the 64-character hex server public key (server.pub)");
+                }
+                self.engine.dns_pubkey = self.engine.dns_pubkey.to_ascii_lowercase();
+                let lines = dns_resolver_lines(&self.engine.dns_resolvers);
+                if lines.is_empty() {
+                    bail!("Add at least one DNS resolver (udp://, tcp://, dot:// or doh://)");
+                }
+                for line in &lines {
+                    validate_dnstt_resolver(line, true)?;
+                }
+            }
+            DnsProvider::Soar => {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                let valid = STANDARD
+                    .decode(self.engine.dns_pubkey.as_bytes())
+                    .is_ok_and(|bytes| bytes.len() == 32);
+                if !valid {
+                    bail!("Soar needs the server's base64 32-byte Ed25519 public key");
+                }
+                let lines = dns_resolver_lines(&self.engine.dns_resolvers);
+                for line in &lines {
+                    if !valid_dns_resolver_addr(line, false) {
+                        bail!("Invalid Soar resolver `{line}`; use an IP or IP:port");
+                    }
+                }
+                if lines.is_empty() && !self.engine.dns_discovery {
+                    bail!("Add a Soar resolver or enable resolver discovery");
+                }
+                let transport = self.engine.dns_transport.trim().to_ascii_lowercase();
+                self.engine.dns_transport = match transport.as_str() {
+                    "" | "auto" => "auto".to_owned(),
+                    "on" | "only" | "off" => transport,
+                    _ => bail!("engine.dns_transport must be auto, on, only or off"),
+                };
+            }
+        }
+        if provider != DnsProvider::Soar {
+            self.engine.dns_country = None;
+            self.engine.dns_transport = "auto".to_owned();
+        }
+        if let Some(country) = clean_opt(self.engine.dns_country.take()) {
+            let upper = country.to_ascii_uppercase();
+            if upper.len() != 2 || !upper.bytes().all(|b| b.is_ascii_alphabetic()) {
+                bail!("engine.dns_country must be a two-letter country code such as IR");
+            }
+            self.engine.dns_country = Some(upper);
+        }
+        Ok(())
+    }
+}
+
+/// Map the MasterDNS/StormDNS encryption name to the config id used by the
+/// clients (0 = none, 1 = XOR, 2 = ChaCha20, 3/4/5 = AES-GCM).
+pub(crate) fn dns_encryption_method(raw: &str) -> Result<(&'static str, u8)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "chacha20" => Ok(("chacha20", 2)),
+        "none" => Ok(("none", 0)),
+        "xor" => Ok(("xor", 1)),
+        "aes-128-gcm" => Ok(("aes-128-gcm", 3)),
+        "aes-192-gcm" => Ok(("aes-192-gcm", 4)),
+        "aes-256-gcm" => Ok(("aes-256-gcm", 5)),
+        other => bail!(
+            "engine.dns_encryption `{other}` must be none, xor, chacha20, aes-128-gcm, aes-192-gcm or aes-256-gcm"
+        ),
+    }
+}
+
+/// Split the resolver text field into clean entries (newline or comma separated).
+pub(crate) fn dns_resolver_lines(raw: &str) -> Vec<String> {
+    raw.split(['\n', '\r', ','])
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn valid_dns_resolver_addr(line: &str, allow_prefix: bool) -> bool {
+    let text = line.trim();
+    if text.is_empty() || text.len() > 300 || text.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if text.parse::<IpAddr>().is_ok() || text.parse::<SocketAddr>().is_ok() {
+        return true;
+    }
+    if !allow_prefix {
+        return false;
+    }
+    let Some((addr, rest)) = text.split_once('/') else {
+        return false;
+    };
+    if addr.parse::<IpAddr>().is_err() {
+        return false;
+    }
+    let (bits, port_ok) = match rest.split_once(':') {
+        Some((bits, port)) => (bits, port.parse::<u16>().is_ok_and(|p| p != 0)),
+        None => (rest, true),
+    };
+    if !port_ok {
+        return false;
+    }
+    let Ok(bits) = bits.parse::<u8>() else {
+        return false;
+    };
+    let max = if addr.parse::<std::net::Ipv4Addr>().is_ok() { 32 } else { 128 };
+    bits <= max
+}
+
+fn validate_dnstt_resolver(line: &str, allow_tcp: bool) -> Result<()> {
+    let text = line.trim();
+    if text.is_empty() || text.len() > 400 || text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("Invalid DNS resolver `{line}`");
+    }
+    if let Some(url) = text.strip_prefix("doh://") {
+        if !url.starts_with("https://") {
+            bail!("DoH resolver `{text}` must contain an https:// URL (doh://https://...)");
+        }
+        return Ok(());
+    }
+    if text.starts_with("https://") {
+        return Ok(());
+    }
+    for scheme in ["udp://", "dot://", "tcp://"] {
+        if let Some(addr) = text.strip_prefix(scheme) {
+            if addr.is_empty() {
+                bail!("DNS resolver `{text}` is missing an address");
+            }
+            if scheme == "tcp://" && !allow_tcp {
+                bail!("DNSTT does not support TCP DNS; use udp://, dot:// or doh:// (or choose VayDNS)");
+            }
+            return Ok(());
+        }
+    }
+    if text.contains("://") {
+        bail!("Unsupported DNS resolver scheme in `{text}`");
+    }
+    Ok(())
 }
 
 fn clean_opt(value: Option<String>) -> Option<String> {
@@ -1470,6 +1740,70 @@ bypass_processes = [" firefox.exe ", "", "Firefox.EXE", "Code - Insiders.exe", "
             cfg.engine.chain = hops;
             assert!(cfg.validate_settings().is_err());
         }
+    }
+
+    #[test]
+    fn dns_tunnel_providers_validate_their_fields() {
+        let mut cfg: Config = toml::from_str(
+            r#"
+[engine]
+backend = "dns-tunnel"
+dns_provider = "masterdns"
+dns_domain = " T.Example.COM. "
+dns_resolvers = "8.8.8.8, 1.1.1.1:5353"
+dns_encryption = "chacha20"
+dns_key = "secret"
+"#,
+        )
+        .unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.engine.dns_domain, "t.example.com");
+        assert_eq!(cfg.engine.dns_encryption, "chacha20");
+
+        // MasterDNS requires a key unless encryption is none.
+        cfg.engine.dns_encryption = "none".into();
+        cfg.engine.dns_key.clear();
+        cfg.validate().unwrap();
+        cfg.engine.dns_encryption = "xor".into();
+        assert!(cfg.validate().is_err());
+
+        // DNSTT: one resolver, 64 hex key.
+        cfg.engine.dns_provider = DnsProvider::Dnstt;
+        cfg.engine.dns_pubkey = "a".repeat(64);
+        cfg.engine.dns_resolvers = "doh://https://dns.google/dns-query".into();
+        cfg.validate().unwrap();
+        cfg.engine.dns_resolvers = "udp://8.8.8.8\nudp://1.1.1.1".into();
+        assert!(cfg.validate().is_err());
+        cfg.engine.dns_resolvers = "tcp://1.1.1.1".into();
+        assert!(cfg.validate().is_err());
+        cfg.engine.dns_resolvers = "udp://8.8.8.8".into();
+        cfg.engine.dns_pubkey = "not-a-key".into();
+        assert!(cfg.validate().is_err());
+
+        // VayDNS: several mixed resolvers including TCP.
+        cfg.engine.dns_provider = DnsProvider::VayDns;
+        cfg.engine.dns_pubkey = "b".repeat(64);
+        cfg.engine.dns_resolvers = "udp://8.8.8.8\ntcp://1.1.1.1\ndot://dns.google\ndoh://https://dns.google/dns-query".into();
+        cfg.validate().unwrap();
+
+        // Soar: base64 32-byte key, discovery or resolvers required.
+        cfg.engine.dns_provider = DnsProvider::Soar;
+        cfg.engine.dns_pubkey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into();
+        cfg.engine.dns_resolvers.clear();
+        cfg.engine.dns_discovery = false;
+        assert!(cfg.validate().is_err());
+        cfg.engine.dns_discovery = true;
+        cfg.engine.dns_country = Some("ir".into());
+        cfg.engine.dns_transport = "only".into();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.engine.dns_country.as_deref(), Some("IR"));
+        assert_eq!(cfg.engine.dns_transport, "only");
+
+        // DNS tunnel is standalone and cannot be a chain hop.
+        let mut chained = Config::default();
+        chained.engine.backend = BackendKind::Chain;
+        chained.engine.chain = vec![BackendKind::DnsTunnel, BackendKind::Tor];
+        assert!(chained.validate().is_err());
     }
 
     #[test]

@@ -186,6 +186,18 @@ export function formatConnectedTime(
   return fill(labels.s);
 }
 
+/** Display label for a DNS tunnel provider. Proper names stay Latin. */
+export function dnsProviderLabel(name: string): string {
+  switch (name) {
+    case "masterdns": return "MasterDNS";
+    case "stormdns": return "StormDNS";
+    case "dnstt": return "DNSTT";
+    case "vaydns": return "VayDNS";
+    case "soar": return "Soar";
+    default: return "DNS Tunnel";
+  }
+}
+
 /**
  * Extra sub-label while the VPN is still connected but the exit watchdog
  * sees a degraded route or is verifying a replacement. Empty for healthy

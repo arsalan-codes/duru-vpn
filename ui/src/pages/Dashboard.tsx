@@ -7,7 +7,7 @@ import { engineInfo } from "../format";
 import { connectDetail, isDetailedPhase } from "../tunstatus";
 import { pauseResumeAt } from "../bridge";
 import { formatPauseCountdown } from "../platform";
-import { connectedSeconds, formatConnectedTime, pauseKind, routeHealthNote } from "../uiux";
+import { connectedSeconds, formatConnectedTime, dnsProviderLabel, pauseKind, routeHealthNote } from "../uiux";
 import { Icon } from "../icons";
 import { tr, type Translate } from "../i18n";
 import type { Busy, ExitCheck, Settings, UiState } from "../types";
@@ -272,7 +272,9 @@ export function Dashboard({
   }, [session, data.demo, measuring, visible]);
 
   const route =
-    engine === "chain"
+    engine === "dns-tunnel"
+      ? dnsProviderLabel(autoRoute ?? data.settings.dns_provider)
+      : engine === "chain"
       ? (data.snapshot?.aether_mode || data.settings.chain.join(" → "))
           .split(" → ")
           .map((name) =>

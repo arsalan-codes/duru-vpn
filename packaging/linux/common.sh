@@ -49,11 +49,18 @@ linux_stage_package() {
   chmod 755 "$stage"
   "$ROOT/packaging/proxies/fetch.sh" host
   "$ROOT/packaging/lantern/build.sh" host
+  bash "$ROOT/packaging/dns/fetch.sh" host
   linux_require_release_binaries
 
   for name in xray sing-box lantern; do
     install -Dm755 "$ROOT/target/proxies/$name" "$stage/usr/lib/duru-vpn/$name"
     install -Dm644 "$ROOT/target/proxies/LICENSE.$name" "$stage/usr/share/licenses/duru-vpn/LICENSE.$name"
+  done
+  for name in masterdns-client stormdns-client dnstt-client vaydns-client soar-client; do
+    install -Dm755 "$ROOT/target/dns-tunnels/$name" "$stage/usr/lib/duru-vpn/$name"
+  done
+  for name in masterdns stormdns dnstt vaydns soar; do
+    install -Dm644 "$ROOT/target/dns-tunnels/LICENSE.$name" "$stage/usr/share/licenses/duru-vpn/LICENSE.dns-$name"
   done
   install -Dm755 "$CORE" "$stage/usr/bin/duru-vpn"
   install -Dm755 "$GUI" "$stage/usr/bin/duru-vpn-ui"

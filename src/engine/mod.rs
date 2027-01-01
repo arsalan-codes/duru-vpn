@@ -17,6 +17,7 @@ pub mod account;
 pub mod feedback;
 pub mod support;
 pub mod proton;
+pub mod dns_tunnel;
 mod chain;
 pub mod runtime;
 mod sidecar;
@@ -83,6 +84,7 @@ where F: Future<Output = ()> + Send + 'static,
         BackendKind::Proton => return proton::run_until(cfg, shutdown).await,
         BackendKind::Psiphon => return psiphon::run_until(cfg, shutdown).await,
         BackendKind::Lantern => return proxy::lantern(cfg, shutdown).await,
+        BackendKind::DnsTunnel => return dns_tunnel::run_until(cfg, shutdown).await,
         BackendKind::Subscription | BackendKind::Xray | BackendKind::SingBox => return proxy::run(cfg, shutdown).await,
         BackendKind::Tor | BackendKind::Auto => {}
     }

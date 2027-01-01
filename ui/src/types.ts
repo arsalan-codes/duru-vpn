@@ -208,7 +208,7 @@ export interface Settings {
   bridges_top_n: number;
   bridges_startup_probe_limit: number;
   bridges_fetch_country: string | null;
-  backend: "auto" | "tor" | "aether" | "psiphon" | "subscription" | "lantern" | "xray" | "sing-box" | "proton" | "chain";
+  backend: "auto" | "tor" | "aether" | "psiphon" | "subscription" | "lantern" | "xray" | "sing-box" | "proton" | "dns-tunnel" | "chain";
   chain: string[];
   aether_mode: "aether" | "aether-tor" | "tor-aether";
   aether_protocol: "masque" | "wg" | "gool" | "mim";
@@ -232,6 +232,21 @@ export interface Settings {
   aether_exit_loc: string | null;
   /** Preferred Lantern exit country; null means Smart Location. */
   lantern_country: string | null;
+  dns_provider: "masterdns" | "stormdns" | "dnstt" | "vaydns" | "soar";
+  dns_domain: string;
+  dns_pubkey: string;
+  dns_resolvers: string;
+  dns_encryption:
+    | "none"
+    | "xor"
+    | "chacha20"
+    | "aes-128-gcm"
+    | "aes-192-gcm"
+    | "aes-256-gcm";
+  dns_key: string;
+  dns_transport: "auto" | "on" | "only" | "off";
+  dns_discovery: boolean;
+  dns_country: string | null;
 }
 
 /** One country Lantern offered on the last connection. */

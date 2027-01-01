@@ -39,6 +39,7 @@ Windows builds are unsigned. Before installing, compare the file’s SHA256 with
 | [Psiphon](docs/guide.md#psiphon) | Start with the bundled configuration and optionally select a region or transport. |
 | [Proton VPN](docs/guide.md#custom-chains-and-proton-vpn) | Import a WireGuard profile or try experimental guest access and device sign-in. |
 | Lantern · Experimental | Try Radiance Smart Location. The first connection may take several minutes. Availability and limits depend on Lantern. |
+| DNS Tunnel | Last resort when only DNS still works: **MasterDNS**, **StormDNS**, **DNSTT**, **VayDNS** or **Soar** over your own delegated tunnel domain. Slower than a VPN; on Linux use Local proxy mode. |
 | [Chain](docs/guide.md#custom-chains-and-proton-vpn) | Combine compatible engines in entry-to-exit order, such as **Aether → Proton VPN**. |
 
 ## Traffic and privacy

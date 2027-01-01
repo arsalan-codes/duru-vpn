@@ -31,6 +31,46 @@ export const dict: Record<string, string> = {
   "Testing routes · Cancel": "در حال آزمایش مسیرها · لغو",
   "Slow route": "مسیر کند",
   "Switching route": "در حال تغییر مسیر",
+  "DNS Tunnel": "تونل DNS",
+  "Use DNS queries when only DNS still works. Choose MasterDNS, StormDNS, DNSTT, VayDNS or Soar below and enter your own tunnel server details.":
+    "وقتی فقط DNS کار می‌کند از کوئری‌های DNS استفاده کنید. پایین‌تر MasterDNS، StormDNS، DNSTT، VayDNS یا Soar را انتخاب کنید و مشخصات سرور تونل خودتان را وارد کنید.",
+  "DNS tunnel settings": "تنظیمات تونل DNS",
+  "DNS tunnel provider": "سرویس‌دهندهٔ تونل DNS",
+  "Tunnel domain": "دامنهٔ تونل",
+  "The delegated tunnel zone, for example t.example.com; it must match the tunnel server.":
+    "زون تونل واگذارشده، مثلاً t.example.com؛ باید با سرور تونل یکی باشد.",
+  Encryption: "رمزنگاری",
+  None: "بدون رمزنگاری",
+  "Encryption key": "کلید رمزنگاری",
+  "The shared key must match the server's encryption key.":
+    "کلید مشترک باید با کلید رمزنگاری سرور یکی باشد.",
+  Resolvers: "ریزالورها",
+  "Resolver list": "فهرست ریزالورها",
+  "Public key": "کلید عمومی",
+  "64 hex characters from server.pub.": "۶۴ کاراکتر هگز از server.pub.",
+  "Base64 Ed25519 server public key from soar-server pubkey.":
+    "کلید عمومی Ed25519 سرور به‌صورت Base64 از خروجی soar-server pubkey.",
+  "One resolver per line (IP, IP:port, or CIDR). MasterDNS balances across all of them.":
+    "در هر خط یک ریزالور (IP، IP:port یا محدودهٔ CIDR). MasterDNS بین همهٔ آن‌ها توازن برقرار می‌کند.",
+  "Exactly one resolver: udp://IP:port, dot://host[:port], or doh://https://URL.":
+    "دقیقاً یک ریزالور: udp://IP:port، dot://host[:port] یا doh://https://URL.",
+  "One or more resolvers (udp://, tcp://, dot://, or doh://https://URL), one per line.":
+    "یک یا چند ریزالور (udp://، tcp://، dot:// یا doh://https://URL)، در هر خط یکی.",
+  "Soar resolvers (optional when discovery is on): IP or IP:port, one per line.":
+    "ریزالورهای Soar (با فعال‌بودن کشف، اختیاری): IP یا IP:port، در هر خط یکی.",
+  "Discover working resolvers automatically": "کشف خودکار ریزالورهای سالم",
+  "Discovery country (optional)": "کشور کشف (اختیاری)",
+  "Two-letter country code for discovery, such as IR (optional).":
+    "کد دوحرفی کشور برای کشف، مثل IR (اختیاری).",
+  "TCP DNS mode": "حالت DNS روی TCP",
+  Auto: "خودکار",
+  On: "روشن",
+  Only: "فقط",
+  Off: "خاموش",
+  "MasterDNS and StormDNS include a SOCKS5 proxy. DNSTT and VayDNS need the server's upstream target to be a SOCKS5 proxy on the server side; Soar dials destinations through its own SOCKS5 listener.":
+    "MasterDNS و StormDNS پروکسی SOCKS5 داخلی دارند. DNSTT و VayDNS نیاز دارند مقصد بالادستی سرور در سمت سرور یک پروکسی SOCKS5 باشد؛ Soar مقصدها را از طریق شنوندهٔ SOCKS5 خودش برقرار می‌کند.",
+  "DNS tunnels are a last resort with low speed. On Linux use Local proxy mode.":
+    "تونل‌های DNS آخرین راه‌حل و کم‌سرعت هستند. در Linux از حالت پروکسی محلی استفاده کنید.",
   "{route} · Cancel": "{route} · لغو",
   "Connection needs attention": "اتصال نیاز به توجه دارد",
   "Connection": "اتصال",

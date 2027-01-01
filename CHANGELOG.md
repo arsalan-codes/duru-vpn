@@ -1,5 +1,11 @@
 # Duru VPN changelog
 
+## 0.9.24-1
+
+- Added a DNS Tunnel connection mode for networks where only DNS still works, with MasterDNS, StormDNS, DNSTT, VayDNS and Soar providers using your own delegated tunnel domain.
+- Added provider-specific DNS tunnel settings in Connection Mode, including resolver lists, encryption, Soar resolver discovery and TCP DNS fallback; DNS tunnel health checks and Pause are handled like the other sidecar engines.
+- Bundled pinned DNS tunnel clients for Windows and Linux packages (including a small Soar SOCKS5 wrapper) with their license texts; on Linux use Local proxy mode, while Windows System Tunnel bypasses the tunnel sidecars.
+
 ## 0.9.23-1
 
 - Automatically detects slow or failing tunnel routes and fails over to a pre-verified faster or healthier server without dropping the local SOCKS listener or System Tunnel, keeping the connection alive while the route changes.

@@ -3,6 +3,7 @@ import { ServiceList, PrivacyPanel, BypassSwitch, killState, type Rotation } fro
 import { dnsName } from "../privacy";
 import {Psiphon} from "../components/Psiphon";
 import {Lantern} from "../components/Lantern";
+import {DnsTunnel} from "../components/DnsTunnel";
 import {ProtonLogin,Support,Servers,native,library,proxyKinds} from "../components/Services";
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
@@ -75,7 +76,7 @@ export function SettingsPage({
   const panels = [tr("Connection Mode"), tr("Tor Circuits"), tr("Connection Behavior"), tr("Local Proxy"), tr("Configuration"), tr("System Tunnel"), tr("Tor Bridges"), tr("Bypass"), tr("App Updates"), tr("Feedback"), tr("Service Access"), tr("Appearance"), tr("Graph Rotation"), tr("DNS Service"), tr("IP Leak Protection"), tr("Internet Kill Switch"), tr("About Duru VPN"), tr("Pair & Share"), tr("Share Duru VPN")];
   const modes = [
     ["auto", "Auto"], ["subscription", tr("Subscriptions")], ["tor", "Tor"], ["aether", "Aether"],
-    ["psiphon", "Psiphon"], ["proton", "Proton VPN"], ["lantern", "Lantern"], ["chain", tr("Chain")],
+    ["psiphon", "Psiphon"], ["proton", "Proton VPN"], ["lantern", "Lantern"], ["dns-tunnel", tr("DNS Tunnel")], ["chain", tr("Chain")],
   ] as const;
   const [websites, setWebsites] = useState(false);
   const [panel,setPanel] = useState(initialPanel);
@@ -318,7 +319,7 @@ export function SettingsPage({
               <Badge>{data.version}{data.demo && tr(" · Browser preview")}</Badge>
             </div>
             <p>{tr("Open-source VPN client for Android, Linux and Windows. Auto races Tor, Aether and the Psiphon, Proton VPN and subscription engines you have configured, using speed, latency and recent failures; Lantern and chains are manual only.")}</p>
-            <p className="hint">{tr("In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.")}</p>
+            <p className="hint">{tr("In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern, a DNS tunnel for networks where only DNS works, or a subscription powered by Xray or sing-box, or chain up to three compatible engines.")}</p>
             <div className="path-row">
               <div>
                 <span className="field-label">{tr("Source code · AGPL-3.0-only")}</span>
@@ -358,7 +359,7 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <div className="route-picker" role="group" aria-label={tr("Connection mode")}>
-              {modes.map(([id,label]) => <button key={id} type="button"
+              {modes.filter(([id]) => !(data.mobile && id === "dns-tunnel")).map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
                 <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>{tr("Experimental")}</small>}</span>
@@ -368,6 +369,7 @@ export function SettingsPage({
               {selected === "chain" ? tr("Choose the entry and exit. Changes apply when all required profiles are ready.")
                 : selected === "proton" ? tr("Use a WireGuard profile from your Proton account.")
                 : selected === "lantern" ? tr("Radiance connects with a persistent device ID, to Smart Location or the country chosen below. Free access and limits depend on Lantern. First connection can take several minutes while Lantern fetches its configuration.")
+                : selected === "dns-tunnel" ? tr("Use DNS queries when only DNS still works. Choose MasterDNS, StormDNS, DNSTT, VayDNS or Soar below and enter your own tunnel server details.")
                 : mode === "subscription" ? tr("Duru chooses Xray or sing-box for each server in a mixed list.")
                 : selected === "auto"
                 ? tr("Races Tor (direct and bridges), Aether, and the Psiphon, Proton VPN and subscription engines you have configured; Lantern and chains are manual only. Auto measures speed, timing variation and recent failures through Cloudflare and example.com. A manually pinned Tor bridge or protected SOCKS listener keeps Auto on Tor. Choose Tor for Tor-only routing.")
@@ -483,6 +485,7 @@ export function SettingsPage({
             <p className="hint">{t("psiphon.autoNote")}</p>
           )}
           {(includes("psiphon") || selected === "auto") && <Psiphon settings={draft} patch={onPatch}/>}
+          {selected === "dns-tunnel" && <DnsTunnel settings={draft} patch={onPatch}/>}
           {includes("lantern") && <Lantern settings={draft} patch={onPatch} connected={data.engine === "running"}/>}
           {includes("psiphon") && (
             <div className="form-field">

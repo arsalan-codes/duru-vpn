@@ -51,8 +51,8 @@ export const dict: Record<string, string> = {
   " · Browser preview": " · پیش‌نمایش مرورگر",
   "Open-source VPN client for Android, Linux and Windows. Auto races Tor, Aether and the Psiphon, Proton VPN and subscription engines you have configured, using speed, latency and recent failures; Lantern and chains are manual only.":
     "کلاینت VPN متن‌باز برای Android و Linux و Windows. حالت Auto میان Tor و Aether و موتورهای Psiphon و Proton VPN و اشتراک‌هایی که تنظیم کرده‌اید مسابقه می‌دهد و بر اساس سرعت، تأخیر و خطاهای اخیر انتخاب می‌کند؛ Lantern و زنجیره‌ها فقط دستی‌اند.",
-  "In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern or a subscription powered by Xray or sing-box, or chain up to three compatible engines.":
-    "در حالت اتصال، Tor یا Aether یا Psiphon یا Proton VPN یا Lantern آزمایشی یا اشتراکی با Xray یا sing-box را انتخاب کنید، یا تا سه موتور سازگار را زنجیره کنید.",
+  "In Connection Mode, choose Tor, Aether, Psiphon, Proton VPN, experimental Lantern, a DNS tunnel for networks where only DNS works, or a subscription powered by Xray or sing-box, or chain up to three compatible engines.":
+    "در حالت اتصال، Tor یا Aether یا Psiphon یا Proton VPN یا Lantern آزمایشی یا یک تونل DNS برای شبکه‌هایی که فقط DNS در آن‌ها کار می‌کند یا اشتراکی با Xray یا sing-box را انتخاب کنید، یا تا سه موتور سازگار را زنجیره کنید.",
   "Source code · AGPL-3.0-only": "کد منبع · AGPL-3.0-only",
   "Copy project link": "کپی لینک پروژه",
 

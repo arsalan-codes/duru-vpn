@@ -10,8 +10,10 @@ SHA256 against the published checksum first.
 
 Portable ZIP: extract the entire ZIP into a private folder and keep all
 files together; the engines (aether.exe, duru-vpn-psiphon.exe, lantern.exe,
-xray.exe, sing-box.exe), the lyrebird.exe bridge helper and wintun.dll must
-stay next to duru-vpn.exe. Launch duru-vpn-ui.exe. Microsoft Edge WebView2
+xray.exe, sing-box.exe, and the DNS tunnel clients masterdns-client.exe,
+stormdns-client.exe, dnstt-client.exe, vaydns-client.exe and soar-client.exe),
+the lyrebird.exe bridge helper and wintun.dll must stay next to duru-vpn.exe.
+Launch duru-vpn-ui.exe. Microsoft Edge WebView2
 Runtime is required either way.
 
 No console window opens with the app. Engine logs are in the in-app Logs
@@ -68,5 +70,10 @@ https://github.com/getlantern/radiance
 https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.44
 https://dist.torproject.org/torbrowser/16.0.4/ (lyrebird, Tor expert bundle)
 https://www.wintun.net/ (Wintun 0.14.1)
+https://github.com/masterking32/MasterDnsVPN/tree/v2026.11.18.210322-7198b45
+https://github.com/nullroute1970/StormDNS/tree/v2026.05.13.223445-87348df
+https://github.com/net2share/dnstt/tree/v1.20260501.0
+https://github.com/net2share/vaydns/tree/v0.4.1
+https://github.com/getlantern/soar/tree/v0.2.6
 License texts for every bundled component are in the LICENSE.* files in
 this folder.

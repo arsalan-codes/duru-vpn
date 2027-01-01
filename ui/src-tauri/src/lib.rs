@@ -371,7 +371,29 @@ struct Settings {
     aether_exit_loc: Option<String>,
     #[serde(default)]
     lantern_country: Option<String>,
+    #[serde(default = "default_dns_provider")]
+    dns_provider: String,
+    #[serde(default)]
+    dns_domain: String,
+    #[serde(default)]
+    dns_pubkey: String,
+    #[serde(default)]
+    dns_resolvers: String,
+    #[serde(default = "default_dns_encryption")]
+    dns_encryption: String,
+    #[serde(default)]
+    dns_key: String,
+    #[serde(default = "default_dns_transport")]
+    dns_transport: String,
+    #[serde(default)]
+    dns_discovery: bool,
+    #[serde(default)]
+    dns_country: Option<String>,
 }
+
+fn default_dns_provider() -> String { "masterdns".into() }
+fn default_dns_encryption() -> String { "chacha20".into() }
+fn default_dns_transport() -> String { "auto".into() }
 
 fn default_psiphon_protocol() -> String { "auto".into() }
 
@@ -482,6 +504,15 @@ impl Default for Settings {
             aether_peer: None,
             aether_exit_loc: None,
             lantern_country: None,
+            dns_provider: default_dns_provider(),
+            dns_domain: String::new(),
+            dns_pubkey: String::new(),
+            dns_resolvers: String::new(),
+            dns_encryption: default_dns_encryption(),
+            dns_key: String::new(),
+            dns_transport: default_dns_transport(),
+            dns_discovery: false,
+            dns_country: None,
         }
     }
 }
@@ -835,7 +866,7 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
                 .map(|value| value.to_ascii_lowercase())
                 .unwrap_or_else(|| fallback.to_owned())
         };
-        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "subscription", "lantern", "xray", "sing-box", "proton", "chain"], "tor");
+        settings.backend = pick("backend", &["auto", "tor", "aether", "psiphon", "subscription", "lantern", "xray", "sing-box", "proton", "dns-tunnel", "chain"], "tor");
         if let Some(hops) = engine.get("chain").and_then(toml::Value::as_array) {
             settings.chain = hops.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect();
         }
@@ -896,6 +927,20 @@ fn settings_from(value: Option<&toml::Value>) -> Settings {
             .map(str::trim)
             .filter(|value| value.len() == 2 && value.bytes().all(|c| c.is_ascii_alphabetic()))
             .map(|value| value.to_ascii_uppercase());
+        settings.dns_provider = pick("dns_provider", &["masterdns", "stormdns", "dnstt", "vaydns", "soar"], "masterdns");
+        settings.dns_domain = engine.get("dns_domain").and_then(toml::Value::as_str).unwrap_or("").trim().to_owned();
+        settings.dns_pubkey = engine.get("dns_pubkey").and_then(toml::Value::as_str).unwrap_or("").trim().to_owned();
+        settings.dns_resolvers = engine.get("dns_resolvers").and_then(toml::Value::as_str).unwrap_or("").trim().to_owned();
+        settings.dns_encryption = pick("dns_encryption", &["none", "xor", "chacha20", "aes-128-gcm", "aes-192-gcm", "aes-256-gcm"], "chacha20");
+        settings.dns_key = engine.get("dns_key").and_then(toml::Value::as_str).unwrap_or("").to_owned();
+        settings.dns_transport = pick("dns_transport", &["auto", "on", "only", "off"], "auto");
+        settings.dns_discovery = engine.get("dns_discovery").and_then(toml::Value::as_bool).unwrap_or(false);
+        settings.dns_country = engine
+            .get("dns_country")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
     }
 
     if let Some(tun) = root.get("tun") {
@@ -1930,6 +1975,7 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             "xray" => "xray",
             "sing-box" => "sing-box",
             "proton" => "proton",
+            "dns-tunnel" => "dns-tunnel",
             "chain" => "chain",
             _ => "tor",
         });
@@ -2009,6 +2055,48 @@ fn write_settings(path: &Path, settings: &Settings) -> Result<(), String> {
             Some(code) => engine["lantern_country"] = value(code),
             None => {
                 engine.remove("lantern_country");
+            }
+        }
+        engine["dns_provider"] = value(match settings.dns_provider.as_str() {
+            "stormdns" => "stormdns",
+            "dnstt" => "dnstt",
+            "vaydns" => "vaydns",
+            "soar" => "soar",
+            _ => "masterdns",
+        });
+        engine["dns_domain"] = value(settings.dns_domain.trim());
+        engine["dns_pubkey"] = value(settings.dns_pubkey.trim());
+        engine["dns_resolvers"] = value(settings.dns_resolvers.trim());
+        engine["dns_encryption"] = value(match settings.dns_encryption.as_str() {
+            "none" => "none",
+            "xor" => "xor",
+            "aes-128-gcm" => "aes-128-gcm",
+            "aes-192-gcm" => "aes-192-gcm",
+            "aes-256-gcm" => "aes-256-gcm",
+            _ => "chacha20",
+        });
+        if settings.dns_key.is_empty() {
+            engine.remove("dns_key");
+        } else {
+            engine["dns_key"] = value(settings.dns_key.as_str());
+        }
+        engine["dns_transport"] = value(match settings.dns_transport.as_str() {
+            "on" => "on",
+            "only" => "only",
+            "off" => "off",
+            _ => "auto",
+        });
+        engine["dns_discovery"] = value(settings.dns_discovery);
+        let dns_country = settings
+            .dns_country
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| value.len() == 2 && value.bytes().all(|c| c.is_ascii_alphabetic()))
+            .map(|value| value.to_ascii_uppercase());
+        match dns_country {
+            Some(code) => engine["dns_country"] = value(code),
+            None => {
+                engine.remove("dns_country");
             }
         }
 
@@ -2210,7 +2298,7 @@ fn proxy_client() -> Result<(reqwest::Client,String), String> {
         .and_then(toml::Value::as_str)
         .unwrap_or("duru-vpn");
 
-    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "subscription" | "lantern" | "xray" | "sing-box" | "proton" | "chain") {
+    let proxy_url = if matches!(settings.backend.as_str(), "aether" | "psiphon" | "subscription" | "lantern" | "xray" | "sing-box" | "proton" | "dns-tunnel" | "chain") {
         // Both sidecars expose unauthenticated loopback SOCKS.
         format!("socks5h://{listen}")
     } else {
@@ -3240,6 +3328,15 @@ mod tests {
             aether_peer: Some("162.159.192.1:2408".to_owned()),
             aether_exit_loc: Some("!IR,RU".to_owned()),
             lantern_country: Some("de".to_owned()),
+            dns_provider: "dnstt".to_owned(),
+            dns_domain: "t.example.com".to_owned(),
+            dns_pubkey: "a".repeat(64),
+            dns_resolvers: "udp://8.8.8.8".to_owned(),
+            dns_encryption: "aes-256-gcm".to_owned(),
+            dns_key: "secret-key".to_owned(),
+            dns_transport: "only".to_owned(),
+            dns_discovery: true,
+            dns_country: Some("ir".to_owned()),
         };
 
         write_settings(&path, &settings).unwrap();
@@ -3307,6 +3404,14 @@ mod tests {
         // Stored normalized; clearing it removes the key (Smart).
         assert_eq!(read.lantern_country.as_deref(), Some("DE"));
         assert_eq!(parsed["engine"]["lantern_country"].as_str(), Some("DE"));
+        assert_eq!(read.dns_provider, "dnstt");
+        assert_eq!(read.dns_domain, "t.example.com");
+        assert_eq!(read.dns_encryption, "aes-256-gcm");
+        assert_eq!(read.dns_key, "secret-key");
+        assert_eq!(read.dns_transport, "only");
+        assert!(read.dns_discovery);
+        assert_eq!(read.dns_country.as_deref(), Some("IR"));
+        assert_eq!(parsed["engine"]["dns_provider"].as_str(), Some("dnstt"));
 
         // Saving with no custom lines or selection removes those keys.
         let mut cleared = read.clone();

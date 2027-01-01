@@ -50,6 +50,62 @@ function Install-ProxyCore($name, $url, $digest) {
 Install-ProxyCore xray https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip 1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d
 Install-ProxyCore sing-box https://github.com/SagerNet/sing-box/releases/download/v1.14.10/sing-box-1.14.10-windows-amd64.zip d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77
 
+# DNS tunnel clients (last-resort networks where only DNS still works).
+$dnsDir = Join-Path $PWD 'target/dns-tunnels'
+New-Item -ItemType Directory -Force $dnsDir | Out-Null
+function Get-PinnedDnsFile($name, $url, $digest) {
+    $path = Join-Path $dnsDir $name
+    if (-not (Test-Path $path) -or (Get-FileHash $path -Algorithm SHA256).Hash.ToLower() -ne $digest) {
+        Invoke-WebRequest $url -OutFile $path
+    }
+    if ((Get-FileHash $path -Algorithm SHA256).Hash.ToLower() -ne $digest) {
+        throw "Invalid $name archive"
+    }
+    return $path
+}
+function Expand-DnsBinary($archive, $pattern, $targetName) {
+    $dir = Join-Path $dnsDir ("unpack-" + [IO.Path]::GetFileNameWithoutExtension($archive))
+    if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }
+    Expand-Archive $archive -DestinationPath $dir -Force
+    $binary = Get-ChildItem $dir -Recurse -File | Where-Object { $_.Name -like $pattern } | Select-Object -First 1
+    if (-not $binary) { throw "$pattern not found in $archive" }
+    Copy-Item $binary.FullName (Join-Path $stage $targetName)
+}
+$masterZip = Get-PinnedDnsFile 'MasterDnsVPN_Client_Windows_AMD64.zip' 'https://github.com/masterking32/MasterDnsVPN/releases/download/v2026.11.18.210322-7198b45/MasterDnsVPN_Client_Windows_AMD64.zip' '168b6a3f88d49b7bb4856069c95cf2c487637e4123526a616f28e7958ea315ad'
+Expand-DnsBinary $masterZip 'MasterDnsVPN_Client_Windows_AMD64_*.exe' 'masterdns-client.exe'
+$stormZip = Get-PinnedDnsFile 'StormDNS_Client_Windows_AMD64.zip' 'https://github.com/nullroute1970/StormDNS/releases/download/v2026.05.13.223445-87348df/StormDNS_Client_Windows_AMD64.zip' '090049525fe044d2ebdf0bc620f5f0e85efa26c562bcf61654bdf486d3293a48'
+Expand-DnsBinary $stormZip 'StormDNS_Client_Windows_AMD64_*.exe' 'stormdns-client.exe'
+$dnsttExe = Get-PinnedDnsFile 'dnstt-client-windows-amd64.exe' 'https://github.com/net2share/dnstt/releases/download/v1.20260501.0/dnstt-client-windows-amd64.exe' '7ab2852e30edd1af547d8b8af14ef65863ad677255fc1cc54351b7e25881c4d6'
+Copy-Item $dnsttExe (Join-Path $stage 'dnstt-client.exe')
+$vaydnsExe = Get-PinnedDnsFile 'vaydns-client-windows-amd64.exe' 'https://github.com/net2share/vaydns/releases/download/v0.4.1/vaydns-client-windows-amd64.exe' '5289e188a395e2c9bd62eb9687776382a2adf2d42a8e09f6c9cf071e14711993'
+Copy-Item $vaydnsExe (Join-Path $stage 'vaydns-client.exe')
+$soarOut = Join-Path $dnsDir 'soar-client.exe'
+Push-Location 'packaging/dns/soar'
+try {
+    $env:GOTOOLCHAIN = 'auto'
+    & go build -trimpath -ldflags '-s -w' -o $soarOut .
+    if ($LASTEXITCODE) { throw "soar-client build failed: $LASTEXITCODE" }
+} finally {
+    Pop-Location
+}
+Copy-Item $soarOut (Join-Path $stage 'soar-client.exe')
+foreach ($entry in @(
+    @{ Name = 'masterdns'; Url = 'https://raw.githubusercontent.com/masterking32/MasterDnsVPN/v2026.11.18.210322-7198b45/LICENSE' },
+    @{ Name = 'stormdns'; Url = 'https://raw.githubusercontent.com/nullroute1970/StormDNS/v2026.05.13.223445-87348df/LICENSE' },
+    @{ Name = 'dnstt'; Url = 'https://raw.githubusercontent.com/net2share/dnstt/v1.20260501.0/COPYING' },
+    @{ Name = 'vaydns'; Url = 'https://raw.githubusercontent.com/net2share/vaydns/v0.4.1/COPYING' },
+    @{ Name = 'soar'; Url = 'https://raw.githubusercontent.com/getlantern/soar/v0.2.6/LICENSE' }
+)) {
+    $license = Join-Path $dnsDir ("LICENSE." + $entry.Name)
+    Invoke-WebRequest $entry.Url -OutFile $license
+    Copy-Item $license (Join-Path $stage ("LICENSE.dns-" + $entry.Name))
+}
+Invoke-SmokeTest 'masterdns-client.exe' "$stage/masterdns-client.exe" '-version'
+Invoke-SmokeTest 'stormdns-client.exe' "$stage/stormdns-client.exe" '-version'
+Invoke-SmokeTest 'dnstt-client.exe' "$stage/dnstt-client.exe" '-h'
+Invoke-SmokeTest 'vaydns-client.exe' "$stage/vaydns-client.exe" '-h'
+Invoke-SmokeTest 'soar-client.exe' "$stage/soar-client.exe" '-h'
+
 # sing-box must accept a System Tunnel (TUN inbound) configuration; this is
 # the shape the engine generates on Windows. `check` only validates, it does
 # not create the adapter, so no administrator rights are needed here.

@@ -555,6 +555,15 @@ const defaultSettings: Settings = {
   aether_peer: null,
   aether_exit_loc: null,
   lantern_country: null,
+  dns_provider: "masterdns",
+  dns_domain: "",
+  dns_pubkey: "",
+  dns_resolvers: "",
+  dns_encryption: "chacha20",
+  dns_key: "",
+  dns_transport: "auto",
+  dns_discovery: false,
+  dns_country: null,
 };
 
 const BUILTIN_BRIDGE_LINES = [
