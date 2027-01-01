@@ -1,4 +1,5 @@
 import { RouteIcon } from "./RouteIcon";
+import { Icon } from "../icons";
 import { ConfirmAction } from "./ui";
 import {
   serverRows,
@@ -6,7 +7,6 @@ import {
   classifyInput,
   inputKindLabel,
   statusLabel,
-  reasonLabel,
   agoLabel,
   usageSummary,
   expiryState,
@@ -110,7 +110,6 @@ function LiveServers({
   busy: boolean;
   run: (action: string, value?: string, at?: number[]) => Promise<boolean>;
 }) {
-  const [list, setList] = useState(-1);
   const [sort, order] = useState("best"),
     [query, filter] = useState("");
   const [samples, updateSamples] = useState(
@@ -247,164 +246,211 @@ function LiveServers({
   }, [kind, c.revision]);
 
   const rows = useMemo(
-    () => serverRows(c.feeds, samples, query, sort, list, health),
-    [c.feeds, samples, query, sort, list, health],
+    () => serverRows(c.feeds, samples, query, sort, -1, health),
+    [c.feeds, samples, query, sort, health],
   );
   const { awake, sleeping } = splitSleeping(rows);
+  const autoMode = c.automatic !== false;
 
   const renderRow = ({ i, j, key, name, core, protocol, sample: s, health: h }: (typeof rows)[number]) => {
-    const active = c.automatic !== true && key === c.active.join(",");
+    const active = !autoMode && key === c.active.join(",");
     const latency = s?.latency ?? h?.latency;
-    const ping = s?.ping ?? h?.ping;
+    const checkingRow = checking === key;
+    const state = checkingRow ? "checking" : (h?.status ?? "unknown");
+    const badge = checkingRow
+      ? tr("Checking…")
+      : latency != null
+        ? tr("{n} ms", { n: Math.round(latency) })
+        : state === "suspended"
+          ? tr("Unreachable")
+          : state === "unknown"
+            ? tr("Pending")
+            : labelText(statusLabel(state));
+    const tone =
+      checkingRow || state === "unknown"
+        ? "idle"
+        : state === "suspended"
+          ? "bad"
+          : state === "unstable" || (latency != null && latency > 1200)
+            ? "warn"
+            : "good";
     return (
-      <div className="server-row" key={key}>
+      <div className="sub-server-row" key={key} data-active={active || undefined}>
         <button
           type="button"
+          className="sub-server-pick"
           disabled={busy}
           aria-pressed={active}
-          onClick={() => run("select", "", [i, j])}
-          style={{
-            display: "grid",
-            gap: ".25rem",
-            textAlign: "left",
-            background: "none",
-            border: 0,
-            color: "inherit",
-            cursor: "pointer",
-            padding: 0,
-          }}
+          onClick={() => void run("select", "", [i, j])}
         >
-          <strong>{name}</strong>
-          <small>
-            {protocol && <span className="proto-badge">{protocol}</span>}
-            {core && <><RouteIcon name={core}/>{core === "xray" ? "Xray" : "sing-box"} · </>}
-            {tr("List {n}", { n: i + 1 })} · #{j + 1}
-            {active ? " · " + tr("Selected") : ""}
-          </small>
-          <span>
-            {checking === key
-              ? tr("Checking…")
-              : h
-                ? labelText(statusLabel(h.status)) +
-                  (h.status === "suspended" && h.reason
-                    ? " · " + labelText(reasonLabel(h.reason))
-                    : "") +
-                  (h.status === "suspended"
-                    ? " · " + tr("last worked {ago}", { ago: agoText(h.last_ok) })
-                    : "")
-                : tr("Pending")}
-            {latency != null
-              ? " · " + tr("Ping {ping} ms · Latency {latency} ms", { ping: String(ping), latency })
-              : h && h.status !== "unknown" && h.status !== "suspended" && h.reason
-                ? " · " + labelText(reasonLabel(h.reason))
-                : ""}
+          <span className="sub-server-radio" aria-hidden="true">
+            {active && <Icon name="check" size={13} />}
+          </span>
+          <span className="sub-server-info">
+            <strong>{name}</strong>
+            <small>
+              {protocol && <span className="proto-badge">{protocol}</span>}
+              {core && <span>{core === "xray" ? "Xray" : "sing-box"}</span>}
+              {c.feeds.length > 1 && <span>{tr("List {n}", { n: i + 1 })}</span>}
+            </small>
+          </span>
+          <span className="sub-server-state" data-tone={tone}>
+            {badge}
           </span>
         </button>
         <button
           type="button"
-          className="btn btn-quiet"
-          style={{ justifySelf: "start" }}
-          disabled={busy || testing || checking === key}
+          className="sub-server-retest"
+          aria-label={tr("Retest")}
+          title={tr("Retest")}
+          disabled={busy || testing || checkingRow}
           onClick={() => void retest(i, j)}
         >
-          {tr("Retest")}
+          <Icon name="refresh" size={15} />
         </button>
       </div>
     );
   };
 
-  return (
+  const serverList = (
     <>
-      <label className="hint">
-        {tr("Server choice")}
-        <select
-          className="input"
-          disabled={busy}
-          value={c.automatic == null ? "inherit" : String(c.automatic)}
-          onChange={(e) => run("automatic", e.target.value)}
-        >
-          <option value="inherit">{tr("Follow connection mode")}</option>
-          <option value="true">{tr("Automatic · fastest healthy")}</option>
-          <option value="false">{tr("Manual · selected server")}</option>
-        </select>
-      </label>
-      <p className="hint">
-        {tr("Auto uses healthy servers only, ranked by response time, variation and failures. Dead servers sleep with growing retry delays instead of being retested constantly. Tap a row to pin it manually; a manual choice always overrides sleeping.")}
-      </p>
-      {c.feeds.length > 1 && <div className="sub-filters" role="group" aria-label={tr("Filter by list")}>
-        <button aria-pressed={list === -1} onClick={() => setList(-1)}>{tr("All · {n}", { n: total })}</button>
-        {c.feeds.map((feed, i) => <button key={i} aria-pressed={list === i}
-          onClick={() => setList(i)}>{tr("List {n} · {count}", { n: i + 1, count: feed.names.length })}</button>)}
-      </div>}
-      <input
-        className="input"
-        type="search"
-        placeholder={tr("Find a server or core")}
-        aria-label={tr("Find a server")}
-        value={query}
-        onChange={(e) => filter(e.target.value)}
-      />
-      <div className="server-sort">
-        <select
-          className="input"
-          value={sort}
-          aria-label={tr("Sort servers")}
-          onChange={(e) => order(e.target.value)}
-        >
-          <option value="best">{tr("Best first")}</option>
-          <option value="ping">{tr("Ping")}</option>
-          <option value="latency">{tr("Latency")}</option>
-          <option value="name">{tr("Name")}</option>
-          <option value="original">{tr("Import order")}</option>
-        </select>
-        {testing ? (
-          <button
-            className="btn btn-quiet"
-            onClick={() => {
-              cancel.current = true;
-            }}
-          >
-            {tr("Cancel testing")}
-          </button>
-        ) : (
-          <button
-            className="btn btn-quiet"
-            disabled={busy}
-            onClick={() => void sweep("round")}
-          >
-            {tr("Test now")}
-          </button>
-        )}
-      </div>
-      {!!status && <small role="status">{status}</small>}
+      {total > 6 && (
+        <input
+          className="input sub-search"
+          type="search"
+          placeholder={tr("Find a server or core")}
+          aria-label={tr("Find a server")}
+          value={query}
+          onChange={(e) => filter(e.target.value)}
+        />
+      )}
       <div
-        className="server-results"
+        className="sub-server-list"
         aria-label={tr("{title} servers", { title: kind === "subscription" ? tr("Subscription") : kind === "xray" ? "Xray" : "sing-box" })}
         role="group"
       >
         {awake.map(renderRow)}
-        {!rows.length && <p>{tr("No matching servers")}</p>}
-        {!!sleeping.length && (
-          <details>
-            <summary>
-              {tr("Sleeping · {n} (unreachable, retrying with backoff)", { n: sleeping.length })}
-            </summary>
-            <button
-              type="button"
-              className="btn btn-quiet"
-              disabled={busy || testing}
-              onClick={() => void sweep("suspended")}
-            >
-              {tr("Test all sleeping")}
-            </button>
-            {sleeping.map(renderRow)}
-          </details>
-        )}
+        {!rows.length && <p className="sub-none">{tr("No matching servers")}</p>}
       </div>
-      <small className="hint">
-        {tr("Ping measures an HTTP round trip through the core. Latency includes TLS verification. A cheap reachability check runs first, so dead servers never start a core.")}
-      </small>
     </>
+  );
+
+  return (
+    <section className="sub-server-panel" aria-label={tr("Server choice")}>
+      <header className="sub-panel-head">
+        <h3>{tr("Server choice")}</h3>
+      </header>
+      <div className="sub-mode" role="radiogroup" aria-label={tr("Server choice")}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={autoMode}
+          className="sub-mode-option"
+          disabled={busy}
+          onClick={() => void run("automatic", "true")}
+        >
+          <i className="sub-mode-icon"><Icon name="zap" size={18} /></i>
+          <span>
+            <strong>{tr("Automatic")}</strong>
+            <small>{tr("Fastest working server")}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!autoMode}
+          className="sub-mode-option"
+          disabled={busy}
+          onClick={() => void run("automatic", "false")}
+        >
+          <i className="sub-mode-icon"><Icon name="route" size={18} /></i>
+          <span>
+            <strong>{tr("Manual")}</strong>
+            <small>{tr("Choose from the list")}</small>
+          </span>
+        </button>
+      </div>
+      {autoMode ? (
+        <details className="sub-disclosure">
+          <summary>
+            <Icon name="layers" size={16} />
+            <span>{tr("View servers")}</span>
+            <em>{total}</em>
+          </summary>
+          <div className="sub-disclosure-body">{serverList}</div>
+        </details>
+      ) : (
+        <div className="sub-manual-list">{serverList}</div>
+      )}
+      <details className="sub-disclosure">
+        <summary>
+          <Icon name="settings" size={16} />
+          <span>{tr("Advanced server options")}</span>
+        </summary>
+        <div className="sub-disclosure-body sub-advanced">
+          <label className="sub-field">
+            <span>{tr("Sort servers")}</span>
+            <select
+              className="input"
+              value={sort}
+              aria-label={tr("Sort servers")}
+              onChange={(e) => order(e.target.value)}
+            >
+              <option value="best">{tr("Best first")}</option>
+              <option value="ping">{tr("Ping")}</option>
+              <option value="latency">{tr("Latency")}</option>
+              <option value="name">{tr("Name")}</option>
+              <option value="original">{tr("Import order")}</option>
+            </select>
+          </label>
+          <div className="sub-advanced-row">
+            {testing ? (
+              <button
+                type="button"
+                className="btn btn-quiet"
+                onClick={() => {
+                  cancel.current = true;
+                }}
+              >
+                {tr("Cancel testing")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-quiet"
+                disabled={busy}
+                onClick={() => void sweep("round")}
+              >
+                {tr("Test now")}
+              </button>
+            )}
+            {!!status && <small role="status">{status}</small>}
+          </div>
+          {!!sleeping.length && (
+            <details className="sub-disclosure sub-disclosure-nested">
+              <summary>
+                <Icon name="alert" size={15} />
+                <span>{tr("Unreachable · {n}", { n: sleeping.length })}</span>
+              </summary>
+              <div className="sub-disclosure-body">
+                <button
+                  type="button"
+                  className="btn btn-quiet"
+                  disabled={busy || testing}
+                  onClick={() => void sweep("suspended")}
+                >
+                  {tr("Test unreachable")}
+                </button>
+                <div className="sub-server-list">{sleeping.map(renderRow)}</div>
+              </div>
+            </details>
+          )}
+          <small className="hint">
+            {tr("Ping measures an HTTP round trip through the core. Latency includes TLS verification. A cheap reachability check runs first, so dead servers never start a core.")}
+          </small>
+        </div>
+      </details>
+    </section>
   );
 }
 
@@ -429,16 +475,32 @@ function FeedCard({ feed, index, busy, run, setNotice }: {
   const title = feed.title || (feed.remote
     ? tr("Subscription {n}", { n: index + 1 })
     : tr("Local import {n}", { n: index + 1 }));
+  const expiryDate = usage && usage.expire > 0
+    ? new Date(usage.expire * 1000).toLocaleDateString(language() === "fa" ? "fa-IR" : undefined)
+    : "";
   return (
     <article className="sub-card" data-expiry={expiry}>
-      <div className="sub-card-head">
-        <strong>{title}</strong>
-        <span className="sub-count">{tr("{count} servers", { count: feed.names.length })}</span>
-        {expiry === "expired" && <span className="sub-badge" data-tone="bad">{tr("Expired")}</span>}
-        {expiry === "soon" && <span className="sub-badge" data-tone="warn">{tr("Expires soon")}</span>}
-        {usage?.percent != null && usage.percent >= 90 && expiry !== "expired" &&
-          <span className="sub-badge" data-tone="warn">{tr("Almost out of data")}</span>}
-      </div>
+      <header className="sub-card-head">
+        <span className="sub-card-icon" aria-hidden="true">
+          <Icon name={feed.remote ? "globe" : "download"} size={18} />
+        </span>
+        <div className="sub-card-title">
+          <strong>{title}</strong>
+          <small>
+            {tr("{count} servers", { count: feed.names.length })}
+            {" · "}
+            {feed.remote ? tr("Subscription") : tr("Local import")}
+          </small>
+        </div>
+        {(expiry === "expired" || expiry === "soon" || (usage?.percent != null && usage.percent >= 90)) && (
+          <div className="sub-badges">
+            {expiry === "expired" && <span className="sub-badge" data-tone="bad">{tr("Expired")}</span>}
+            {expiry === "soon" && <span className="sub-badge" data-tone="warn">{tr("Expires soon")}</span>}
+            {usage?.percent != null && usage.percent >= 90 && expiry !== "expired" &&
+              <span className="sub-badge" data-tone="warn">{tr("Almost out of data")}</span>}
+          </div>
+        )}
+      </header>
       {usage && (
         <div className="sub-usage">
           {usage.percent != null && (
@@ -447,40 +509,67 @@ function FeedCard({ feed, index, busy, run, setNotice }: {
               <span data-high={usage.percent >= 90 || undefined} style={{ width: `${usage.percent}%` }} />
             </div>
           )}
-          <p className="hint">
+          <div className="sub-usage-facts">
             {usage.percent != null ? (
-              <>
+              <span>
+                <b dir="ltr">{formatBytes(usage.remaining ?? 0)}</b> {tr("left")}
+                {" · "}
                 <span dir="ltr">{formatBytes(usage.used)} / {formatBytes(usage.total)}</span>
-                {" "}{tr("used")} · <span dir="ltr">{formatBytes(usage.remaining ?? 0)}</span> {tr("left")}
-              </>
+              </span>
             ) : (
-              <>
+              <span>
                 <span dir="ltr">{formatBytes(usage.used)}</span> {tr("used · unlimited")}
-              </>
+              </span>
             )}
             {usage.expire > 0 && (
-              <>
-                {" · "}
+              <span>
                 {expiry === "expired"
-                  ? <>{tr("expired")} <span dir="ltr">{new Date(usage.expire * 1000).toLocaleDateString(language() === "fa" ? "fa-IR" : undefined)}</span></>
-                  : <>{daysLeft(usage.expire)} {tr("days left")} · {tr("until")} <span dir="ltr">{new Date(usage.expire * 1000).toLocaleDateString(language() === "fa" ? "fa-IR" : undefined)}</span></>}
-              </>
+                  ? <>{tr("expired")} <span dir="ltr">{expiryDate}</span></>
+                  : <>{daysLeft(usage.expire)} {tr("days left")}</>}
+              </span>
             )}
-          </p>
+          </div>
         </div>
       )}
-      <p className="hint">
-        {feed.remote ? tr("Subscription") : tr("Local import")}
-        {feed.updated_at ? " · " + tr("updated {ago}", { ago: agoText(feed.updated_at) }) : ""}
-        {!!feed.skipped && " · " + tr("{n} unsupported entries skipped", { n: feed.skipped })}
-      </p>
-      {feed.cores && <div className="sub-summary">
-        {["xray", "sing-box"].map(core => {
-          const count = feed.cores?.filter(k => k === core).length;
-          return count ? <small key={core}><RouteIcon name={core}/>{core === "xray" ? "Xray" : core} · {count}</small> : null;
-        })}
-      </div>}
-      {editing ? (
+      <footer className="sub-card-foot">
+        <small className="hint">
+          {feed.updated_at ? tr("updated {ago}", { ago: agoText(feed.updated_at) }) : null}
+        </small>
+        <div className="sub-card-actions">
+          {feed.remote && (
+            <button className="btn btn-sm btn-ghost" disabled={busy}
+              onClick={async () => {
+                if (await run("refresh", "", [index, 0]))
+                  setNotice(tr("Subscription refreshed. Checking servers…"));
+              }}>
+              <Icon name="refresh" size={15} /> {tr("Refresh")}
+            </button>
+          )}
+          <details className="sub-manage">
+            <summary className="btn btn-sm btn-quiet">{tr("Manage")}</summary>
+            <div className="sub-manage-body">
+              <button className="btn btn-quiet" disabled={busy}
+                onClick={() => { setName(feed.title ?? ""); setEditing(true); }}>
+                {tr("Rename")}
+              </button>
+              {feed.web_page_url && (
+                <button className="btn btn-quiet" disabled={busy}
+                  onClick={() => void native("open_page", { page: "subscription", body: feed.web_page_url }).catch(() => undefined)}>
+                  {tr("Provider page")}
+                </button>
+              )}
+              {!!feed.skipped && (
+                <small className="hint">{tr("{n} unsupported entries skipped", { n: feed.skipped })}</small>
+              )}
+              <ConfirmAction label={tr("Remove list")} disabled={busy}
+                className="btn btn-quiet sub-danger"
+                message={tr("Remove this server list from this device?")}
+                onConfirm={() => void run("remove", "", [index, 0])} />
+            </div>
+          </details>
+        </div>
+      </footer>
+      {editing && (
         <div className="sub-rename">
           <input className="input" value={name} autoFocus maxLength={80}
             aria-label={tr("Subscription name")}
@@ -490,29 +579,6 @@ function FeedCard({ feed, index, busy, run, setNotice }: {
               if (await run("rename", name.trim(), [index, 0])) setEditing(false);
             }}>{tr("Save name")}</button>
           <button className="btn btn-quiet" onClick={() => setEditing(false)}>{tr("Cancel")}</button>
-        </div>
-      ) : (
-        <div className="sub-actions">
-          {feed.remote && (
-            <button className="btn btn-quiet" disabled={busy}
-              onClick={async () => {
-                if (await run("refresh", "", [index, 0]))
-                  setNotice(tr("Subscription refreshed. Checking servers…"));
-              }}>{tr("Refresh")}</button>
-          )}
-          <button className="btn btn-quiet" disabled={busy}
-            onClick={() => { setName(feed.title ?? ""); setEditing(true); }}>
-            {tr("Rename")}
-          </button>
-          {feed.web_page_url && (
-            <button className="btn btn-quiet" disabled={busy}
-              onClick={() => void native("open_page", { page: "subscription", body: feed.web_page_url }).catch(() => undefined)}>
-              {tr("Provider page")}
-            </button>
-          )}
-          <ConfirmAction label={tr("Remove list")} disabled={busy}
-            message={tr("Remove this server list from this device?")}
-            onConfirm={() => void run("remove", "", [index, 0])} />
         </div>
       )}
     </article>
@@ -635,58 +701,98 @@ export function Servers({
     }
   }
   return (
-    <div className="form-field services">
-      <div className="sub-import">
-      <h3><RouteIcon name={kind}/>{kind === "subscription" ? tr("Add subscription") : tr("{title} servers", { title })}</h3>
-      <button
-        type="button"
-        className="btn btn-primary"
-        disabled={busy}
-        onClick={() => void importFromClipboard()}
-      >
-        {tr("Import from clipboard")}
-      </button>
-      <p className="hint">
-        {tr("Copy an HTTPS subscription link or a server config, then tap once. You will see a short preview before anything is saved. Only import trusted sources; profiles and subscription URLs are stored locally.")}
-      </p>
-      {preview && (
-        <div role="status">
-          <p>
-            <strong>
-              {labelText(inputKindLabel(preview.data.kind, preview.data.count))} ·{" "}
-              {preview.data.count === 1
-                ? tr("{n} server", { n: preview.data.count })
-                : tr("{n} servers", { n: preview.data.count })}
-            </strong>
-            {!!preview.data.cores.xray && <> · Xray {preview.data.cores.xray}</>}
-            {!!preview.data.cores["sing-box"] && (
-              <> · sing-box {preview.data.cores["sing-box"]}</>
-            )}
-            {!!preview.data.skipped && (
-              <> · {tr("{n} unsupported skipped", { n: preview.data.skipped })}</>
-            )}
-          </p>
-          <p className="hint">{preview.data.names.join(", ")}</p>
-          {preview.data.duplicate != null ? (
-            <>
-              <p role="alert" className="field-error">
-                {tr("Already imported. Use Refresh to update this subscription.")}
-              </p>
+    <div className="form-field services sub-page">
+      <section className="sub-import-card" aria-labelledby={`${kind}-import-title`}>
+        <header className="sub-import-head">
+          <span className="sub-import-icon" aria-hidden="true"><RouteIcon name={kind} /></span>
+          <div>
+            <h3 id={`${kind}-import-title`}>
+              {kind === "subscription" ? tr("Add subscription") : tr("{title} servers", { title })}
+            </h3>
+            <p className="hint">
+              {kind === "subscription"
+                ? tr("Copy your subscription link and tap the button below.")
+                : tr("Copy a server link or config and tap the button below.")}
+            </p>
+          </div>
+        </header>
+        <button
+          type="button"
+          className="btn btn-primary sub-cta"
+          disabled={busy}
+          onClick={() => void importFromClipboard()}
+        >
+          <Icon name="copy" size={18} />
+          {tr("Import from clipboard")}
+        </button>
+        <button
+          type="button"
+          className="btn btn-quiet sub-manual-toggle"
+          aria-expanded={manualOpen}
+          onClick={() => setManualOpen((open) => !open)}
+        >
+          {tr("Enter manually or from file")}
+        </button>
+        {preview && (
+          <div className="sub-preview" role="status">
+            <div className="sub-preview-head">
+              <span className="sub-preview-icon" aria-hidden="true"><Icon name="check" size={17} /></span>
               <div>
-                {preview.data.remote && (
+                <strong>
+                  {labelText(inputKindLabel(preview.data.kind, preview.data.count))} ·{" "}
+                  {preview.data.count === 1
+                    ? tr("{n} server", { n: preview.data.count })
+                    : tr("{n} servers", { n: preview.data.count })}
+                </strong>
+                <small>
+                  {!!preview.data.cores.xray && <>Xray {preview.data.cores.xray}</>}
+                  {!!preview.data.cores.xray && !!preview.data.cores["sing-box"] && " · "}
+                  {!!preview.data.cores["sing-box"] && <>sing-box {preview.data.cores["sing-box"]}</>}
+                  {!!preview.data.skipped && <> · {tr("{n} unsupported skipped", { n: preview.data.skipped })}</>}
+                </small>
+              </div>
+            </div>
+            {!!preview.data.names.length && (
+              <p className="sub-preview-names">{preview.data.names.join(", ")}</p>
+            )}
+            {preview.data.duplicate != null ? (
+              <>
+                <p role="alert" className="field-error">
+                  {tr("Already imported. Use Refresh to update this subscription.")}
+                </p>
+                <div className="sub-preview-actions">
+                  {preview.data.remote && (
+                    <button
+                      className="btn btn-primary"
+                      disabled={busy}
+                      onClick={async () => {
+                        if (await run("refresh", "", [preview.data.duplicate!, 0])) {
+                          setPreview(undefined);
+                          setNotice(tr("Subscription refreshed. Checking servers…"));
+                        }
+                      }}
+                    >
+                      {tr("Refresh it")}
+                    </button>
+                  )}
                   <button
-                    className="btn btn-primary"
+                    className="btn btn-quiet"
                     disabled={busy}
-                    onClick={async () => {
-                      if (await run("refresh", "", [preview.data.duplicate!, 0])) {
-                        setPreview(undefined);
-                        setNotice(tr("Subscription refreshed. Checking servers…"));
-                      }
-                    }}
+                    onClick={() => setPreview(undefined)}
                   >
-                    {tr("Refresh it")}
+                    {tr("Cancel")}
                   </button>
-                )}{" "}
+                </div>
+              </>
+            ) : (
+              <div className="sub-preview-actions">
+                <button
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => void confirmImport()}
+                >
+                  {tr("Import")}
+                </button>
                 <button
                   className="btn btn-quiet"
                   disabled={busy}
@@ -695,104 +801,113 @@ export function Servers({
                   {tr("Cancel")}
                 </button>
               </div>
-            </>
-          ) : (
-            <div>
+            )}
+          </div>
+        )}
+        {!!notice && <p className="sub-notice" role="status">{notice}</p>}
+        {clearOffer && (
+          <p className="sub-notice">
+            {tr("The subscription secret is still in your clipboard.")}{" "}
+            <button
+              type="button"
+              className="btn btn-quiet"
+              onClick={async () => {
+                try {
+                  if (isTauri && !/Android/i.test(navigator.userAgent)) {
+                    await native("clear_clipboard");
+                  } else {
+                    await navigator.clipboard.writeText("");
+                  }
+                  setClearOffer(false);
+                  setNotice(tr("Clipboard cleared."));
+                } catch {
+                  fail(tr("Could not clear the clipboard here; clear it manually."));
+                }
+              }}
+            >
+              {tr("Clear clipboard")}
+            </button>
+          </p>
+        )}
+        {manualOpen && (
+          <div className="sub-manual-entry">
+            <textarea
+              className="input mono"
+              disabled={busy}
+              rows={2}
+              value={input}
+              placeholder={tr("Share links, HTTPS subscription or outbound JSON")}
+              aria-label={tr("{title} import", { title })}
+              onChange={(e) => edit(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <div className="sub-manual-actions">
+              <label className="btn btn-ghost sub-file">
+                <Icon name="download" size={16} />
+                {tr("Choose file")}
+                <input
+                  type="file"
+                  aria-label={tr("Load {title} file", { title })}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!f) return;
+                    if (f.size > 2097152) return fail(tr("File exceeds 2 MiB"));
+                    try {
+                      await startPreview((await f.text()).trim(), "file");
+                    } catch {
+                      fail(tr("Cannot read file"));
+                    }
+                  }}
+                />
+              </label>
               <button
                 className="btn btn-primary"
-                disabled={busy}
-                onClick={() => void confirmImport()}
+                disabled={busy || !input.trim()}
+                onClick={async () => {
+                  if (await run("add", input))
+                    setNotice(tr("Imported. Checking servers…"));
+                }}
               >
-                {tr("Import")}
-              </button>{" "}
-              <button
-                className="btn btn-quiet"
-                disabled={busy}
-                onClick={() => setPreview(undefined)}
-              >
-                {tr("Cancel")}
+                {kind === "subscription" ? tr("Add & use automatically") : tr("Import and select")}
               </button>
             </div>
-          )}
-        </div>
-      )}
-      {!!notice && <p role="status">{notice}</p>}
-      {clearOffer && (
-        <p className="hint">
-          {tr("The subscription secret is still in your clipboard.")}{" "}
-          <button
-            type="button"
-            className="btn btn-quiet"
-            onClick={async () => {
-              try {
-                if (isTauri && !/Android/i.test(navigator.userAgent)) {
-                  await native("clear_clipboard");
-                } else {
-                  await navigator.clipboard.writeText("");
-                }
-                setClearOffer(false);
-                setNotice(tr("Clipboard cleared."));
-              } catch {
-                fail(tr("Could not clear the clipboard here; clear it manually."));
-              }
-            }}
-          >
-            {tr("Clear clipboard")}
-          </button>
-        </p>
-      )}
-      <details
-        open={manualOpen}
-        onToggle={(e) => setManualOpen((e.target as HTMLDetailsElement).open)}
-      >
-        <summary>{tr("Enter manually or from file")}</summary>
-        <textarea
-          className="input mono"
-          disabled={busy}
-          rows={2}
-          value={input}
-          placeholder={tr("Share links, HTTPS subscription or outbound JSON")}
-          aria-label={tr("{title} import", { title })}
-          onChange={(e) => edit(e.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-        />
-        <input
-          type="file"
-          aria-label={tr("Load {title} file", { title })}
-          onChange={async (e) => {
-            const f = e.target.files?.[0];
-            e.target.value = "";
-            if (!f) return;
-            if (f.size > 2097152) return fail(tr("File exceeds 2 MiB"));
-            try {
-              await startPreview((await f.text()).trim(), "file");
-            } catch {
-              fail(tr("Cannot read file"));
-            }
-          }}
-        />
-        <button
-          className="btn btn-primary"
-          disabled={busy || !input.trim()}
-          onClick={async () => {
-            if (await run("add", input))
-              setNotice(tr("Imported. Checking servers…"));
-          }}
-        >
-          {kind === "subscription" ? tr("Add & use automatically") : tr("Import and select")}
-        </button>
-      </details>
-      </div>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="field-error">
+            {error}
+          </p>
+        )}
+      </section>
       {state && !state.feeds.length && (
         <div className="sub-empty">
+          <span className="sub-empty-icon" aria-hidden="true"><Icon name="layers" size={22} /></span>
           <strong>{tr("No subscriptions yet")}</strong>
           <p className="hint">{tr("Import a subscription link or server config above and its servers, data usage and expiry will appear here.")}</p>
         </div>
       )}
-      {!!state?.feeds.length && <h3>{tr("My lists · {n}", { n: state.feeds.length })}</h3>}
       {!!state?.feeds.length && (
         <>
+          <div className="sub-section-head">
+            <h3>{kind === "subscription" ? tr("Subscription") : tr("{title} servers", { title })}</h3>
+            {state.feeds.some(f => f.remote) && (
+              <button className="btn btn-sm btn-quiet" disabled={busy}
+                onClick={async () => {
+                  if (await run("refresh_all"))
+                    setNotice(tr("All subscriptions refreshed. Checking servers…"));
+                }}>
+                <Icon name="refresh" size={15} />
+                {tr("Refresh all subscriptions")}
+              </button>
+            )}
+          </div>
+          <div className="sub-feed-list">
+            {state.feeds.map((f, i) => (
+              <FeedCard key={i} feed={f} index={i} busy={busy} run={run} setNotice={setNotice} />
+            ))}
+          </div>
           <LiveServers
             key={state.revision}
             kind={kind}
@@ -800,20 +915,8 @@ export function Servers({
             run={run}
             busy={busy}
           />
-          {state.feeds.some(f => f.remote) && (
-            <button className="btn btn-quiet" disabled={busy}
-              onClick={async () => {
-                if (await run("refresh_all"))
-                  setNotice(tr("All subscriptions refreshed. Checking servers…"));
-              }}>
-              {tr("Refresh all subscriptions")}
-            </button>
-          )}
-          {state.feeds.map((f, i) => (
-            <FeedCard key={i} feed={f} index={i} busy={busy} run={run} setNotice={setNotice} />
-          ))}
-          {state.automatic !== true && (
-            <label className="preference-check">
+          {state.automatic === false && (
+            <label className="preference-check sub-fallback">
               <input
                 type="checkbox"
                 checked={state.fallback}
@@ -825,12 +928,7 @@ export function Servers({
           )}
         </>
       )}
-      {busy && <p role="status">{tr("Updating servers…")}</p>}
-      {error && (
-        <p role="alert" className="field-error">
-          {error}
-        </p>
-      )}
+      {busy && <p className="sub-busy" role="status">{tr("Updating servers…")}</p>}
     </div>
   );
 }

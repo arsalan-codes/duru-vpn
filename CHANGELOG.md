@@ -1,5 +1,10 @@
 # Duru VPN changelog
 
+## 0.9.22-1
+
+- The connected banner on the dashboard now places the flag of the real exit country behind the status text, resolved from the exit IP, and Connection details plus Exit IP also show the city reported for that address.
+- Redesigned the Subscriptions section around one clear import action and a simple Automatic/Manual server choice, with compact subscription cards for data usage and expiry while advanced server tools stay available behind a disclosure.
+
 ## 0.9.21-1
 
 - Windows System Tunnel now skips stale phantom Wintun interface entries that previously exhausted the fixed `duru0`..`duru3` alternate names and blocked every TUN connection, and falls back to a process-unique `duru...` adapter name if needed.

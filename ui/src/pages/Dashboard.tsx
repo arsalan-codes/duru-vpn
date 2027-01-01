@@ -1,4 +1,4 @@
-import { country, flag, type ExitLocation } from "../countries";
+import { flag, flagImage, place, type ExitLocation } from "../countries";
 import { native } from "../components/Services";
 import { useState, useEffect, useRef } from "react";
 import { Traffic } from "../components/Traffic";
@@ -342,6 +342,7 @@ export function Dashboard({
   };
   const mode =
     data.mobile || data.settings.tun_enabled ? "System VPN" : "Local proxy";
+  const ribbonFlag = connected && location ? flagImage(location.country) : null;
   return (
     <div className="connection" data-state={state}>
       <dialog ref={actions} className="connection-options" aria-labelledby="connection-options-title"
@@ -409,6 +410,13 @@ export function Dashboard({
         </button>
       </header>
       <button className="ribbon" onClick={toggle} disabled={!readyForAction}>
+        {ribbonFlag && (
+          <i
+            className="ribbon-flag"
+            aria-hidden="true"
+            style={{ backgroundImage: `url("${ribbonFlag}")` }}
+          />
+        )}
         <strong aria-live="polite">{status}</strong>
         <span>
           {transition === "pausing"
@@ -526,7 +534,7 @@ export function Dashboard({
         {tr("Connection details")}
         <span>
           {connected && location
-            ? country(location.country)
+            ? place(location)
             : connected && exit
               ? exit.ip
               : mode === "Local proxy" ? tr("Local proxy") : tr("System VPN")}
@@ -537,7 +545,7 @@ export function Dashboard({
         <div className="line exit-ip">
           <div>
             <strong>{tr("Exit IP")}</strong>
-            <small>{country(location.country)} · Cloudflare</small>
+            <small>{place(location)}</small>
           </div>
           <span>{location.ip}</span>
           <CopyButton

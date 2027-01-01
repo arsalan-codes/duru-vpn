@@ -209,11 +209,9 @@ export const dict: Record<string, string> = {
   "Pause download": "توقف دانلود",
   "Cancel download": "لغو دانلود",
   "Download paused. The partial file is kept on this device.": "دانلود متوقف شد. فایل ناقص روی همین دستگاه نگه داشته می\u200cشود.",
-  "used": "مصرف شده",
   "left": "باقی مانده",
   "used · unlimited": "مصرف شده · نامحدود",
   "expired": "منقضی‌شده در",
   "days left": "روز باقی مانده",
-  "until": "تا",
   "already downloaded. Resume continues from there instead of starting over.": "قبلاً دانلود شده است. ادامه از همان‌جا پیش می‌رود، نه از اول.",
 };

@@ -47,20 +47,9 @@ export const dict: Record<string, string> = {
   // --- live server list: rows and controls ---
   "List {n}": "فهرست {n}",
   Selected: "انتخاب‌شده",
-  "last worked {ago}": "آخرین بار {ago} کار کرد",
   Pending: "در انتظار",
-  "Ping {ping} ms · Latency {latency} ms":
-    "پینگ {ping} میلی‌ثانیه · تأخیر {latency} میلی‌ثانیه",
   Retest: "تست دوباره",
   "Server choice": "انتخاب سرور",
-  "Follow connection mode": "پیروی از حالت اتصال",
-  "Automatic · fastest healthy": "خودکار · سریع‌ترین سرور سالم",
-  "Manual · selected server": "دستی · سرور انتخاب‌شده",
-  "Auto uses healthy servers only, ranked by response time, variation and failures. Dead servers sleep with growing retry delays instead of being retested constantly. Tap a row to pin it manually; a manual choice always overrides sleeping.":
-    "Auto فقط از سرورهای سالم استفاده می‌کند و آن‌ها را بر اساس زمان پاسخ، نوسان و خطاها رتبه‌بندی می‌کند. سرورهای مرده به‌جای تست مداوم، با فاصله‌های تلاشِ رو به افزایش می‌خوابند. برای ثابت‌کردن دستی یک سرور روی ردیفش بزنید؛ انتخاب دستی همیشه خوابیدن را نادیده می‌گیرد.",
-  "Filter by list": "فیلتر بر اساس فهرست",
-  "All · {n}": "همه · {n}",
-  "List {n} · {count}": "فهرست {n} · {count}",
   "Find a server or core": "جستجوی سرور یا هسته",
   "Find a server": "جستجوی سرور",
   "Sort servers": "مرتب‌سازی سرورها",
@@ -74,9 +63,6 @@ export const dict: Record<string, string> = {
   "{title} servers": "سرورهای {title}",
   Subscription: "اشتراک",
   "No matching servers": "سرور منطبقی نیست",
-  "Sleeping · {n} (unreachable, retrying with backoff)":
-    "خوابیده · {n} (در دسترس نیستند، با فاصله‌های رو به افزایش دوباره تلاش می‌شود)",
-  "Test all sleeping": "تست همه خوابیده‌ها",
   "Ping measures an HTTP round trip through the core. Latency includes TLS verification. A cheap reachability check runs first, so dead servers never start a core.":
     "پینگ زمان رفت‌وبرگشت HTTP از داخل هسته را می‌سنجد. تأخیر شامل بررسی TLS هم هست. اول یک بررسی سبکِ در دسترس بودن انجام می‌شود تا سرورهای مرده هرگز هسته‌ای را روشن نکنند.",
 
@@ -98,8 +84,6 @@ export const dict: Record<string, string> = {
     "{n} سرور وارد شد. در حال بررسی آن‌ها…",
   "Add subscription": "افزودن اشتراک",
   "Import from clipboard": "وارد کردن از کلیپ‌بورد",
-  "Copy an HTTPS subscription link or a server config, then tap once. You will see a short preview before anything is saved. Only import trusted sources; profiles and subscription URLs are stored locally.":
-    "یک لینک اشتراک HTTPS یا کانفیگ سرور کپی کنید و یک بار بزنید. پیش از ذخیره هر چیزی، پیش‌نمایش کوتاهی می‌بینید. فقط از منابع معتبر وارد کنید؛ پروفایل‌ها و نشانی‌های اشتراک روی همین دستگاه ذخیره می‌شوند.",
   "{n} server": "{n} سرور",
   "{n} servers": "{n} سرور",
   "{n} unsupported skipped": "{n} مورد پشتیبانی‌نشده رد شد",
@@ -126,7 +110,6 @@ export const dict: Record<string, string> = {
   "Imported. Checking servers…": "وارد شد. در حال بررسی سرورها…",
   "Add & use automatically": "افزودن و استفاده خودکار",
   "Import and select": "وارد کن و انتخاب کن",
-  "My lists · {n}": "فهرست‌های من · {n}",
   "Local import": "واردشده محلی",
   "{n} unsupported entries skipped": "{n} مورد پشتیبانی‌نشده رد شد",
   Refresh: "به‌روزرسانی",
@@ -219,4 +202,18 @@ export const dict: Record<string, string> = {
     "این خروجی رد شد. در «حالت اتصال» سرور واجد شرایط دیگری انتخاب کنید، دوباره وصل شوید و دوباره تست کنید.",
   "An HTTP 403 can come from shared exit IP reputation or region and account restrictions. Check service eligibility. A successful public page check does not guarantee account access.":
     "خطای HTTP 403 می‌تواند از اعتبار IP خروجیِ مشترک یا محدودیت‌های منطقه و حساب باشد. واجد شرایط بودن برای سرویس را بررسی کنید. موفق بودن بررسی صفحه عمومی، دسترسی به حساب را تضمین نمی‌کند.",
+
+  // --- subscription redesign ---
+  "Unreachable": "در دسترس نیست",
+  "Fastest working server": "سریع‌ترین سرور سالم",
+  "Manual": "دستی",
+  "Choose from the list": "انتخاب از فهرست",
+  "View servers": "مشاهدهٔ سرورها",
+  "Advanced server options": "تنظیمات پیشرفتهٔ سرور",
+  "Unreachable · {n}": "در دسترس نیست · {n}",
+  "Test unreachable": "تست سرورهای در دسترس‌نیست",
+  "Manage": "مدیریت",
+  "Copy your subscription link and tap the button below.": "لینک اشتراک‌تان را کپی کنید و دکمهٔ زیر را بزنید.",
+  "Copy a server link or config and tap the button below.": "لینک یا کانفیگ سرور را کپی کنید و دکمهٔ زیر را بزنید.",
+  "Choose file": "انتخاب فایل",
 };

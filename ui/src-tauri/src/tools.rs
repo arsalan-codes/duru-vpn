@@ -351,43 +351,127 @@ fn service_access_resolves_all_hosts_through_socks_and_isolates_errors() {
     );
 }
 
+fn valid_country(region: &str) -> bool {
+    region.len() == 2
+        && region.bytes().all(|b| b.is_ascii_uppercase())
+        && !matches!(region, "XX" | "ZZ")
+}
+
 // Both fields must come from the same HTTPS response on the proxied connection.
 // Never look up a requested region or an address on the direct interface.
 fn parse_trace(trace: &str) -> Option<Value> {
     let get = |key: &str| trace.lines().find_map(|line| line.strip_prefix(key));
     let ip = get("ip=")?.parse::<std::net::IpAddr>().ok()?;
     let region = get("loc=")?;
-    if region.len() != 2
-        || !region.bytes().all(|b| b.is_ascii_uppercase())
-        || matches!(region, "XX" | "ZZ")
-    {
+    if !valid_country(region) {
         return None;
     }
     Some(serde_json::json!({"ip":ip.to_string(),"country":region}))
+}
+
+fn clean_geo_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)?
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= 80 && !text.chars().any(char::is_control))
+        .map(ToOwned::to_owned)
+}
+
+// ipwho.is returns the exit address with city/region in one HTTPS response;
+// both fields come from the same proxied lookup as the address.
+fn parse_geo(body: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    if value.get("success").and_then(Value::as_bool) == Some(false) {
+        return None;
+    }
+    let ip = value.get("ip")?.as_str()?.parse::<std::net::IpAddr>().ok()?;
+    let region = value.get("country_code")?.as_str()?;
+    if !valid_country(region) {
+        return None;
+    }
+    let mut info = serde_json::json!({"ip":ip.to_string(),"country":region});
+    if let Some(city) = clean_geo_text(&value, "city") {
+        info["city"] = Value::String(city);
+    }
+    if let Some(country) = clean_geo_text(&value, "country") {
+        info["country_name"] = Value::String(country);
+    }
+    if let Some(subregion) = clean_geo_text(&value, "region") {
+        info["region"] = Value::String(subregion);
+    }
+    Some(info)
+}
+
+async fn read_limited(
+    mut res: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    if !res.status().is_success() {
+        return Err("Exit location unavailable");
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete response")? {
+        if data.len() + chunk.len() > limit {
+            return Err("Unexpected trace response");
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+// City/region lookups are cached per exit IP so frequent UI refreshes and
+// shared exits never hammer the geolocation service.
+static GEO_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, Value, std::time::Instant)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+async fn geolocate(client: &reqwest::Client, ip: &str) -> Option<Value> {
+    if let Ok(cache) = GEO_CACHE.lock() {
+        if let Some((cached_ip, value, at)) = cache.as_ref() {
+            if cached_ip == ip && at.elapsed() < std::time::Duration::from_secs(6 * 3600) {
+                return Some(value.clone());
+            }
+        }
+    }
+    let res = client
+        .get(format!("https://ipwho.is/{ip}"))
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+        .ok()?;
+    let data = read_limited(res, 8192).await.ok()?;
+    let value = parse_geo(&String::from_utf8_lossy(&data))?;
+    if value.get("ip").and_then(Value::as_str) != Some(ip) {
+        return None;
+    }
+    if let Ok(mut cache) = GEO_CACHE.lock() {
+        *cache = Some((ip.to_owned(), value.clone(), std::time::Instant::now()));
+    }
+    Some(value)
 }
 
 #[tauri::command]
 pub async fn exit_location() -> Result<Value, String> {
     let (client, _) = super::proxy_client()?;
     let start = std::time::Instant::now();
-    let mut res = client
+    let res = client
         .get("https://www.cloudflare.com/cdn-cgi/trace")
         .timeout(std::time::Duration::from_secs(8))
         .send()
         .await
         .map_err(|_| "Exit location unavailable")?;
-    if !res.status().is_success() {
-        return Err("Exit location unavailable".into());
-    }
-    let mut data = Vec::new();
-    while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete response")? {
-        if data.len() + chunk.len() > 8192 {
-            return Err("Unexpected trace response".into());
-        }
-        data.extend_from_slice(&chunk);
-    }
+    let data = read_limited(res, 8192).await?;
     let mut info = parse_trace(&String::from_utf8_lossy(&data)).ok_or("Unknown exit country")?;
     info["latency_ms"] = serde_json::json!(start.elapsed().as_millis());
+    if let Some(ip) = info.get("ip").and_then(Value::as_str).map(ToOwned::to_owned) {
+        if let Some(geo) = geolocate(&client, &ip).await {
+            for key in ["city", "country_name", "region"] {
+                if let Some(value) = geo.get(key) {
+                    info[key] = value.clone();
+                }
+            }
+        }
+    }
     Ok(info)
 }
 
@@ -399,6 +483,16 @@ fn validate_exit_location() {
     );
     assert!(parse_trace("loc=US").is_none());
     assert!(parse_trace("ip=192.0.2.1\nloc=XX").is_none());
+    let geo = parse_geo(
+        r#"{"ip":"192.0.2.7","success":true,"country":"Germany","country_code":"DE","region":"Berlin","city":"Berlin"}"#,
+    )
+    .unwrap();
+    assert_eq!(geo["country"], "DE");
+    assert_eq!(geo["city"], "Berlin");
+    assert_eq!(geo["country_name"], "Germany");
+    assert!(parse_geo(r#"{"ip":"192.0.2.7","success":false,"country_code":"DE"}"#).is_none());
+    assert!(parse_geo(r#"{"ip":"bad","success":true,"country_code":"DE"}"#).is_none());
+    assert!(parse_geo(r#"{"ip":"192.0.2.7","success":true,"country_code":"XX"}"#).is_none());
 }
 
 #[tauri::command]
