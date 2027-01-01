@@ -1,5 +1,11 @@
 # Duru VPN changelog
 
+## 0.9.25-1
+
+- DNS Tunnel is now available on Android too: every APK bundles pinned MasterDNS, StormDNS, DNSTT, VayDNS and Soar clients for its ABI with their license texts.
+- Added DNS tunnel profile link import and copy in Settings for `soar://` (WhiteDNS profiles), `masterdns://`, `stormdns://`, `cottendns://`, `dnst://`, `dnstt://`, `vaydns://`, `noizdns://` and `slipnet://` links.
+- Added a verified public resolver list refreshed and tested every two hours by GitHub Actions; Settings can refresh it, use one resolver or apply the fastest set, with a bundled fallback while offline.
+
 ## 0.9.24-1
 
 - Added a DNS Tunnel connection mode for networks where only DNS still works, with MasterDNS, StormDNS, DNSTT, VayDNS and Soar providers using your own delegated tunnel domain.

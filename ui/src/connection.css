@@ -2211,3 +2211,22 @@ button.line:hover,
   font-size: .68rem; font-weight: 700; text-transform: uppercase;
   color: var(--text-dim); vertical-align: 1px;
 }
+.dns-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px; }
+.dns-actions .btn { min-height: 44px; }
+.dns-resolvers {
+  list-style: none; margin: 8px 0; padding: 0;
+  max-height: 300px; overflow: auto;
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface, transparent);
+}
+.dns-resolver-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center; gap: 8px;
+  padding: 4px 10px; border-top: 1px solid var(--border);
+  font-size: .85rem;
+}
+.dns-resolver-row:first-child { border-top: 0; }
+.dns-resolver-row > span:first-child { overflow-wrap: anywhere; }
+.dns-resolver-meta { color: var(--text-dim); font-size: .78rem; white-space: nowrap; }
+.dns-resolver-row .btn { min-height: 44px; }
+.psi h4 { margin: .875rem 0 .25rem; font-size: .95rem; }

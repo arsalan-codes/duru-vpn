@@ -90,15 +90,13 @@ try {
 }
 Copy-Item $soarOut (Join-Path $stage 'soar-client.exe')
 foreach ($entry in @(
-    @{ Name = 'masterdns'; Url = 'https://raw.githubusercontent.com/masterking32/MasterDnsVPN/v2026.11.18.210322-7198b45/LICENSE' },
-    @{ Name = 'stormdns'; Url = 'https://raw.githubusercontent.com/nullroute1970/StormDNS/v2026.05.13.223445-87348df/LICENSE' },
-    @{ Name = 'dnstt'; Url = 'https://raw.githubusercontent.com/net2share/dnstt/v1.20260501.0/COPYING' },
-    @{ Name = 'vaydns'; Url = 'https://raw.githubusercontent.com/net2share/vaydns/v0.4.1/COPYING' },
-    @{ Name = 'soar'; Url = 'https://raw.githubusercontent.com/getlantern/soar/v0.2.6/LICENSE' }
+    @{ Name = 'masterdns'; File = 'masterdns.LICENSE' },
+    @{ Name = 'stormdns'; File = 'stormdns.LICENSE' },
+    @{ Name = 'dnstt'; File = 'dnstt.COPYING' },
+    @{ Name = 'vaydns'; File = 'vaydns.COPYING' },
+    @{ Name = 'soar'; File = 'soar.LICENSE' }
 )) {
-    $license = Join-Path $dnsDir ("LICENSE." + $entry.Name)
-    Invoke-WebRequest $entry.Url -OutFile $license
-    Copy-Item $license (Join-Path $stage ("LICENSE.dns-" + $entry.Name))
+    Copy-Item (Join-Path 'packaging/dns/licenses' $entry.File) (Join-Path $stage ("LICENSE.dns-" + $entry.Name))
 }
 Invoke-SmokeTest 'masterdns-client.exe' "$stage/masterdns-client.exe" '-version'
 Invoke-SmokeTest 'stormdns-client.exe' "$stage/stormdns-client.exe" '-version'

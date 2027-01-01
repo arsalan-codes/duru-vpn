@@ -65,7 +65,7 @@ BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -
 # APK whose UI offers a core that is missing for the device ABI.
 # libConjure.so is the one exception: Tor Browser ships no Conjure for
 # x86_64, and the app already treats that transport as unavailable.
-REQUIRED_SOS="libaether.so libc++_shared.so libduru_vpn_psiphon.so libxray.so libsingbox.so liblantern.so libLyrebird.so"
+REQUIRED_SOS="libaether.so libc++_shared.so libduru_vpn_psiphon.so libxray.so libsingbox.so liblantern.so libmasterdns_client.so libstormdns_client.so libdnstt_client.so libvaydns_client.so libsoar_client.so libLyrebird.so"
 for abi in "${ABIS[@]}"; do
   for so in $REQUIRED_SOS; do
     [[ -f "$ROOT/packaging/android/jniLibs/$abi/$so" ]] || {
@@ -78,7 +78,7 @@ for abi in "${ABIS[@]}"; do
       # xray/sing-box/lantern are built below, so only pre-built engines
       # are hard requirements at this point.
       case "$so" in
-        libxray.so|libsingbox.so|liblantern.so) ;;
+        libxray.so|libsingbox.so|liblantern.so|libmasterdns_client.so|libstormdns_client.so|libdnstt_client.so|libvaydns_client.so|libsoar_client.so) ;;
         *) echo "missing packaging/android/jniLibs/$abi/$so; run: $hint" >&2; exit 1 ;;
       esac
     }
@@ -88,6 +88,7 @@ done
 for abi in "${ABIS[@]}"; do
   DURU_ANDROID_ABI="$abi" "$ROOT/packaging/proxies/fetch.sh" android
   DURU_ANDROID_ABI="$abi" "$ROOT/packaging/lantern/build.sh" android
+  DURU_ANDROID_ABI="$abi" "$ROOT/packaging/dns/build-android.sh"
   for so in $REQUIRED_SOS; do
     [[ -f "$ROOT/packaging/android/jniLibs/$abi/$so" ]] || {
       echo "missing packaging/android/jniLibs/$abi/$so after engine builds" >&2
@@ -100,6 +101,11 @@ for name in xray sing-box lantern; do
 done
 install -Dm644 "$ROOT/target/psiphon/LICENSE" "$MAIN/assets/duru-vpn/LICENSE.psiphon"
 install -Dm644 "$ROOT/target/psiphon/SOURCE" "$MAIN/assets/duru-vpn/PSIPHON-SOURCE"
+install -Dm644 "$ROOT/packaging/dns/licenses/masterdns.LICENSE" "$MAIN/assets/duru-vpn/LICENSE.dns-masterdns"
+install -Dm644 "$ROOT/packaging/dns/licenses/stormdns.LICENSE" "$MAIN/assets/duru-vpn/LICENSE.dns-stormdns"
+install -Dm644 "$ROOT/packaging/dns/licenses/dnstt.COPYING" "$MAIN/assets/duru-vpn/LICENSE.dns-dnstt"
+install -Dm644 "$ROOT/packaging/dns/licenses/vaydns.COPYING" "$MAIN/assets/duru-vpn/LICENSE.dns-vaydns"
+install -Dm644 "$ROOT/packaging/dns/licenses/soar.LICENSE" "$MAIN/assets/duru-vpn/LICENSE.dns-soar"
 
 # Keep the generated Android project in sync with the sources under packaging/.
 cp "$ROOT"/packaging/android/java/dev/torbor/app/*.kt "$MAIN/java/dev/torbor/app/"
@@ -136,7 +142,9 @@ import zipfile
 apk, abis = sys.argv[1], sys.argv[2:]
 required = {
     "libaether.so", "libc++_shared.so", "libduru_vpn_psiphon.so",
-    "libxray.so", "libsingbox.so", "liblantern.so", "libLyrebird.so",
+    "libxray.so", "libsingbox.so", "liblantern.so",
+    "libmasterdns_client.so", "libstormdns_client.so", "libdnstt_client.so",
+    "libvaydns_client.so", "libsoar_client.so", "libLyrebird.so",
 }
 with zipfile.ZipFile(apk) as zf:
     libs = {}

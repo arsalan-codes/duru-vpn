@@ -249,6 +249,24 @@ export interface Settings {
   dns_country: string | null;
 }
 
+export interface VerifiedResolver {
+  ip: string;
+  port: number;
+  latency_ms: number;
+  country?: string | null;
+  reliability?: number;
+  sources?: string[];
+  score?: number;
+}
+
+export interface VerifiedResolvers {
+  schema: string;
+  generated_at: string;
+  next_refresh_minutes?: number;
+  seed?: boolean;
+  verified: VerifiedResolver[];
+}
+
 /** One country Lantern offered on the last connection. */
 export interface LanternLocation {
   country_code: string;

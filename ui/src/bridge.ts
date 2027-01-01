@@ -13,6 +13,7 @@ import type {
   Snapshot,
   UiState,
   UpdateProgress,
+  VerifiedResolvers,
 } from "./types";
 
 /**
@@ -32,6 +33,7 @@ export interface Backend {
   importProtonProfile(profile: string): Promise<void>;
   psiphonProfileReady(): Promise<boolean>;
   lanternLocations(): Promise<LanternLocation[]>;
+  verifiedResolvers(force?: boolean): Promise<VerifiedResolvers>;
   importPsiphonProfile(profile: string, serverList: string): Promise<void>;
   clearLogs(): Promise<void>;
   openConfig(): Promise<void>;
@@ -341,6 +343,7 @@ const tauriBackend: Backend = {
   importProtonProfile: profile => call<void>("import_proton_profile", { profile }),
   psiphonProfileReady: () => call<boolean>("psiphon_profile_ready"),
   lanternLocations: () => call<LanternLocation[]>("lantern_locations"),
+  verifiedResolvers: (force) => call<VerifiedResolvers>("verified_resolvers", { force }),
   importPsiphonProfile: (profile, serverList) => call<void>("import_psiphon_profile", { profile, serverList }),
   clearLogs: () => call<void>("clear_logs"),
   openConfig: () => call<void>("open_config"),
@@ -848,6 +851,21 @@ const mockBackend: Backend = {
       { country_code: "NL", country: "Netherlands", cities: ["Amsterdam"] },
       { country_code: "US", country: "United States", cities: ["New York"] },
     ];
+  },
+  async verifiedResolvers() {
+    return {
+      schema: "duru.resolvers.v1",
+      generated_at: new Date().toISOString(),
+      next_refresh_minutes: 120,
+      verified: [
+        { ip: "1.1.1.1", port: 53, latency_ms: 24, country: "AU", reliability: 1, sources: ["curated"], score: 24 },
+        { ip: "8.8.8.8", port: 53, latency_ms: 31, country: "US", reliability: 1, sources: ["curated"], score: 31 },
+        { ip: "9.9.9.9", port: 53, latency_ms: 42, country: "CH", reliability: 1, sources: ["curated"], score: 42 },
+        { ip: "217.218.155.155", port: 53, latency_ms: 176, country: "IR", reliability: 1, sources: ["public_dns"], score: 176 },
+        { ip: "194.225.152.12", port: 53, latency_ms: 182, country: "IR", reliability: 1, sources: ["public_dns"], score: 182 },
+        { ip: "2.188.21.100", port: 53, latency_ms: 190, country: "IR", reliability: 0.95, sources: ["ir_throne"], score: 202 },
+      ] as VerifiedResolvers["verified"],
+    };
   },
   async importPsiphonProfile(profile) {
     const config = JSON.parse(profile);

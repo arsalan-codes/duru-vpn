@@ -2883,6 +2883,83 @@ fn import_proton_profile(profile: String) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Verified public resolver list refreshed every two hours by the
+/// `Refresh verified resolvers` workflow and published to the `resolvers`
+/// branch. Used as the fallback when neither cache nor network is available.
+const VERIFIED_RESOLVERS_URL: &str =
+    "https://raw.githubusercontent.com/arsalan-codes/duru-vpn/resolvers/verified.json";
+const BUNDLED_RESOLVERS: &str = include_str!("../../../resolvers/verified.json");
+
+fn valid_resolver_document(bytes: &[u8]) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    value.get("verified")?.as_array()?;
+    Some(value)
+}
+
+/// Verified public resolvers, refreshed every two hours by the
+/// Refresh verified resolvers workflow. Uses a fresh cache when available,
+/// fetches the published list, and falls back to the bundled snapshot.
+#[tauri::command]
+async fn verified_resolvers(force: Option<bool>) -> Result<serde_json::Value, String> {
+    let cache = resolve_config()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("verified-resolvers.json")));
+    let fresh_window = Duration::from_secs(30 * 60);
+    if force != Some(true) {
+        if let Some(path) = &cache {
+            if let Ok(meta) = fs::metadata(path) {
+                if meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age < fresh_window)
+                {
+                    if let Ok(bytes) = fs::read(path) {
+                        if let Some(value) = valid_resolver_document(&bytes) {
+                            return Ok(value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let fetched = async {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(8))
+            .user_agent("DuruVPN")
+            .build()
+            .ok()?;
+        let response = client.get(VERIFIED_RESOLVERS_URL).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let bytes = response.bytes().await.ok()?;
+        if bytes.len() > 1_000_000 {
+            return None;
+        }
+        valid_resolver_document(&bytes)
+    }
+    .await;
+    if let Some(value) = fetched {
+        if let Some(path) = &cache {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(path, serde_json::to_vec_pretty(&value).unwrap_or_default());
+        }
+        return Ok(value);
+    }
+    if let Some(path) = &cache {
+        if let Ok(bytes) = fs::read(path) {
+            if let Some(value) = valid_resolver_document(&bytes) {
+                return Ok(value);
+            }
+        }
+    }
+    valid_resolver_document(BUNDLED_RESOLVERS.as_bytes())
+        .ok_or_else(|| "verified resolver list is unavailable".to_owned())
+}
+
 /// Countries Lantern offered on the last connection, cached by the
 /// sidecar in `<data_dir>/lantern/locations.json` (country and city
 /// only, no server tags). Empty until Lantern has connected once.
@@ -3192,6 +3269,7 @@ pub fn run() {
             tools::exit_location,
             import_proton_profile,
             psiphon_profile_ready,
+            verified_resolvers,
             lantern_locations,
             import_psiphon_profile,
             vpn_start,

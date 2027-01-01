@@ -359,7 +359,7 @@ export function SettingsPage({
           <div className="form-field">
             <span className="field-label">{t("engine.backend")}</span>
             <div className="route-picker" role="group" aria-label={tr("Connection mode")}>
-              {modes.filter(([id]) => !(data.mobile && id === "dns-tunnel")).map(([id,label]) => <button key={id} type="button"
+              {modes.map(([id,label]) => <button key={id} type="button"
                 disabled={importing} aria-pressed={mode === id}
                 onClick={() => { if (id !== selected) selectRoute(id); }}>
                 <RouteIcon name={id}/><span>{label}{id === "lantern" && <small>{tr("Experimental")}</small>}</span>

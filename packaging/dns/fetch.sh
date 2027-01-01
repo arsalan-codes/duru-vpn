@@ -63,8 +63,8 @@ fi
 ( cd packaging/dns/soar && GOTOOLCHAIN=auto go build -trimpath -ldflags "-s -w" -o "$cache/soar-client" . )
 chmod 755 "$cache/soar-client"
 
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/masterking32/MasterDnsVPN/v2026.11.18.210322-7198b45/LICENSE" -o "$cache/LICENSE.masterdns"
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/nullroute1970/StormDNS/v2026.05.13.223445-87348df/LICENSE" -o "$cache/LICENSE.stormdns"
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/net2share/dnstt/v1.20260501.0/COPYING" -o "$cache/LICENSE.dnstt"
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/net2share/vaydns/v0.4.1/COPYING" -o "$cache/LICENSE.vaydns"
-curl -fsSL --retry 3 "https://raw.githubusercontent.com/getlantern/soar/v0.2.6/LICENSE" -o "$cache/LICENSE.soar"
+cp packaging/dns/licenses/masterdns.LICENSE "$cache/LICENSE.masterdns"
+cp packaging/dns/licenses/stormdns.LICENSE "$cache/LICENSE.stormdns"
+cp packaging/dns/licenses/dnstt.COPYING "$cache/LICENSE.dnstt"
+cp packaging/dns/licenses/vaydns.COPYING "$cache/LICENSE.vaydns"
+cp packaging/dns/licenses/soar.LICENSE "$cache/LICENSE.soar"
