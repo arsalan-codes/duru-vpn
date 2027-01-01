@@ -307,6 +307,7 @@ pub(super) async fn run_with_link(
     // session's failure before its first install attempt.
     status::clear_tun_error();
     status::set_tun_name(None);
+    super::route_health::clear();
     if cfg.tun.enabled {
         cfg.parked_tun = Some(Arc::default());
     }
@@ -463,6 +464,7 @@ fn paused(cfg: &Config, state: &str) -> status::WriterGuard {
             name: cfg.tun.name.clone(),
             ..Default::default()
         },
+        route_health: None,
     };
     status::WriterGuard::spawn(&cfg.status.path, |publisher| async move {
         loop {
@@ -635,6 +637,7 @@ where
                 online = false,
                 "network unavailable, pausing engine"
             );
+            super::route_health::clear();
             status::set_phase(status::Phase::WaitingNetwork);
             let _state = paused(cfg, "paused");
             tokio::select! {
@@ -660,6 +663,7 @@ where
             intent_elapsed_ms = intent_start.elapsed().as_millis() as u64,
             "connect stage"
         );
+        super::route_health::clear();
         let attempt = start(cfg.clone(), cancelled);
         tokio::pin!(attempt);
         let (ready_tx, mut ready_rx) = watch::channel(false);
@@ -678,11 +682,14 @@ where
                     biased;
                     _ = &mut shutdown => {
                         let _ = stop.send(());
-                        return attempt.await;
+                        let result = attempt.await;
+                        super::route_health::clear();
+                        return result;
                     }
                     _ = &mut link_down => {
                         let _ = stop.send(());
                         let _ = attempt.await;
+                        super::route_health::clear();
                         // The link may already be back by the time shutdown
                         // finishes. Still wait for the full quiet window
                         // before starting again.
@@ -744,6 +751,7 @@ where
             continue;
         }
         let Some(result) = result else { continue };
+        super::route_health::clear();
         if !*link.borrow() {
             continue;
         }

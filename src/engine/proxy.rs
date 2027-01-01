@@ -2,15 +2,37 @@
 mod health;
 mod import;
 mod latency;
+type Id = health::Id;
 use crate::config::{BackendKind, Config};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{future::Future, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    pin::Pin,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        Mutex as StdMutex,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
     sync::Mutex,
+};
+use tracing::info;
+use super::{
+    route_health::{self, RouteHealth, RouteState, Watchdog},
+    sidecar::ChildProcess,
+    status::{self, Snapshot, TunStatus},
+    tun,
+    unix_now,
 };
 const LIMIT: usize = 2 << 20;
 static EDIT: Mutex<()> = Mutex::const_new(());
@@ -683,31 +705,28 @@ async fn http_check(addr: SocketAddr, limit: Duration) -> Result<()> {
     .context("Server connection check timed out")?
 }
 
-pub(super) struct Attempt {
-    path: PathBuf,
-    selection: [usize; 2],
+async fn timed_get(addr: SocketAddr, url: &str) -> Result<u64> {
+    let limit = Duration::from_secs(6);
+    let client = super::smart::client_with_timeout(addr, limit)?;
+    let started = std::time::Instant::now();
+    let request = async {
+        let response = client.get(url).send().await?;
+        ensure!(response.status().is_success(), "exit probe failed");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(limit, request)
+        .await
+        .context("exit probe timed out")??;
+    Ok(started.elapsed().as_millis().max(1) as u64)
 }
-impl Attempt {
-    pub(super) async fn monitor(&self, addr: SocketAddr) {
-        if let Ok(data) = serde_json::to_vec(&(self.selection, super::unix_now())) {
-            let _ = super::psiphon::write_private(&self.path, &data);
-        }
-        let mut failed = 0;
-        while failed < 3 {
-            tokio::time::sleep(Duration::from_secs(if failed == 0 { 60 } else { 15 })).await;
-            // Desktop Pause refuses sessions on purpose; that is not a
-            // server failure and must not trigger fallback.
-            if super::pause::is_paused() {
-                continue;
-            }
-            if check_tunnel(addr).await.is_ok() {
-                failed = 0;
-            } else if !super::pause::is_paused() {
-                // Re-check Pause after probing: a Pause that began
-                // mid-probe refuses sessions on purpose.
-                failed += 1;
-            }
-        }
+
+/// Timed exit probe through a core's private SOCKS port: a small GET to the
+/// fast Cloudflare edge, falling back to example.com when that origin is
+/// filtered. Returns the measured latency in milliseconds.
+pub(super) async fn probe_tunnel(addr: SocketAddr) -> Result<u64> {
+    match timed_get(addr, ALTERNATE).await {
+        Ok(ms) => Ok(ms),
+        Err(_) => timed_get(addr, super::smart::BACKUP).await,
     }
 }
 
@@ -717,16 +736,32 @@ impl Attempt {
 /// connectivity/Auto layer can restart or fall back instead of showing
 /// a dead tunnel as "connected" forever. Checks go through the engine's
 /// private SOCKS port, never direct, and are skipped while paused.
+/// Each probe also publishes honest route health (degraded/down) for the UI.
 pub(super) async fn health_monitor(addr: SocketAddr) {
     let mut failed = 0;
+    let mut watchdog = Watchdog::new(unix_now());
     loop {
         tokio::time::sleep(Duration::from_secs(if failed == 0 { 90 } else { 20 })).await;
         if super::pause::is_paused() {
             continue;
         }
-        if check_tunnel(addr).await.is_ok() {
+        let result = probe_tunnel(addr).await;
+        // Re-check Pause after probing: a Pause that began mid-probe
+        // refuses sessions on purpose and must not count as a failure.
+        if super::pause::is_paused() {
+            continue;
+        }
+        let health = watchdog.observe(
+            unix_now(),
+            match &result {
+                Ok(ms) => Ok(*ms),
+                Err(_) => Err(()),
+            },
+        );
+        route_health::set(health);
+        if result.is_ok() {
             failed = 0;
-        } else if !super::pause::is_paused() {
+        } else {
             failed += 1;
             tracing::warn!(failed, "engine exit health check failed");
             if failed >= 3 {
@@ -825,64 +860,296 @@ pub(super) async fn lantern(cfg: Config, shutdown: impl Future<Output = ()>) -> 
     super::psiphon::supervise(cfg, cmd, Vec::new(), shutdown, None, internal).await
 }
 
-pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    let c = load(&cfg)?;
-    let [i, j] = c.active;
-    let feed = c
-        .feeds
-        .get(i)
-        .context("Import a server in Settings first")?;
-    let recent = path(&cfg).with_extension("recent");
-    let count = if c.fallback {
+fn manual_order(catalog: &Catalog, recent: &Path) -> VecDeque<Id> {
+    let [i, j] = catalog.active;
+    let Some(feed) = catalog.feeds.get(i) else {
+        return VecDeque::new();
+    };
+    if feed.nodes.is_empty() {
+        return VecDeque::new();
+    }
+    let count = if catalog.fallback {
         feed.nodes.len().min(4)
     } else {
         1
     };
-    let mut order: Vec<usize> = (0..count).map(|k| (j + k) % feed.nodes.len()).collect();
-    if let Ok(bytes) = std::fs::read(&recent) {
+    let mut order: Vec<Id> = (0..count)
+        .map(|k| [i, (j + k) % feed.nodes.len()])
+        .collect();
+    if let Ok(bytes) = std::fs::read(recent) {
         if let Ok(([list, index], ts)) = serde_json::from_slice::<([usize; 2], u64)>(&bytes) {
-            if i == list && super::unix_now().saturating_sub(ts) < 86400 {
-                if let Some(pos) = order.iter().position(|n| *n == index) {
+            if i == list && unix_now().saturating_sub(ts) < 86400 {
+                if let Some(pos) = order.iter().position(|id| *id == [i, index]) {
                     order.swap(0, pos);
                 }
             }
         }
     }
-    tokio::pin!(shutdown);
-    let automatic = c.automatic.unwrap_or(cfg.auto_select_servers);
-    let order = if automatic {
-        tokio::select! {_=&mut shutdown=>return Ok(()),order=latency::best(&cfg,&c)=>order}
-    } else {
-        order.into_iter().map(|j| [i, j]).collect()
-    };
-    let count = order.len();
-    let mut last = None;
-    for (attempt_no, [i, index]) in order.into_iter().enumerate() {
-        // Cheap DNS/TCP precheck before spawning a core (2s budget,
-        // same check the health rounds use): a dead endpoint fails in
-        // seconds instead of burning the core startup + exit check.
-        // Skipped for chain hops — the endpoint is only reachable
-        // through the carrier, and dialing it direct would both leak
-        // and false-fail. The engine process itself bypasses the TUN
-        // front-end (Windows process rule / Linux mark), so the
-        // precheck measures the real path in TUN mode too. If this is
-        // the last candidate, spawn anyway: the core may resolve or
-        // dial where the precheck could not.
+    order.into()
+}
+
+fn remember(path: &Path, id: Id) {
+    if let Ok(data) = serde_json::to_vec(&(id, unix_now())) {
+        let _ = super::psiphon::write_private(path, &data);
+    }
+}
+
+struct SharedStatus {
+    ready: AtomicBool,
+    health: StdMutex<Option<RouteHealth>>,
+    tun_active: Arc<AtomicBool>,
+}
+
+impl SharedStatus {
+    fn set_health(&self, health: RouteHealth) {
+        // The proxy status writer publishes this snapshot explicitly.
+        // Keeping it per-supervisor avoids Auto race candidates stomping
+        // each other through process-wide route health.
+        if let Ok(mut guard) = self.health.lock() {
+            *guard = Some(health);
+        }
+    }
+    fn health_snapshot(&self) -> Option<RouteHealth> {
+        self.health.lock().ok().and_then(|guard| guard.clone())
+    }
+}
+
+/// One running proxy core on a private loopback SOCKS port. The public
+/// port is owned by the supervisor's front relay, so replacing this core
+/// never breaks the listener or the TUN front-end.
+struct Core {
+    child: ChildProcess,
+    internal: SocketAddr,
+    selection: Id,
+    last_line: Arc<StdMutex<Option<String>>>,
+    readers: Vec<super::AbortOnDrop<()>>,
+}
+
+impl Core {
+    async fn launch(cfg: &Config, node: &Node, selection: Id) -> Result<Self> {
+        let kind = core(node);
+        let name: &'static str = if kind == BackendKind::Xray {
+            "xray"
+        } else {
+            "sing-box"
+        };
+        let mut cmd = command(kind)?;
+        #[cfg(target_os = "linux")]
+        if cfg.tun.enabled || tun::parked(cfg) {
+            tun::inherit_net_admin(&mut cmd);
+        }
+        let internal = super::pause::internal_addr(cfg.socks.listen)?;
+        let conf = config(cfg, node, internal.port())?;
+        let bytes = serde_json::to_vec(&conf)?;
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let mut child = ChildProcess::new(
+            cmd.spawn()
+                .with_context(|| format!("could not launch {name}"))?,
+        );
+        let mut stdin = child.take_stdin().context("Core input pipe is unavailable")?;
+        let stdout = child.take_stdout().context("Core status pipe is unavailable")?;
+        let stderr = child.take_stderr().context("Core error pipe is unavailable")?;
+        let online = Arc::new(AtomicBool::new(true));
+        let progress: super::psiphon::Progress =
+            Arc::new(StdMutex::new(std::time::Instant::now()));
+        let last_line: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
+        let stdout_line = last_line.clone();
+        let stdout_progress = progress.clone();
+        let readers = vec![
+            super::AbortOnDrop(tokio::spawn(async move {
+                super::psiphon::capture_core_output_progress(
+                    stdout,
+                    name,
+                    stdout_line,
+                    Some(stdout_progress),
+                )
+                .await;
+            })),
+            {
+                let stderr_line = last_line.clone();
+                let stderr_progress = progress.clone();
+                super::AbortOnDrop(tokio::spawn(async move {
+                    super::psiphon::capture_core_output_progress(
+                        stderr,
+                        name,
+                        stderr_line,
+                        Some(stderr_progress),
+                    )
+                    .await;
+                }))
+            },
+        ];
+        let startup = async {
+            stdin
+                .write_all(&bytes)
+                .await
+                .context("could not send the profile to the core")?;
+            drop(stdin);
+            super::psiphon::wait_ready(name, internal, &online, &progress).await
+        };
+        let stall = super::psiphon::stall_timeout(name);
+        let startup_result = tokio::select! {
+            biased;
+            status = child.wait() => Err(anyhow::anyhow!(
+                "{name} stopped during startup ({}){}",
+                status?,
+                super::psiphon::core_detail(&last_line)
+            )),
+            _ = super::psiphon::stall_watchdog(progress.clone(), stall) => Err(anyhow::anyhow!(
+                "{name} made no progress for {}s during startup (no core output and no SOCKS greeting); giving up this attempt{}",
+                stall.as_secs(),
+                super::psiphon::core_detail(&last_line)
+            )),
+            result = tokio::time::timeout(super::psiphon::startup_timeout(name), startup) => {
+                match result {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => Err(err.context(format!(
+                        "{name} startup failed{}",
+                        super::psiphon::core_detail(&last_line)
+                    ))),
+                    Err(_) => Err(anyhow::anyhow!(
+                        "{name} did not establish a tunnel before the startup deadline ({}s){}",
+                        super::psiphon::startup_timeout(name).as_secs(),
+                        super::psiphon::core_detail(&last_line)
+                    )),
+                }
+            }
+        };
+        match startup_result {
+            Ok(()) => Ok(Self {
+                child,
+                internal,
+                selection,
+                last_line,
+                readers,
+            }),
+            Err(err) => {
+                drop(readers);
+                child.stop().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn stop(mut self) {
+        self.readers.clear();
+        self.child.stop().await;
+    }
+}
+
+enum Lookup {
+    Core(Core),
+    Empty,
+    Shutdown,
+}
+
+async fn launch_core<F: Future<Output = ()>>(
+    cfg: &Config,
+    node: &Node,
+    id: Id,
+    shutdown: &mut Pin<Box<F>>,
+) -> Result<Option<Core>> {
+    let launch = Core::launch(cfg, node, id);
+    tokio::pin!(launch);
+    tokio::select! {
+        biased;
+        _ = shutdown.as_mut() => Ok(None),
+        result = &mut launch => result.map(Some),
+    }
+}
+
+/// Verify one candidate core (falling back to the next candidate on
+/// pre-check or startup failure). `avoid` accumulates every id this
+/// search has tried, so the same server is never spawned twice.
+async fn next_verified_core<F: Future<Output = ()>>(
+    cfg: &Config,
+    catalog: &Catalog,
+    automatic: bool,
+    shutdown: &mut Pin<Box<F>>,
+    manual: &mut VecDeque<Id>,
+    avoid: &mut Vec<Id>,
+) -> Result<Lookup> {
+    let mut pending: VecDeque<Id> = VecDeque::new();
+    let mut auto_loaded = false;
+    let mut last_error: Option<anyhow::Error> = None;
+    loop {
+        let id = if automatic {
+            if pending.is_empty() {
+                if auto_loaded {
+                    return match last_error {
+                        Some(err) => Err(err),
+                        None => Ok(Lookup::Empty),
+                    };
+                }
+                auto_loaded = true;
+                let list = tokio::select! {
+                    biased;
+                    _ = shutdown.as_mut() => return Ok(Lookup::Shutdown),
+                    list = latency::best_excluding(cfg, catalog, avoid) => list,
+                };
+                if list.is_empty() {
+                    return match last_error {
+                        Some(err) => Err(err),
+                        None => Ok(Lookup::Empty),
+                    };
+                }
+                pending.extend(list);
+            }
+            let Some(id) = pending.pop_front() else {
+                continue;
+            };
+            if avoid.contains(&id) {
+                continue;
+            }
+            id
+        } else {
+            let mut found = None;
+            while let Some(id) = manual.pop_front() {
+                if !avoid.contains(&id) {
+                    found = Some(id);
+                    break;
+                }
+            }
+            match found {
+                Some(id) => id,
+                None => {
+                    return match last_error {
+                        Some(err) => Err(err),
+                        None => Ok(Lookup::Empty),
+                    }
+                }
+            }
+        };
+        avoid.push(id);
+        let node = &catalog.feeds[id[0]].nodes[id[1]];
         if cfg.upstream.is_none() {
             let precheck = tokio::select! {
-                _ = &mut shutdown => return Ok(()),
-                result = health::precheck(&cfg, &c.feeds[i].nodes[index]) => result,
+                biased;
+                _ = shutdown.as_mut() => return Ok(Lookup::Shutdown),
+                result = health::precheck(cfg, node) => result,
             };
             if let health::Precheck::Failed(reason) = precheck {
-                if attempt_no + 1 < count {
+                if automatic {
+                    latency::failed(cfg, catalog, id).await;
+                }
+                let has_more = if automatic {
+                    !pending.is_empty()
+                } else {
+                    !manual.is_empty()
+                };
+                if has_more {
                     tracing::warn!(
                         reason = reason.as_str(),
                         "server endpoint unreachable; skipping to the next candidate"
                     );
-                    if automatic {
-                        latency::failed(&cfg, &c, [i, index]).await;
-                    }
-                    last = Some(anyhow::anyhow!(
+                    last_error = Some(anyhow::anyhow!(
                         "server endpoint unreachable before start ({})",
                         reason.as_str()
                     ));
@@ -894,59 +1161,496 @@ pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Resu
                 );
             }
         }
-        let mut cmd = match command(core(&c.feeds[i].nodes[index])) {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                last = Some(e);
-                continue;
-            }
-        };
-        #[cfg(target_os = "linux")]
-        if cfg.tun.enabled || super::tun::parked(&cfg) {
-            super::tun::inherit_net_admin(&mut cmd);
-        }
-        // The core listens on a private port; supervise() binds the
-        // public SOCKS port with the Pause-aware front relay.
-        let internal = match super::pause::internal_addr(cfg.socks.listen) {
-            Ok(addr) => addr,
-            Err(e) => {
-                last = Some(e);
-                continue;
-            }
-        };
-        let conf = match config(&cfg, &c.feeds[i].nodes[index], internal.port()) {
-            Ok(v) => v,
-            Err(e) => {
-                last = Some(e);
-                continue;
-            }
-        };
-        let attempt =
-            (count > 1 && (!cfg.tun.enabled || cfg.parked_tun.is_some())).then(|| Attempt {
-                path: recent.clone(),
-                selection: [i, index],
-            });
-        match super::psiphon::supervise(
-            cfg.clone(),
-            cmd,
-            serde_json::to_vec(&conf)?,
-            shutdown.as_mut(),
-            attempt.map(super::psiphon::Monitor::Proxy),
-            internal,
-        )
-        .await
-        {
-            Ok(()) => return Ok(()),
+        match launch_core(cfg, node, id, shutdown).await {
+            Ok(Some(core)) => return Ok(Lookup::Core(core)),
+            Ok(None) => return Ok(Lookup::Shutdown),
             Err(err) => {
+                tracing::warn!(error = %err, "proxy core failed to start; trying the next candidate");
                 if automatic {
-                    latency::failed(&cfg, &c, [i, index]).await;
+                    latency::failed(cfg, catalog, id).await;
                 }
-                last = Some(err);
+                last_error = Some(err);
             }
         }
     }
-    Err(last.context("No supported server selected")?)
-        .context("Server failed. Check your profile or select another server")
+}
+
+#[derive(Clone, Copy)]
+enum FailoverTrigger {
+    Degraded,
+    Down(&'static str),
+}
+
+enum FailoverOutcome {
+    Switched,
+    KeptOld,
+    Shutdown,
+}
+
+/// Make-before-break replacement: while the old core keeps serving (or
+/// after it died), verify a replacement on a fresh private port, then
+/// atomically swap the front relay target, write `.recent`, and stop the
+/// old core. On an automatic slow-route switch an unverifiable replacement
+/// keeps the old core; on a dead route it returns the failure so the
+/// connectivity layer can retry/restart.
+#[allow(clippy::too_many_arguments)]
+async fn attempt_failover<F: Future<Output = ()>>(
+    cfg: &Config,
+    catalog: &Catalog,
+    automatic: bool,
+    shutdown: &mut Pin<Box<F>>,
+    recent: &Path,
+    manual: &mut VecDeque<Id>,
+    active: &mut Option<Core>,
+    target_tx: &tokio::sync::watch::Sender<SocketAddr>,
+    watchdog: &mut Watchdog,
+    shared: &SharedStatus,
+    trigger: FailoverTrigger,
+) -> Result<FailoverOutcome> {
+    let _ = watchdog.begin_switch(unix_now());
+    shared.set_health(watchdog.current());
+    let old_id = active.as_ref().map(|core| core.selection);
+    let mut avoid: Vec<Id> = old_id.into_iter().collect();
+    let found =
+        next_verified_core(cfg, catalog, automatic, shutdown, manual, &mut avoid).await;
+    match found {
+        Ok(Lookup::Shutdown) => Ok(FailoverOutcome::Shutdown),
+        Ok(Lookup::Core(core)) => {
+            // New core is verified on its own private port: switch new
+            // sessions over first, then tear the old core down.
+            target_tx.send_replace(core.internal);
+            remember(recent, core.selection);
+            if let Some(old) = active.take() {
+                old.stop().await;
+            }
+            let health = watchdog.finish_switch(unix_now(), None);
+            shared.set_health(health.clone());
+            tracing::info!(
+                stage = "route_switched",
+                from = ?old_id,
+                to = ?core.selection,
+                switches = health.switches,
+                "route health failover switched to a pre-verified server"
+            );
+            *active = Some(core);
+            Ok(FailoverOutcome::Switched)
+        }
+        other => {
+            let error = match other {
+                Err(err) => err,
+                _ => anyhow::anyhow!("No alternative server could be verified"),
+            };
+            match trigger {
+                FailoverTrigger::Degraded => {
+                    let health =
+                        watchdog.abort_switch(unix_now(), RouteState::Degraded, "slow");
+                    shared.set_health(health);
+                    tracing::warn!(
+                        error = %error,
+                        "no faster alternative verified; keeping the current degraded route"
+                    );
+                    Ok(FailoverOutcome::KeptOld)
+                }
+                FailoverTrigger::Down(reason) => {
+                    let health = watchdog.abort_switch(unix_now(), RouteState::Down, reason);
+                    shared.set_health(health);
+                    Err(error.context(
+                        "Server failed. Check your profile or select another server",
+                    ))
+                }
+            }
+        }
+    }
+}
+
+enum Event {
+    Shutdown,
+    CoreExit(std::io::Result<std::process::ExitStatus>),
+    Tun(Result<()>),
+    Front(std::result::Result<Result<()>, tokio::task::JoinError>),
+    Probe,
+}
+
+async fn publish_proxy(
+    publisher: status::Publisher,
+    cfg: Config,
+    shared: Arc<SharedStatus>,
+) {
+    let started_at = unix_now();
+    let mut ticker =
+        tokio::time::interval(Duration::from_secs(cfg.status.interval_s.clamp(1, 60)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let ready = shared.ready.load(Ordering::Acquire);
+        let active = shared.tun_active.load(Ordering::Acquire);
+        let snapshot = Snapshot {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            pid: std::process::id(),
+            running: true,
+            state: if ready { "ready" } else { "bootstrapping" }.to_owned(),
+            phase: status::derive_phase(
+                ready,
+                cfg.tun.enabled,
+                active,
+                status::current_phase(),
+            ),
+            started_at,
+            updated_at: unix_now(),
+            bootstrap_fraction: if ready { 1.0 } else { 0.0 },
+            bootstrap_ready: ready,
+            paused: super::pause::is_paused(),
+            blocked: false,
+            blocked_reason: None,
+            mode: cfg.tor.connect_mode,
+            backend: cfg.engine.backend.as_str().to_owned(),
+            auto_route: cfg.auto_route.clone(),
+            aether_mode: None,
+            lanes: 1,
+            socks: cfg.socks.listen.to_string(),
+            bridges: status::BridgesStatus::default(),
+            tun: TunStatus {
+                enabled: cfg.tun.enabled,
+                active,
+                name: if active {
+                    cfg.tun.name.clone()
+                } else {
+                    String::new()
+                },
+                kill_switch: active && cfg.tun.kill_switch,
+                dns: if active {
+                    cfg.tun.dns.as_str().to_owned()
+                } else {
+                    String::new()
+                },
+            },
+            route_health: shared.health_snapshot(),
+        };
+        if let Err(err) = publisher.write(&snapshot) {
+            tracing::warn!(error = %err, "could not publish proxy status");
+        }
+    }
+}
+
+pub(super) async fn run(cfg: Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    super::install_crypto_provider();
+    let started = std::time::Instant::now();
+    let catalog = load(&cfg)?;
+    let [active_feed, _] = catalog.active;
+    let feed = catalog
+        .feeds
+        .get(active_feed)
+        .context("Import a server in Settings first")?;
+    ensure!(!feed.nodes.is_empty(), "No supported server selected");
+    let automatic = catalog.automatic.unwrap_or(cfg.auto_select_servers);
+    let recent = path(&cfg).with_extension("recent");
+    let mut shutdown = Box::pin(shutdown);
+    let mut manual = if automatic {
+        VecDeque::new()
+    } else {
+        manual_order(&catalog, &recent)
+    };
+    let tun_active = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(SharedStatus {
+        ready: AtomicBool::new(false),
+        health: StdMutex::new(None),
+        tun_active: tun_active.clone(),
+    });
+    let writer_cfg = cfg.clone();
+    let writer_shared = shared.clone();
+    let _status_guard = status::WriterGuard::spawn(&cfg.status.path, |publisher| {
+        publish_proxy(publisher, writer_cfg, writer_shared)
+    });
+    status::set_phase(status::Phase::Bootstrapping);
+    let mut avoid: Vec<Id> = Vec::new();
+    let initial = next_verified_core(
+        &cfg,
+        &catalog,
+        automatic,
+        &mut shutdown,
+        &mut manual,
+        &mut avoid,
+    )
+    .await;
+    let mut active = match initial {
+        Ok(Lookup::Core(core)) => Some(core),
+        Ok(Lookup::Empty) => return Err(anyhow::anyhow!("No supported server selected")),
+        Ok(Lookup::Shutdown) => return Ok(()),
+        Err(err) => {
+            return Err(err.context("Server failed. Check your profile or select another server"))
+        }
+    };
+    drop(avoid);
+    let selection = active.as_ref().expect("active core").selection;
+    let internal = active.as_ref().expect("active core").internal;
+    let listener = match tokio::net::TcpListener::bind(cfg.socks.listen).await {
+        Ok(listener) => listener,
+        Err(err) => {
+            if let Some(core) = active.take() {
+                core.stop().await;
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "the {} SOCKS port {} is already in use",
+                    cfg.engine.backend.as_str(),
+                    cfg.socks.listen
+                )
+            });
+        }
+    };
+    let (target_tx, target_rx) = tokio::sync::watch::channel(internal);
+    let mut front = Some(tokio::spawn(super::pause::serve_front_watch(
+        listener,
+        target_rx,
+        super::pause::receiver(),
+    )));
+    let mut pausable_tun = if cfg.tun.enabled {
+        Some(tun::PausableTun::new(
+            cfg.clone(),
+            cfg.socks.listen,
+            None,
+            tun_active.clone(),
+        ))
+    } else {
+        None
+    };
+    if let Some(tun_front) = pausable_tun.as_mut() {
+        status::set_phase(status::Phase::InstallingTun);
+        let tun_started = std::time::Instant::now();
+        let started_tun = tokio::select! {
+            biased;
+            _ = shutdown.as_mut() => None,
+            started = tun_front.start_initial() => Some(started),
+        };
+        match started_tun {
+            None => {
+                if let Some(task) = front.take() {
+                    task.abort();
+                }
+                if let Some(core) = active.take() {
+                    core.stop().await;
+                }
+                if let Some(tun_front) = pausable_tun.take() {
+                    tun_front.release().await;
+                }
+                return Ok(());
+            }
+            Some(Err(err)) => {
+                if let Some(task) = front.take() {
+                    task.abort();
+                }
+                if let Some(core) = active.take() {
+                    core.stop().await;
+                }
+                if let Some(tun_front) = pausable_tun.take() {
+                    tun_front.release().await;
+                }
+                status::set_phase(status::Phase::Retrying);
+                return Err(err);
+            }
+            Some(Ok(())) => {
+                info!(
+                    stage = "tun_start",
+                    backend = cfg.engine.backend.as_str(),
+                    elapsed_ms = tun_started.elapsed().as_millis() as u64,
+                    "connect stage"
+                );
+            }
+        }
+    }
+    let mut watchdog = Watchdog::new(unix_now());
+    shared.ready.store(true, Ordering::Release);
+    shared.set_health(watchdog.current());
+    remember(&recent, selection);
+    status::set_phase(status::Phase::Connected);
+    info!(
+        stage = "ready",
+        backend = cfg.engine.backend.as_str(),
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        "connect stage"
+    );
+
+    let mut first_probe = true;
+    let outcome: Result<()> = loop {
+        let current = watchdog.current();
+        let delay = if first_probe {
+            Duration::from_secs(15)
+        } else if current.state == RouteState::Healthy && current.failures == 0 {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(10)
+        };
+        let event = {
+            let core = active.as_mut().expect("active proxy core");
+            let probe = tokio::time::sleep(delay);
+            tokio::select! {
+                biased;
+                _ = shutdown.as_mut() => Event::Shutdown,
+                status = core.child.wait() => Event::CoreExit(status),
+                exit = async {
+                    match pausable_tun.as_mut() {
+                        Some(front_end) => front_end.run().await,
+                        None => std::future::pending().await,
+                    }
+                } => Event::Tun(exit),
+                result = async {
+                    match front.as_mut() {
+                        Some(task) => task.await,
+                        None => std::future::pending().await,
+                    }
+                } => Event::Front(result),
+                _ = probe => Event::Probe,
+            }
+        };
+        match event {
+            Event::Shutdown => break Ok(()),
+            Event::Tun(exit) => {
+                break Err(match exit {
+                    Ok(()) => anyhow::anyhow!("TUN forwarding stopped unexpectedly"),
+                    Err(err) => err,
+                });
+            }
+            Event::Front(result) => {
+                break Err(anyhow::anyhow!(
+                    "{} SOCKS front relay stopped: {:?}",
+                    cfg.engine.backend.as_str(),
+                    result
+                ));
+            }
+            Event::CoreExit(status) => {
+                let detail = active
+                    .as_ref()
+                    .map(|core| super::psiphon::core_detail(&core.last_line))
+                    .unwrap_or_default();
+                tracing::warn!(
+                    backend = cfg.engine.backend.as_str(),
+                    ?status,
+                    detail = %detail,
+                    "active proxy core stopped unexpectedly; failing over"
+                );
+                let health = watchdog.force_down(unix_now(), "core_exit");
+                shared.set_health(health);
+                if automatic {
+                    if let Some(id) = active.as_ref().map(|core| core.selection) {
+                        latency::failed(&cfg, &catalog, id).await;
+                    }
+                }
+                match attempt_failover(
+                    &cfg,
+                    &catalog,
+                    automatic,
+                    &mut shutdown,
+                    &recent,
+                    &mut manual,
+                    &mut active,
+                    &target_tx,
+                    &mut watchdog,
+                    &shared,
+                    FailoverTrigger::Down("core_exit"),
+                )
+                .await
+                {
+                    Ok(FailoverOutcome::Switched) => {
+                        first_probe = true;
+                    }
+                    Ok(FailoverOutcome::KeptOld) => {
+                        first_probe = false;
+                    }
+                    Ok(FailoverOutcome::Shutdown) => break Ok(()),
+                    Err(err) => break Err(err),
+                }
+            }
+            Event::Probe => {
+                if super::pause::is_paused() {
+                    continue;
+                }
+                let Some(core) = active.as_ref() else {
+                    continue;
+                };
+                let target = core.internal;
+                let result = tokio::select! {
+                    biased;
+                    _ = shutdown.as_mut() => break Ok(()),
+                    result = probe_tunnel(target) => result,
+                };
+                // Pause engaged while the probe was in flight: the failure
+                // (if any) was the direct/refused path, not the route.
+                if super::pause::is_paused() {
+                    continue;
+                }
+                let reading = match &result {
+                    Ok(ms) => Ok(*ms),
+                    Err(_) => Err(()),
+                };
+                let health = watchdog.observe(unix_now(), reading);
+                shared.set_health(health.clone());
+                first_probe = false;
+                tracing::debug!(
+                    state = health.state.as_str(),
+                    reason = ?health.reason,
+                    latency_ms = ?health.latency_ms,
+                    baseline_ms = ?health.baseline_ms,
+                    failures = health.failures,
+                    "route health probe"
+                );
+                let need_failover = match health.state {
+                    RouteState::Down => true,
+                    RouteState::Degraded => automatic,
+                    _ => false,
+                };
+                if !need_failover {
+                    continue;
+                }
+                let Some(id) = active.as_ref().map(|core| core.selection) else {
+                    continue;
+                };
+                let trigger = if health.state == RouteState::Degraded {
+                    latency::degraded(&cfg, &catalog, id).await;
+                    FailoverTrigger::Degraded
+                } else {
+                    if automatic {
+                        latency::failed(&cfg, &catalog, id).await;
+                    }
+                    FailoverTrigger::Down("timeouts")
+                };
+                match attempt_failover(
+                    &cfg,
+                    &catalog,
+                    automatic,
+                    &mut shutdown,
+                    &recent,
+                    &mut manual,
+                    &mut active,
+                    &target_tx,
+                    &mut watchdog,
+                    &shared,
+                    trigger,
+                )
+                .await
+                {
+                    Ok(FailoverOutcome::Switched) => {
+                        first_probe = true;
+                    }
+                    Ok(FailoverOutcome::KeptOld) => {
+                        first_probe = false;
+                    }
+                    Ok(FailoverOutcome::Shutdown) => break Ok(()),
+                    Err(err) => break Err(err),
+                }
+            }
+        }
+    };
+    shared.ready.store(false, Ordering::Release);
+    if let Some(task) = front.take() {
+        task.abort();
+    }
+    if let Some(core) = active.take() {
+        core.stop().await;
+    }
+    if let Some(tun_front) = pausable_tun.take() {
+        tun_front.release().await;
+    }
+    outcome
 }
 
 #[cfg(test)]
@@ -1027,6 +1731,62 @@ mod tests {
         cfg.socks.listen = "127.0.0.1:19089".parse().unwrap();
         cfg.tun.enabled = false;
         cfg
+    }
+
+    #[test]
+    fn manual_order_rotates_respects_fallback_and_prefers_recent() {
+        let nodes: Vec<Value> = (0..6).map(|n| json!({"name": format!("n{n}"), "out": {}})).collect();
+        let catalog: Catalog = serde_json::from_value(json!({
+            "feeds": [{"nodes": nodes, "skipped": 0}],
+            "active": [0, 1],
+            "fallback": true
+        }))
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("duru-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let recent = dir.join("servers.recent");
+        // No recent file: rotated from the active server, capped at four.
+        assert_eq!(
+            manual_order(&catalog, &recent).into_iter().collect::<Vec<_>>(),
+            vec![[0, 1], [0, 2], [0, 3], [0, 4]]
+        );
+        // Recent selection from this feed within a day moves to the front.
+        std::fs::write(
+            &recent,
+            serde_json::to_vec(&([0, 3], unix_now())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            manual_order(&catalog, &recent).into_iter().collect::<Vec<_>>(),
+            vec![[0, 3], [0, 2], [0, 1], [0, 4]]
+        );
+        // A stale or other-feed recent entry is ignored.
+        std::fs::write(
+            &recent,
+            serde_json::to_vec(&([0, 3], unix_now().saturating_sub(90000))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            manual_order(&catalog, &recent).into_iter().next(),
+            Some([0, 1])
+        );
+        std::fs::write(
+            &recent,
+            serde_json::to_vec(&([1, 3], unix_now())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            manual_order(&catalog, &recent).into_iter().next(),
+            Some([0, 1])
+        );
+        // Fallback off means a single pinned server.
+        let mut pinned = catalog;
+        pinned.fallback = false;
+        assert_eq!(
+            manual_order(&pinned, &recent).into_iter().collect::<Vec<_>>(),
+            vec![[0, 1]]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[tokio::test]
     async fn stale_checks_never_replace_a_new_selection() {

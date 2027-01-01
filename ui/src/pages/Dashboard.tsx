@@ -7,7 +7,7 @@ import { engineInfo } from "../format";
 import { connectDetail, isDetailedPhase } from "../tunstatus";
 import { pauseResumeAt } from "../bridge";
 import { formatPauseCountdown } from "../platform";
-import { connectedSeconds, formatConnectedTime, pauseKind } from "../uiux";
+import { connectedSeconds, formatConnectedTime, pauseKind, routeHealthNote } from "../uiux";
 import { Icon } from "../icons";
 import { tr, type Translate } from "../i18n";
 import type { Busy, ExitCheck, Settings, UiState } from "../types";
@@ -343,8 +343,17 @@ export function Dashboard({
   const mode =
     data.mobile || data.settings.tun_enabled ? "System VPN" : "Local proxy";
   const ribbonFlag = connected && location ? flagImage(location.country) : null;
+  const routeHealth = connected ? data.snapshot?.route_health?.state : undefined;
+  const healthNote = routeHealthNote(routeHealth, {
+    degraded: tr("Slow route"),
+    switching: tr("Switching route"),
+  });
   return (
-    <div className="connection" data-state={state}>
+    <div
+      className="connection"
+      data-state={state}
+      data-health={routeHealth !== "healthy" && routeHealth ? routeHealth : undefined}
+    >
       <dialog ref={actions} className="connection-options" aria-labelledby="connection-options-title"
         onClick={(event) => { if (event.target === event.currentTarget) actions.current?.close(); }}>
         <div>
@@ -431,7 +440,8 @@ export function Dashboard({
                   ? (location ? flag(location.country) + " " : "") +
                     route +
                     " · " +
-                    uptime
+                    uptime +
+                    (healthNote ? " · " + healthNote : "")
                   : paused ? tr("Waiting for internet · Cancel") : connecting
                     ? info.blocked
                       ? tr("Taking longer than usual · Cancel")

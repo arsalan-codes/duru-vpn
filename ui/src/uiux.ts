@@ -185,3 +185,17 @@ export function formatConnectedTime(
   if (totalSeconds >= 60) return fill(labels.ms);
   return fill(labels.s);
 }
+
+/**
+ * Extra sub-label while the VPN is still connected but the exit watchdog
+ * sees a degraded route or is verifying a replacement. Empty for healthy
+ * or unknown states so the normal route · uptime line stays unchanged.
+ */
+export function routeHealthNote(
+  state: string | null | undefined,
+  labels: { degraded: string; switching: string },
+): string {
+  if (state === "degraded") return labels.degraded;
+  if (state === "switching") return labels.switching;
+  return "";
+}

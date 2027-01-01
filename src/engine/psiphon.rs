@@ -38,7 +38,7 @@ const LANTERN_TUNNEL_CHECK_TIMEOUT: Duration = Duration::from_secs(180);
 const MAX_CORE_LOG_LINES: usize = 200;
 const MAX_CORE_LINE_CHARS: usize = 300;
 
-fn startup_timeout(name: &str) -> Duration {
+pub(super) fn startup_timeout(name: &str) -> Duration {
     match name {
         "lantern" => LANTERN_STARTUP_TIMEOUT,
         "xray" | "sing-box" | "subscription" => Duration::from_secs(20),
@@ -53,7 +53,7 @@ fn startup_timeout(name: &str) -> Duration {
 /// kindling request may legitimately run silent for up to 360s (see
 /// [`LANTERN_STARTUP_TIMEOUT`]); 420s still cuts a truly stuck first
 /// run well before the 900s budget.
-fn stall_timeout(name: &str) -> Duration {
+pub(super) fn stall_timeout(name: &str) -> Duration {
     match name {
         "lantern" => Duration::from_secs(420),
         _ => Duration::from_secs(120),
@@ -64,13 +64,13 @@ fn stall_timeout(name: &str) -> Duration {
 /// the first successful SOCKS greeting.
 pub(super) type Progress = Arc<std::sync::Mutex<std::time::Instant>>;
 
-fn bump(progress: &Progress) {
+pub(super) fn bump(progress: &Progress) {
     *progress.lock().unwrap() = std::time::Instant::now();
 }
 
 /// Resolves when no progress has been recorded for `stall`. Re-arms
 /// whenever the core shows a sign of life.
-async fn stall_watchdog(progress: Progress, stall: Duration) {
+pub(super) async fn stall_watchdog(progress: Progress, stall: Duration) {
     loop {
         let last = *progress.lock().unwrap();
         let remaining = stall.saturating_sub(last.elapsed());
@@ -141,7 +141,7 @@ pub(super) async fn capture_core_output(
     capture_core_output_progress(stream, name, last_line, None).await
 }
 
-async fn capture_core_output_progress(
+pub(super) async fn capture_core_output_progress(
     stream: impl tokio::io::AsyncRead + Unpin,
     name: &'static str,
     last_line: Arc<std::sync::Mutex<Option<String>>>,
@@ -442,7 +442,6 @@ pub(super) async fn run_until(cfg: Config, shutdown: impl Future<Output = ()>) -
 }
 
 pub(super) enum Monitor {
-    Proxy(super::proxy::Attempt),
     Proton(String),
 }
 
@@ -464,7 +463,7 @@ pub(super) enum Monitor {
 /// and never through the TUN front-end, so readiness stays honest in
 /// TUN mode. The first successful greeting counts as progress for the
 /// stall watchdog.
-async fn wait_ready(
+pub(super) async fn wait_ready(
     name: &str,
     internal: std::net::SocketAddr,
     online: &AtomicBool,
@@ -728,7 +727,6 @@ pub(super) async fn supervise(
             ),
             _ = async {
                 match &monitor {
-                    Some(Monitor::Proxy(attempt)) => attempt.monitor(listen).await,
                     Some(Monitor::Proton(peer)) => super::proton::monitor(&cfg,peer,listen).await,
                     None => super::proxy::health_monitor(internal).await,
                 }
@@ -827,6 +825,7 @@ async fn publish(
                     String::new()
                 },
             },
+            route_health: None,
         };
         if let Err(err) = publisher.write(&snapshot) {
             tracing::warn!(error = %err, "could not publish provider status");

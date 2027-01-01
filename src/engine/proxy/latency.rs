@@ -130,6 +130,7 @@ enum Outcome {
     Success(u64, u64),
     FullFailure(Reason, bool),
     PrecheckFailure(Reason),
+    Degraded,
 }
 
 /// Test one chunk: pre-check everything (8 wide), then full-test the
@@ -260,6 +261,7 @@ async fn merge(
                 entry.record_full_failure(reason, now, dropped)
             }
             Outcome::PrecheckFailure(reason) => entry.record_precheck_failure(reason, now, round),
+            Outcome::Degraded => entry.record_degraded(now),
         }
         if round != 0 {
             // Mark the sweep attempt so chunk loops never retest the
@@ -277,6 +279,14 @@ async fn merge(
 pub(super) async fn failed(cfg: &Config, c: &Catalog, id: Id) {
     let mut outcomes = HashMap::new();
     outcomes.insert(id, Outcome::FullFailure(Reason::Handshake, true));
+    let _ = merge(cfg, c, outcomes, 0).await;
+}
+
+/// The active route became much slower than its learned baseline: count it
+/// against that server so the next selection prefers faster alternatives.
+pub(super) async fn degraded(cfg: &Config, c: &Catalog, id: Id) {
+    let mut outcomes = HashMap::new();
+    outcomes.insert(id, Outcome::Degraded);
     let _ = merge(cfg, c, outcomes, 0).await;
 }
 
@@ -459,30 +469,45 @@ fn spread(order: &[Id]) -> Vec<Id> {
 /// Automatic selection order. Only healthy/slow servers are chosen;
 /// unstable only when nothing healthy exists, and when every server is
 /// suspended the best of the bad ones is tried instead of staying dark.
+/// `excluded` removes servers that just failed or are currently active, so
+/// re-discovery after a degradation picks the best remaining route.
+#[allow(dead_code)]
 pub(super) async fn best(cfg: &Config, c: &Catalog) -> Vec<Id> {
+    best_excluding(cfg, c, &[]).await
+}
+
+pub(super) async fn best_excluding(cfg: &Config, c: &Catalog, excluded: &[Id]) -> Vec<Id> {
     let now = unix_now();
     let mut entries = health::by_id(cfg, c);
-    let fresh_healthy = entries.values().any(|e| {
+    let candidates: Vec<Id> = ids(c)
+        .into_iter()
+        .filter(|id| !excluded.contains(id))
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let fresh_healthy = candidates.iter().any(|id| {
+        let e = &entries[id];
         matches!(e.status, Status::Healthy | Status::Slow)
             && e.latency.is_some()
             && now.saturating_sub(e.time) < 60
     });
     if !fresh_healthy && !super::super::pause::is_paused() {
         let all_suspended =
-            !entries.is_empty() && entries.values().all(|e| e.status == Status::Suspended);
-        let mut candidates = spread(&rank(ids(c), &entries));
-        candidates.retain(|id| {
+            candidates.iter().all(|id| entries[id].status == Status::Suspended);
+        let mut probe_candidates = spread(&rank(candidates.clone(), &entries));
+        probe_candidates.retain(|id| {
             let e = &entries[id];
             all_suspended || e.status != Status::Suspended || now >= e.next_test_at
         });
-        candidates.truncate(12);
-        if !candidates.is_empty() {
+        probe_candidates.truncate(12);
+        if !probe_candidates.is_empty() {
             let until = tokio::time::Instant::now() + Duration::from_secs(10);
-            let _ = run_chunk(cfg, c, &candidates, now, Some(until)).await;
+            let _ = run_chunk(cfg, c, &probe_candidates, now, Some(until)).await;
             entries = health::by_id(cfg, c);
         }
     }
-    let order = rank(ids(c), &entries);
+    let order = rank(candidates, &entries);
     let pick = |statuses: &[Status]| -> Vec<Id> {
         order
             .iter()

@@ -212,6 +212,18 @@ impl Entry {
             self.status = Status::Unstable;
         }
     }
+    /// Real connection or route quality degraded (repeated slow probes).
+    pub(super) fn record_degraded(&mut self, now: u64) {
+        let was_suspended = self.status == Status::Suspended;
+        self.fail_sample(now, true);
+        self.reason = Some(Reason::Timeout);
+        self.full_failures = self.full_failures.saturating_add(1);
+        if was_suspended || self.full_failures >= FULL_FAILURES_TO_SUSPEND {
+            self.suspend(now);
+        } else {
+            self.status = Status::Unstable;
+        }
+    }
     /// Cheap DNS/TCP pre-check failed in testing round `round`. Only one
     /// failure per round counts toward suspension.
     pub(super) fn record_precheck_failure(&mut self, reason: Reason, now: u64, round: u64) {
@@ -711,6 +723,21 @@ mod tests {
         e.reset_backoff();
         assert_eq!((e.backoff_step, e.next_test_at), (0, 0));
         assert_eq!(e.status, Status::Suspended);
+    }
+    #[test]
+    fn degraded_route_lowers_priority_and_suspends_after_repeats() {
+        let mut e = Entry::new("d".repeat(64));
+        e.record_success(40, 80, 1000, None);
+        assert_eq!(e.status, Status::Healthy);
+        e.record_degraded(1100);
+        assert_eq!(e.status, Status::Unstable);
+        assert_eq!(e.reason, Some(Reason::Timeout));
+        assert_eq!(e.full_failures, 1);
+        e.record_degraded(1200);
+        assert_eq!(e.status, Status::Unstable);
+        e.record_degraded(1300);
+        assert_eq!(e.status, Status::Suspended);
+        assert!(e.next_test_at > 1300);
     }
     #[test]
     fn backoff_grows_caps_and_jitters() {

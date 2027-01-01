@@ -10,6 +10,7 @@ use tracing::warn;
 
 use crate::config::{Config, ConnectMode};
 
+use super::route_health::RouteHealth;
 use super::runtime::EngineRuntime;
 
 /// Arti can report a blockage while it is still making progress. Surface it
@@ -262,6 +263,17 @@ fn snapshot_document(
                 }
             }
         }
+        // Engines whose writers do not own a watchdog (Tor, Aether,
+        // Psiphon) publish the process-wide route health recorded by
+        // their monitor. An explicit snapshot value always wins.
+        if snapshot.route_health.is_none() {
+            if let Some(health) = super::route_health::current() {
+                object.insert(
+                    "route_health".into(),
+                    serde_json::to_value(health).unwrap_or(serde_json::Value::Null),
+                );
+            }
+        }
     }
     value
 }
@@ -343,6 +355,10 @@ pub struct Snapshot {
     pub tun: TunStatus,
     #[serde(default)]
     pub bridges: BridgesStatus,
+    /// Honest route health from the active engine's quality watchdog;
+    /// absent before a route is ready or on older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_health: Option<RouteHealth>,
 }
 
 /// Bridge state as published in the status file.
@@ -528,6 +544,7 @@ pub(super) async fn writer(
                 },
             },
             bridges: bridges_now,
+            route_health: None,
         };
 
         if let Err(err) = publisher.write(&snapshot) {
@@ -863,6 +880,26 @@ mod tests {
         snap.tun.active = tun_active;
         snap.tun.name = "duru0".into();
         snap
+    }
+
+    #[test]
+    fn route_health_is_published_when_present() {
+        use crate::engine::route_health::{RouteHealth, RouteState};
+        let mut snap = snapshot_json(serde_json::json!({}));
+        snap.route_health = Some(RouteHealth {
+            state: RouteState::Degraded,
+            reason: Some("slow".into()),
+            latency_ms: Some(1800),
+            baseline_ms: Some(200),
+            failures: 0,
+            switches: 1,
+            since: 42,
+        });
+        let value = snapshot_document(&snap, None, None);
+        assert_eq!(value["route_health"]["state"], "degraded");
+        assert_eq!(value["route_health"]["reason"], "slow");
+        assert_eq!(value["route_health"]["switches"], 1);
+        assert_eq!(value["route_health"]["since"], 42);
     }
 
     #[test]

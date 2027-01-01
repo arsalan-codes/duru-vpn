@@ -202,12 +202,12 @@ body::after,
   display: grid;
   place-content: center;
   gap: 4px;
-  padding: 10px;
+  padding: 14px 10px;
   width: 100%;
   border: 0;
   cursor: pointer;
   background: linear-gradient(115deg, #e6eaed, #d6dbe2);
-  min-height: 63px;
+  min-height: 78px;
   font-size: 14px;
   position: relative;
   overflow: hidden;
@@ -245,6 +245,33 @@ body::after,
   background: linear-gradient(115deg, #b8f5e7, #b1d6ff, #b8f5e7);
   background-size: 200%;
   animation: sweep 3s ease-in-out infinite alternate;
+}
+/* Connected but the exit watchdog sees a slow route or is verifying a
+   replacement: keep the connection usable and say so honestly. */
+[data-health="degraded"] .ribbon,
+[data-health="switching"] .ribbon {
+  background: linear-gradient(115deg, #fff1d6, #ffdca8, #fff1d6);
+  background-size: 200%;
+  animation: sweep 2.4s ease-in-out infinite alternate;
+}
+[data-health="degraded"] .ribbon > strong,
+[data-health="degraded"] .ribbon > span,
+[data-health="switching"] .ribbon > strong,
+[data-health="switching"] .ribbon > span {
+  color: #5a3a08;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.45);
+}
+:root[data-theme="dark"] [data-health="degraded"] .ribbon,
+:root[data-theme="dark"] [data-health="switching"] .ribbon {
+  background: linear-gradient(115deg, #4a3310, #6b4a16, #4a3310);
+  background-size: 200%;
+}
+:root[data-theme="dark"] [data-health="degraded"] .ribbon > strong,
+:root[data-theme="dark"] [data-health="degraded"] .ribbon > span,
+:root[data-theme="dark"] [data-health="switching"] .ribbon > strong,
+:root[data-theme="dark"] [data-health="switching"] .ribbon > span {
+  color: #ffe2b0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 @keyframes sweep {
   to {
@@ -653,7 +680,7 @@ button.line:hover,
 @media (max-height: 30rem) {
   .app-compact .titlebar { height: 30px; min-height: 30px; }
   .bar { min-height: calc(44px + env(safe-area-inset-top,0px)); }
-  .ribbon { min-height: 52px; }
+  .ribbon { min-height: 62px; }
   .app-compact .page-body-logs { overflow-y: auto; }
   .app-compact .log-panel { min-height: 10rem; }
   .app-compact .logs-toolbar { gap: 4px; }

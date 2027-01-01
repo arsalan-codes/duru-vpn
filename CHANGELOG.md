@@ -1,5 +1,11 @@
 # Duru VPN changelog
 
+## 0.9.23-1
+
+- Automatically detects slow or failing tunnel routes and fails over to a pre-verified faster or healthier server without dropping the local SOCKS listener or System Tunnel, keeping the connection alive while the route changes.
+- The connection banner now shows an honest route-health state: slow routes and in-progress route switches are marked clearly, and Tor, Aether, Psiphon, Proton and Lantern report real route health too.
+- The exit-country flag behind the connected banner is larger and easier to see.
+
 ## 0.9.22-1
 
 - The connected banner on the dashboard now places the flag of the real exit country behind the status text, resolved from the exit IP, and Connection details plus Exit IP also show the city reported for that address.

@@ -173,6 +173,29 @@ pub async fn serve_front_ref(
     target: SocketAddr,
     state: watch::Receiver<bool>,
 ) -> Result<()> {
+    // Keep the sender alive for the whole relay: this legacy form pins one
+    // target, while `serve_front_watch` lets the supervisor swap targets.
+    let (_target_tx, target_rx) = watch::channel(target);
+    serve_front_inner(listener, target_rx, state).await
+}
+
+/// Managed front relay whose upstream target can be swapped while the
+/// public listener stays bound. When the target changes, established
+/// non-paused sessions are cut so clients re-connect to the new core
+/// (make-before-break failover), and new sessions use the latest target.
+pub async fn serve_front_watch(
+    listener: TcpListener,
+    target: watch::Receiver<SocketAddr>,
+    state: watch::Receiver<bool>,
+) -> Result<()> {
+    serve_front_inner(&listener, target, state).await
+}
+
+async fn serve_front_inner(
+    listener: &TcpListener,
+    mut target: watch::Receiver<SocketAddr>,
+    state: watch::Receiver<bool>,
+) -> Result<()> {
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
@@ -185,8 +208,10 @@ pub async fn serve_front_ref(
                 }
                 let paused = *state.borrow();
                 let state = state.clone();
+                let target_addr = *target.borrow_and_update();
+                let target_rx = target.clone();
                 sessions.spawn(async move {
-                    relay_session(client, target, state, paused).await;
+                    relay_session(client, target_addr, target_rx, state, paused).await;
                 });
             }
             Some(_) = sessions.join_next(), if !sessions.is_empty() => {}
@@ -194,9 +219,24 @@ pub async fn serve_front_ref(
     }
 }
 
+/// Resolve once `target` differs from the address the session started
+/// with. The sender disappearing (teardown) also resolves so sessions do
+/// not outlive their relay.
+async fn wait_target_change(target: &mut watch::Receiver<SocketAddr>, initial: SocketAddr) {
+    loop {
+        if *target.borrow_and_update() != initial {
+            return;
+        }
+        if target.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn relay_session(
     mut client: TcpStream,
     target: SocketAddr,
+    mut target_rx: watch::Receiver<SocketAddr>,
     state: watch::Receiver<bool>,
     paused: bool,
 ) {
@@ -204,7 +244,8 @@ async fn relay_session(
     if paused {
         // The sidecar engines behind the front relay take no SOCKS
         // credentials, so the direct relay mirrors that surface: no-auth
-        // only, never an accept-anything password check.
+        // only, never an accept-anything password check. Target changes
+        // are irrelevant while direct (and Pause ignores them).
         tokio::select! {
             _ = direct_socks_session(&mut client, None) => {}
             _ = wait_transition(state, true) => {}
@@ -219,6 +260,7 @@ async fn relay_session(
     tokio::select! {
         _ = tokio::io::copy_bidirectional(&mut client, &mut server) => {}
         _ = wait_transition(state, false) => {}
+        _ = wait_target_change(&mut target_rx, target) => {}
     }
 }
 
@@ -762,6 +804,63 @@ mod tests {
 
         // Resumed again: engine path works on the same listener.
         let mut client = TcpStream::connect(front).await.unwrap();
+        client.write_all(b"pong").await.unwrap();
+        let mut buf = [0u8; 4];
+        client.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"pong");
+
+        relay.abort();
+    }
+
+    async fn tagged_echo_target(tag: &'static [u8]) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = stream.write_all(tag).await;
+                    let (mut read, mut write) = stream.into_split();
+                    let _ = tokio::io::copy(&mut read, &mut write).await;
+                });
+            }
+        });
+        addr
+    }
+
+    async fn read_tag(client: &mut TcpStream, tag: &[u8]) {
+        let mut got = vec![0u8; tag.len()];
+        tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut got))
+            .await
+            .expect("tag read timed out")
+            .unwrap();
+        assert_eq!(got, tag);
+    }
+
+    #[tokio::test]
+    async fn front_relay_swaps_target_without_rebinding_and_cuts_sessions() {
+        let first = tagged_echo_target(b"one").await;
+        let second = tagged_echo_target(b"two").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front = listener.local_addr().unwrap();
+        let (target_tx, target_rx) = watch::channel(first);
+        let (_pause_tx, pause_rx) = watch::channel(false);
+        let relay = tokio::spawn(serve_front_watch(listener, target_rx, pause_rx));
+
+        let mut client = TcpStream::connect(front).await.unwrap();
+        read_tag(&mut client, b"one").await;
+        client.write_all(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        client.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+
+        // Swapping the target keeps the listener and cuts established
+        // sessions so new connections land on the new core.
+        target_tx.send_replace(second);
+        assert_cut(&mut client, "session on swapped target").await;
+        drop(client);
+
+        let mut client = TcpStream::connect(front).await.unwrap();
+        read_tag(&mut client, b"two").await;
         client.write_all(b"pong").await.unwrap();
         let mut buf = [0u8; 4];
         client.read_exact(&mut buf).await.unwrap();

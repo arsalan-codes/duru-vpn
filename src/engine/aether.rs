@@ -671,6 +671,7 @@ async fn status_writer(
             },
             bridges: bridges_now,
             phase: status::derive_phase(is_ready, tun_enabled, tun_is_active, status::current_phase()),
+            route_health: None,
         };
         if let Err(err) = publisher.write(&snapshot) {
             warn!(target: "duru_vpn::engine::aether", error = %err, "failed to write the status file");

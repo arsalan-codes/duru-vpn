@@ -154,6 +154,18 @@ export interface Snapshot {
     | Array<{ stage?: string; name?: string; ms?: number; duration_ms?: number }>
     | null;
   phase_timings?: Snapshot["stage_timings"];
+  /** Honest route quality from the engine's exit watchdog. */
+  route_health?: RouteHealth | null;
+}
+
+export interface RouteHealth {
+  state: "healthy" | "degraded" | "switching" | "down" | string;
+  reason?: string | null;
+  latency_ms?: number | null;
+  baseline_ms?: number | null;
+  failures: number;
+  switches: number;
+  since: number;
 }
 
 export interface Settings {

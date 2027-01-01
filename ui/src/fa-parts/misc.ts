@@ -29,6 +29,8 @@ export const dict: Record<string, string> = {
   "Waiting for internet · Cancel": "در انتظار اینترنت · لغو",
   "Taking longer than usual · Cancel": "بیش از معمول طول کشیده · لغو",
   "Testing routes · Cancel": "در حال آزمایش مسیرها · لغو",
+  "Slow route": "مسیر کند",
+  "Switching route": "در حال تغییر مسیر",
   "{route} · Cancel": "{route} · لغو",
   "Connection needs attention": "اتصال نیاز به توجه دارد",
   "Connection": "اتصال",

@@ -22,6 +22,7 @@ pub mod runtime;
 mod sidecar;
 pub mod share;
 pub mod pause;
+pub mod route_health;
 pub mod socks;
 pub mod status;
 pub mod tun;
@@ -304,19 +305,31 @@ where F: Future<Output = ()> + Send + 'static,
 /// engine warm on purpose, and a probe failure then must not kill it.
 async fn tor_health_monitor(client: Arc<TorClient<runtime::EngineRuntime>>) {
     let mut failed = 0;
+    let mut watchdog = route_health::Watchdog::new(unix_now());
     loop {
         tokio::time::sleep(Duration::from_secs(if failed == 0 { 120 } else { 30 })).await;
         if pause::is_paused() {
             continue;
         }
+        let started = Instant::now();
         let probe = tokio::time::timeout(
             Duration::from_secs(45),
             client.connect(("example.com", 80)),
         )
         .await;
+        // A Pause that began mid-probe refuses sessions on purpose and
+        // must not be recorded as an engine failure.
+        if pause::is_paused() {
+            continue;
+        }
+        let reading = match &probe {
+            Ok(Ok(_)) => Ok(started.elapsed().as_millis().max(1) as u64),
+            _ => Err(()),
+        };
+        let health = watchdog.observe(unix_now(), reading);
+        route_health::set(health);
         match probe {
             Ok(Ok(_stream)) => failed = 0,
-            _ if pause::is_paused() => {}
             _ => {
                 failed += 1;
                 warn!(failed, "Tor exit health check failed");

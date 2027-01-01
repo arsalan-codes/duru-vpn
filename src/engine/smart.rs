@@ -2,6 +2,7 @@
 use super::quality::{self, Record};
 use super::{
     aether, auto, proton, proxy, psiphon,
+    route_health::{self, RouteHealth, RouteState, Watchdog},
     status::{Phase, Snapshot, WriterGuard},
     tun, unix_now,
 };
@@ -592,6 +593,7 @@ impl Health {
 async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path) -> Result<()> {
     let c = client(addr)?;
     let mut health = Health::default();
+    let mut watchdog = Watchdog::new(unix_now());
     let mut interval = 30;
     let origins = [BACKUP, TEST];
     let mut count = 0u64;
@@ -615,11 +617,23 @@ async fn health(addr: SocketAddr, name: &str, history: &mut History, path: &Path
         if super::pause::is_paused() {
             continue;
         }
+        let route = match reading {
+            Some((_, ms)) => Ok(ms.round().max(1.0) as u64),
+            None => Err(()),
+        };
+        let route = watchdog.observe(unix_now(), route);
+        route_health::set(route.clone());
         interval = health.interval(reading)?;
         let value = reading.map(|(origin, ms)| ms + if origin == first { 0. } else { 250. });
         record(history, name, value);
         if value.is_none() || count.is_multiple_of(4) {
             save(path, history);
+        }
+        if matches!(route.state, RouteState::Degraded | RouteState::Down) {
+            bail!(
+                "Route {} on {name}; checking a faster alternative",
+                route.state.as_str()
+            );
         }
     }
 }
@@ -664,6 +678,7 @@ fn race_snapshot(cfg: &Config, progress: &str, started_at: u64) -> Snapshot {
                 String::new()
             },
         },
+        route_health: None,
     }
 }
 
@@ -731,6 +746,10 @@ async fn keep(
                 } else {
                     String::new()
                 };
+                // Winner health comes from the process-wide watchdog the
+                // active route's monitor updates, never from a stale
+                // per-candidate status file.
+                s.route_health = route_health::current();
                 let _ = publisher.write(&s);
             }
             sleep(Duration::from_millis(500)).await;
@@ -792,6 +811,7 @@ async fn keep(
         );
     }
     ready_flag.store(true, Ordering::Release);
+    route_health::set(RouteHealth::healthy(unix_now()));
     super::status::set_phase(Phase::Connected);
     tracing::info!(
         stage = "ready",
@@ -863,6 +883,7 @@ pub(super) async fn run(
     let started_at = unix_now();
     let mut retries = 0;
     loop {
+        route_health::clear();
         if listener.is_none() {
             listener = Some(
                 TcpListener::bind(cfg.socks.listen)
@@ -976,6 +997,7 @@ pub(super) async fn run(
                 Some(result) => result,
                 None => {
                     ready_flag.store(true, Ordering::Release);
+                    route_health::set(RouteHealth::healthy(unix_now()));
                     tracing::info!(
                         stage = "tun_ready",
                         route = %name,

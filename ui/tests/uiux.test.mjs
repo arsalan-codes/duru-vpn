@@ -7,6 +7,7 @@ import {
   formatConnectedTime,
   killSwitchLabel,
   pauseKind,
+  routeHealthNote,
   validChain,
 } from "../src/uiux.ts";
 
@@ -135,6 +136,15 @@ test("uptime excludes paused time", () => {
   assert.equal(formatConnectedTime(300, labels), "5m 0s");
   assert.equal(formatConnectedTime(9, labels), "9s");
   assert.equal(formatConnectedTime(null, labels), "—");
+});
+
+test("route health note only marks degraded and switching routes", () => {
+  const labels = { degraded: "Slow route", switching: "Switching route" };
+  assert.equal(routeHealthNote("healthy", labels), "");
+  assert.equal(routeHealthNote("down", labels), "");
+  assert.equal(routeHealthNote(null, labels), "");
+  assert.equal(routeHealthNote("degraded", labels), "Slow route");
+  assert.equal(routeHealthNote("switching", labels), "Switching route");
 });
 
 test("language switch keeps one fixed layout direction and Estedad font", () => {
