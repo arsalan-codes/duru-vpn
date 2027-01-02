@@ -1,0 +1,3951 @@
+{
+  "schema": "duru.resolvers.v1",
+  "generated_at": "2027-01-02T11:00:22.188Z",
+  "next_refresh_minutes": 120,
+  "candidate_count": 3092,
+  "verified_count": 599,
+  "sources": [
+    "https://public-dns.info/nameservers.csv",
+    "https://raw.githubusercontent.com/throneproj/Throne/dev/res/scanner/iran-resolvers.txt",
+    "https://raw.githubusercontent.com/dnstt-xyz/dnstt_xyz_app/main/assets/dns/ir.json"
+  ],
+  "verified": [
+    {
+      "ip": "23.216.53.14",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "23.216.53.222",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "23.216.53.58",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "74.82.42.42",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.109",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.138",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.156",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.203",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.205",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.24",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.28",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.37",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.65",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.67",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.74",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.79",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.90",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "88.221.163.91",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "9.9.9.11",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "96.7.136.216",
+      "port": 53,
+      "latency_ms": 2,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 2
+    },
+    {
+      "ip": "23.216.52.138",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.216.52.170",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.216.52.183",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.216.52.185",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.216.52.42",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.216.53.230",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.56.160.195",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.56.160.232",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.56.160.9",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.59.248.145",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.59.248.248",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.59.248.47",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "23.59.249.67",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.138",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.146",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.172",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.191",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.196",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.203",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.23",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.27",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.28",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.37",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.55",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.66",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.162.94",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.196",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.22",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.39",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.4",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.52",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "88.221.163.61",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.110",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.134",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.140",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.159",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.161",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.169",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.188",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.199",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.2",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "96.7.136.242",
+      "port": 53,
+      "latency_ms": 3,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 3
+    },
+    {
+      "ip": "149.112.112.10",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "156.154.71.1",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "208.67.220.220",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "208.67.222.222",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "208.91.112.52",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "23.216.53.83",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "23.56.160.116",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "23.56.161.13",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "23.56.161.23",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "88.221.162.157",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "88.221.163.146",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "9.9.9.10",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "9.9.9.9",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "96.45.45.45",
+      "port": 53,
+      "latency_ms": 4,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 4
+    },
+    {
+      "ip": "1.0.0.1",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "AU",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "1.1.1.1",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "AU",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "141.1.1.1",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "173.223.101.46",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "173.223.98.213",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "173.223.99.103",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "173.223.99.82",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "195.27.1.1",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "23.56.160.15",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "66.135.47.183",
+      "port": 53,
+      "latency_ms": 5,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 5
+    },
+    {
+      "ip": "1.1.1.2",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "AU",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "15.204.157.214",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.100.50",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.101.48",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.101.9",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.98.137",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.98.180",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.98.29",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.99.226",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.99.230",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.99.250",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.99.26",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "173.223.99.56",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "208.91.112.220",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "23.216.53.215",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "88.221.163.45",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "95.85.95.85",
+      "port": 53,
+      "latency_ms": 6,
+      "country": "LU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 6
+    },
+    {
+      "ip": "149.112.112.112",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.100.10",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.98.168",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.98.174",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.98.205",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.99.162",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "173.223.99.168",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "2.56.220.2",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "LU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "216.170.153.146",
+      "port": 53,
+      "latency_ms": 7,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 7
+    },
+    {
+      "ip": "1.0.0.2",
+      "port": 53,
+      "latency_ms": 8,
+      "country": "AU",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 8
+    },
+    {
+      "ip": "173.223.100.9",
+      "port": 53,
+      "latency_ms": 8,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 8
+    },
+    {
+      "ip": "8.8.8.8",
+      "port": 53,
+      "latency_ms": 8,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 8
+    },
+    {
+      "ip": "85.12.32.49",
+      "port": 53,
+      "latency_ms": 8,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 8
+    },
+    {
+      "ip": "103.86.96.100",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "AU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "103.86.99.100",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "SG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "141.1.27.249",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "156.154.70.1",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "185.228.168.9",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "185.228.169.9",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "8.8.4.4",
+      "port": 53,
+      "latency_ms": 9,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 9
+    },
+    {
+      "ip": "185.228.168.12",
+      "port": 53,
+      "latency_ms": 10,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 10
+    },
+    {
+      "ip": "209.51.161.14",
+      "port": 53,
+      "latency_ms": 10,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 10
+    },
+    {
+      "ip": "216.165.129.157",
+      "port": 53,
+      "latency_ms": 10,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 10
+    },
+    {
+      "ip": "85.203.37.1",
+      "port": 53,
+      "latency_ms": 11,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 11
+    },
+    {
+      "ip": "85.203.37.2",
+      "port": 53,
+      "latency_ms": 11,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 11
+    },
+    {
+      "ip": "18.254.96.167",
+      "port": 53,
+      "latency_ms": 13,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 13
+    },
+    {
+      "ip": "198.82.247.34",
+      "port": 53,
+      "latency_ms": 13,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 13
+    },
+    {
+      "ip": "149.112.112.11",
+      "port": 53,
+      "latency_ms": 15,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 15
+    },
+    {
+      "ip": "9.9.9.12",
+      "port": 53,
+      "latency_ms": 15,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 15
+    },
+    {
+      "ip": "149.112.121.20",
+      "port": 53,
+      "latency_ms": 16,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 16
+    },
+    {
+      "ip": "149.112.112.12",
+      "port": 53,
+      "latency_ms": 17,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 17
+    },
+    {
+      "ip": "149.112.121.10",
+      "port": 53,
+      "latency_ms": 17,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 17
+    },
+    {
+      "ip": "216.146.36.36",
+      "port": 53,
+      "latency_ms": 17,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 17
+    },
+    {
+      "ip": "205.151.222.250",
+      "port": 53,
+      "latency_ms": 18,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 18
+    },
+    {
+      "ip": "205.151.222.251",
+      "port": 53,
+      "latency_ms": 18,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 18
+    },
+    {
+      "ip": "216.146.35.35",
+      "port": 53,
+      "latency_ms": 18,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 18
+    },
+    {
+      "ip": "149.112.122.20",
+      "port": 53,
+      "latency_ms": 19,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 19
+    },
+    {
+      "ip": "66.163.0.161",
+      "port": 53,
+      "latency_ms": 19,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 19
+    },
+    {
+      "ip": "149.112.122.10",
+      "port": 53,
+      "latency_ms": 20,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 20
+    },
+    {
+      "ip": "96.10.126.38",
+      "port": 53,
+      "latency_ms": 20,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 20
+    },
+    {
+      "ip": "64.50.242.202",
+      "port": 53,
+      "latency_ms": 21,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 21
+    },
+    {
+      "ip": "209.239.11.98",
+      "port": 53,
+      "latency_ms": 22,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 22
+    },
+    {
+      "ip": "94.140.14.140",
+      "port": 53,
+      "latency_ms": 22,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 22
+    },
+    {
+      "ip": "94.140.14.141",
+      "port": 53,
+      "latency_ms": 22,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 22
+    },
+    {
+      "ip": "94.140.14.59",
+      "port": 53,
+      "latency_ms": 22,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 22
+    },
+    {
+      "ip": "94.140.14.14",
+      "port": 53,
+      "latency_ms": 23,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 23
+    },
+    {
+      "ip": "94.140.14.49",
+      "port": 53,
+      "latency_ms": 23,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 23
+    },
+    {
+      "ip": "94.140.15.15",
+      "port": 53,
+      "latency_ms": 23,
+      "country": "CY",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 23
+    },
+    {
+      "ip": "199.166.6.2",
+      "port": 53,
+      "latency_ms": 24,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 24
+    },
+    {
+      "ip": "184.154.158.134",
+      "port": 53,
+      "latency_ms": 26,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 26
+    },
+    {
+      "ip": "69.131.56.8",
+      "port": 53,
+      "latency_ms": 27,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 27
+    },
+    {
+      "ip": "64.233.217.2",
+      "port": 53,
+      "latency_ms": 32,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 32
+    },
+    {
+      "ip": "69.195.132.6",
+      "port": 53,
+      "latency_ms": 40,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 40
+    },
+    {
+      "ip": "199.127.219.254",
+      "port": 53,
+      "latency_ms": 42,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 42
+    },
+    {
+      "ip": "198.99.193.1",
+      "port": 53,
+      "latency_ms": 50,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 50
+    },
+    {
+      "ip": "157.55.83.218",
+      "port": 53,
+      "latency_ms": 53,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 53
+    },
+    {
+      "ip": "20.14.83.169",
+      "port": 53,
+      "latency_ms": 57,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 57
+    },
+    {
+      "ip": "71.86.3.190",
+      "port": 53,
+      "latency_ms": 59,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 59
+    },
+    {
+      "ip": "45.11.45.11",
+      "port": 53,
+      "latency_ms": 64,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 64
+    },
+    {
+      "ip": "185.222.222.222",
+      "port": 53,
+      "latency_ms": 66,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "curated",
+        "public_dns"
+      ],
+      "score": 66
+    },
+    {
+      "ip": "190.127.251.5",
+      "port": 53,
+      "latency_ms": 69,
+      "country": "CO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 69
+    },
+    {
+      "ip": "190.171.26.34",
+      "port": 53,
+      "latency_ms": 69,
+      "country": "CR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 69
+    },
+    {
+      "ip": "200.1.104.35",
+      "port": 53,
+      "latency_ms": 70,
+      "country": "TT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 70
+    },
+    {
+      "ip": "162.142.28.10",
+      "port": 53,
+      "latency_ms": 73,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 73
+    },
+    {
+      "ip": "181.49.101.226",
+      "port": 53,
+      "latency_ms": 75,
+      "country": "CO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 75
+    },
+    {
+      "ip": "5.11.11.11",
+      "port": 53,
+      "latency_ms": 75,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 75
+    },
+    {
+      "ip": "196.3.132.153",
+      "port": 53,
+      "latency_ms": 76,
+      "country": "TT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 76
+    },
+    {
+      "ip": "196.3.132.154",
+      "port": 53,
+      "latency_ms": 76,
+      "country": "TT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 76
+    },
+    {
+      "ip": "190.145.109.94",
+      "port": 53,
+      "latency_ms": 77,
+      "country": "CO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 77
+    },
+    {
+      "ip": "62.210.136.158",
+      "port": 53,
+      "latency_ms": 79,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 79
+    },
+    {
+      "ip": "189.254.40.179",
+      "port": 53,
+      "latency_ms": 83,
+      "country": "MX",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 83
+    },
+    {
+      "ip": "194.88.93.22",
+      "port": 53,
+      "latency_ms": 83,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 83
+    },
+    {
+      "ip": "212.230.255.1",
+      "port": 53,
+      "latency_ms": 84,
+      "country": "ES",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 84
+    },
+    {
+      "ip": "195.186.4.162",
+      "port": 53,
+      "latency_ms": 85,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 85
+    },
+    {
+      "ip": "51.178.20.235",
+      "port": 53,
+      "latency_ms": 85,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 85
+    },
+    {
+      "ip": "84.96.26.129",
+      "port": 53,
+      "latency_ms": 85,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 85
+    },
+    {
+      "ip": "85.159.211.160",
+      "port": 53,
+      "latency_ms": 85,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 85
+    },
+    {
+      "ip": "162.210.104.17",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "193.135.142.198",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.1.110",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.1.111",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.1.162",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.4.110",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.4.192",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "213.171.192.34",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "37.187.133.168",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "95.215.19.53",
+      "port": 53,
+      "latency_ms": 86,
+      "country": "RO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 86
+    },
+    {
+      "ip": "195.186.4.111",
+      "port": 53,
+      "latency_ms": 87,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 87
+    },
+    {
+      "ip": "80.78.132.79",
+      "port": 53,
+      "latency_ms": 87,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 87
+    },
+    {
+      "ip": "37.187.250.190",
+      "port": 53,
+      "latency_ms": 88,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 88
+    },
+    {
+      "ip": "82.96.65.2",
+      "port": 53,
+      "latency_ms": 88,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 88
+    },
+    {
+      "ip": "94.23.53.47",
+      "port": 53,
+      "latency_ms": 88,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 88
+    },
+    {
+      "ip": "185.93.180.140",
+      "port": 53,
+      "latency_ms": 89,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 89
+    },
+    {
+      "ip": "92.222.227.224",
+      "port": 53,
+      "latency_ms": 89,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 89
+    },
+    {
+      "ip": "194.209.90.8",
+      "port": 53,
+      "latency_ms": 90,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 90
+    },
+    {
+      "ip": "212.38.26.132",
+      "port": 53,
+      "latency_ms": 90,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 90
+    },
+    {
+      "ip": "79.137.110.166",
+      "port": 53,
+      "latency_ms": 90,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 90
+    },
+    {
+      "ip": "92.222.117.114",
+      "port": 53,
+      "latency_ms": 90,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 90
+    },
+    {
+      "ip": "213.200.218.61",
+      "port": 53,
+      "latency_ms": 91,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 91
+    },
+    {
+      "ip": "194.168.8.123",
+      "port": 53,
+      "latency_ms": 92,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 92
+    },
+    {
+      "ip": "147.135.207.73",
+      "port": 53,
+      "latency_ms": 93,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 93
+    },
+    {
+      "ip": "91.121.114.217",
+      "port": 53,
+      "latency_ms": 93,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 93
+    },
+    {
+      "ip": "147.135.131.46",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "51.210.86.116",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "78.155.23.144",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "80.78.132.65",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "83.149.125.95",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "94.127.59.10",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "94.127.59.11",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "94.127.63.6",
+      "port": 53,
+      "latency_ms": 94,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 94
+    },
+    {
+      "ip": "149.202.145.242",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "149.202.81.7",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "194.168.4.123",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "80.194.118.138",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "94.127.59.12",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "94.127.59.6",
+      "port": 53,
+      "latency_ms": 95,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 95
+    },
+    {
+      "ip": "94.127.63.11",
+      "port": 53,
+      "latency_ms": 96,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 96
+    },
+    {
+      "ip": "194.36.144.87",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "208.74.69.5",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "US",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "54.37.30.59",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "85.209.185.51",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "92.204.241.140",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "94.127.59.8",
+      "port": 53,
+      "latency_ms": 97,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 97
+    },
+    {
+      "ip": "185.181.61.24",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "212.224.71.71",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "212.247.176.202",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "SE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "213.5.71.47",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "85.209.185.50",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "85.22.58.63",
+      "port": 53,
+      "latency_ms": 98,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 98
+    },
+    {
+      "ip": "185.133.208.32",
+      "port": 53,
+      "latency_ms": 99,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 99
+    },
+    {
+      "ip": "217.31.64.133",
+      "port": 53,
+      "latency_ms": 99,
+      "country": "LU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 99
+    },
+    {
+      "ip": "37.148.235.164",
+      "port": 53,
+      "latency_ms": 99,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 99
+    },
+    {
+      "ip": "46.226.143.83",
+      "port": 53,
+      "latency_ms": 99,
+      "country": "EE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 99
+    },
+    {
+      "ip": "89.185.121.250",
+      "port": 53,
+      "latency_ms": 99,
+      "country": "AT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 99
+    },
+    {
+      "ip": "130.93.184.27",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "141.95.6.51",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "213.140.41.194",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "ES",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "217.0.43.50",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "46.226.143.86",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "EE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "79.133.62.62",
+      "port": 53,
+      "latency_ms": 100,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 100
+    },
+    {
+      "ip": "109.5.33.66",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "FR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "185.130.44.20",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "SE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "195.80.119.99",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "EE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "45.224.148.180",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "EC",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "45.224.148.188",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "EC",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "81.27.217.7",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "DK",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "94.127.63.9",
+      "port": 53,
+      "latency_ms": 101,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 101
+    },
+    {
+      "ip": "159.69.114.157",
+      "port": 53,
+      "latency_ms": 102,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 102
+    },
+    {
+      "ip": "185.150.99.255",
+      "port": 53,
+      "latency_ms": 102,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 102
+    },
+    {
+      "ip": "194.25.0.68",
+      "port": 53,
+      "latency_ms": 102,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 102
+    },
+    {
+      "ip": "83.229.82.151",
+      "port": 53,
+      "latency_ms": 102,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 102
+    },
+    {
+      "ip": "185.246.188.51",
+      "port": 53,
+      "latency_ms": 103,
+      "country": "NL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 103
+    },
+    {
+      "ip": "5.1.66.255",
+      "port": 53,
+      "latency_ms": 103,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 103
+    },
+    {
+      "ip": "83.98.38.147",
+      "port": 53,
+      "latency_ms": 103,
+      "country": "GB",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 103
+    },
+    {
+      "ip": "85.90.9.166",
+      "port": 53,
+      "latency_ms": 104,
+      "country": "CH",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 104
+    },
+    {
+      "ip": "80.86.157.100",
+      "port": 53,
+      "latency_ms": 105,
+      "country": "IT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 105
+    },
+    {
+      "ip": "81.27.162.100",
+      "port": 53,
+      "latency_ms": 105,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 105
+    },
+    {
+      "ip": "81.3.27.54",
+      "port": 53,
+      "latency_ms": 105,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 105
+    },
+    {
+      "ip": "86.32.3.225",
+      "port": 53,
+      "latency_ms": 105,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 105
+    },
+    {
+      "ip": "212.47.12.21",
+      "port": 53,
+      "latency_ms": 106,
+      "country": "CZ",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 106
+    },
+    {
+      "ip": "217.73.31.10",
+      "port": 53,
+      "latency_ms": 106,
+      "country": "SK",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 106
+    },
+    {
+      "ip": "84.232.73.171",
+      "port": 53,
+      "latency_ms": 106,
+      "country": "ES",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 106
+    },
+    {
+      "ip": "86.32.120.133",
+      "port": 53,
+      "latency_ms": 106,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 106
+    },
+    {
+      "ip": "86.32.120.134",
+      "port": 53,
+      "latency_ms": 106,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 106
+    },
+    {
+      "ip": "194.25.0.60",
+      "port": 53,
+      "latency_ms": 107,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 107
+    },
+    {
+      "ip": "86.32.120.135",
+      "port": 53,
+      "latency_ms": 107,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 107
+    },
+    {
+      "ip": "94.127.59.14",
+      "port": 53,
+      "latency_ms": 107,
+      "country": "NO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 107
+    },
+    {
+      "ip": "116.203.32.217",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 108
+    },
+    {
+      "ip": "187.141.176.81",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "MX",
+      "reliability": 1,
+      "sources": [],
+      "score": 108
+    },
+    {
+      "ip": "194.25.0.62",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 108
+    },
+    {
+      "ip": "83.137.41.8",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "AT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 108
+    },
+    {
+      "ip": "89.47.58.30",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 108
+    },
+    {
+      "ip": "95.168.195.130",
+      "port": 53,
+      "latency_ms": 108,
+      "country": "CZ",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 108
+    },
+    {
+      "ip": "83.137.41.9",
+      "port": 53,
+      "latency_ms": 109,
+      "country": "AT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 109
+    },
+    {
+      "ip": "187.216.86.65",
+      "port": 53,
+      "latency_ms": 110,
+      "country": "MX",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 110
+    },
+    {
+      "ip": "213.179.228.4",
+      "port": 53,
+      "latency_ms": 110,
+      "country": "UA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 110
+    },
+    {
+      "ip": "80.228.226.132",
+      "port": 53,
+      "latency_ms": 110,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 110
+    },
+    {
+      "ip": "85.31.153.151",
+      "port": 53,
+      "latency_ms": 110,
+      "country": "LI",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 110
+    },
+    {
+      "ip": "194.25.0.52",
+      "port": 53,
+      "latency_ms": 111,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 111
+    },
+    {
+      "ip": "185.123.188.23",
+      "port": 53,
+      "latency_ms": 114,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 114
+    },
+    {
+      "ip": "190.58.23.133",
+      "port": 53,
+      "latency_ms": 114,
+      "country": "TT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 114
+    },
+    {
+      "ip": "83.131.1.81",
+      "port": 53,
+      "latency_ms": 115,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 115
+    },
+    {
+      "ip": "91.150.107.215",
+      "port": 53,
+      "latency_ms": 115,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 115
+    },
+    {
+      "ip": "193.2.246.9",
+      "port": 53,
+      "latency_ms": 116,
+      "country": "SI",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 116
+    },
+    {
+      "ip": "95.158.129.2",
+      "port": 53,
+      "latency_ms": 116,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 116
+    },
+    {
+      "ip": "83.131.1.51",
+      "port": 53,
+      "latency_ms": 117,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 117
+    },
+    {
+      "ip": "201.144.40.97",
+      "port": 53,
+      "latency_ms": 118,
+      "country": "MX",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 118
+    },
+    {
+      "ip": "109.163.232.228",
+      "port": 53,
+      "latency_ms": 119,
+      "country": "RO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 119
+    },
+    {
+      "ip": "195.29.15.107",
+      "port": 53,
+      "latency_ms": 119,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 119
+    },
+    {
+      "ip": "77.39.233.134",
+      "port": 53,
+      "latency_ms": 119,
+      "country": "IT",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 119
+    },
+    {
+      "ip": "77.46.148.97",
+      "port": 53,
+      "latency_ms": 119,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 119
+    },
+    {
+      "ip": "83.131.4.101",
+      "port": 53,
+      "latency_ms": 119,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 119
+    },
+    {
+      "ip": "186.10.94.57",
+      "port": 53,
+      "latency_ms": 120,
+      "country": "CL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 120
+    },
+    {
+      "ip": "83.131.1.49",
+      "port": 53,
+      "latency_ms": 121,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 121
+    },
+    {
+      "ip": "91.150.126.178",
+      "port": 53,
+      "latency_ms": 121,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 121
+    },
+    {
+      "ip": "93.87.119.162",
+      "port": 53,
+      "latency_ms": 121,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 121
+    },
+    {
+      "ip": "193.58.251.251",
+      "port": 53,
+      "latency_ms": 122,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 122
+    },
+    {
+      "ip": "217.64.148.33",
+      "port": 53,
+      "latency_ms": 122,
+      "country": "SE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 122
+    },
+    {
+      "ip": "46.227.67.134",
+      "port": 53,
+      "latency_ms": 122,
+      "country": "SE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 122
+    },
+    {
+      "ip": "193.104.79.138",
+      "port": 53,
+      "latency_ms": 123,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 123
+    },
+    {
+      "ip": "195.211.85.70",
+      "port": 53,
+      "latency_ms": 123,
+      "country": "UA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 123
+    },
+    {
+      "ip": "79.101.104.162",
+      "port": 53,
+      "latency_ms": 124,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 124
+    },
+    {
+      "ip": "82.214.84.133",
+      "port": 53,
+      "latency_ms": 124,
+      "country": "MK",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 124
+    },
+    {
+      "ip": "89.40.184.9",
+      "port": 53,
+      "latency_ms": 124,
+      "country": "RO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 124
+    },
+    {
+      "ip": "95.168.101.222",
+      "port": 53,
+      "latency_ms": 124,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 124
+    },
+    {
+      "ip": "82.143.81.146",
+      "port": 53,
+      "latency_ms": 125,
+      "country": "BE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 125
+    },
+    {
+      "ip": "84.19.90.72",
+      "port": 53,
+      "latency_ms": 125,
+      "country": "CZ",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 125
+    },
+    {
+      "ip": "91.150.126.182",
+      "port": 53,
+      "latency_ms": 125,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 125
+    },
+    {
+      "ip": "93.87.127.66",
+      "port": 53,
+      "latency_ms": 125,
+      "country": "RS",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 125
+    },
+    {
+      "ip": "181.48.196.182",
+      "port": 53,
+      "latency_ms": 127,
+      "country": "CO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 127
+    },
+    {
+      "ip": "8.243.126.2",
+      "port": 53,
+      "latency_ms": 127,
+      "country": "PE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 127
+    },
+    {
+      "ip": "195.29.34.197",
+      "port": 53,
+      "latency_ms": 128,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 128
+    },
+    {
+      "ip": "195.29.38.138",
+      "port": 53,
+      "latency_ms": 128,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 128
+    },
+    {
+      "ip": "81.177.25.15",
+      "port": 53,
+      "latency_ms": 128,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 128
+    },
+    {
+      "ip": "83.131.0.211",
+      "port": 53,
+      "latency_ms": 128,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 128
+    },
+    {
+      "ip": "193.226.61.1",
+      "port": 53,
+      "latency_ms": 129,
+      "country": "RO",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 129
+    },
+    {
+      "ip": "195.29.34.149",
+      "port": 53,
+      "latency_ms": 129,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 129
+    },
+    {
+      "ip": "200.62.147.66",
+      "port": 53,
+      "latency_ms": 131,
+      "country": "PE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 131
+    },
+    {
+      "ip": "83.131.32.34",
+      "port": 53,
+      "latency_ms": 132,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 132
+    },
+    {
+      "ip": "66.163.0.173",
+      "port": 53,
+      "latency_ms": 133,
+      "country": "CA",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 133
+    },
+    {
+      "ip": "81.169.226.26",
+      "port": 53,
+      "latency_ms": 133,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 133
+    },
+    {
+      "ip": "83.131.3.113",
+      "port": 53,
+      "latency_ms": 133,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 133
+    },
+    {
+      "ip": "81.169.184.47",
+      "port": 53,
+      "latency_ms": 134,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 134
+    },
+    {
+      "ip": "81.169.239.124",
+      "port": 53,
+      "latency_ms": 134,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 134
+    },
+    {
+      "ip": "85.214.252.174",
+      "port": 53,
+      "latency_ms": 134,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 134
+    },
+    {
+      "ip": "88.198.92.222",
+      "port": 53,
+      "latency_ms": 135,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 135
+    },
+    {
+      "ip": "195.29.178.217",
+      "port": 53,
+      "latency_ms": 136,
+      "country": "HR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 136
+    },
+    {
+      "ip": "81.169.136.222",
+      "port": 53,
+      "latency_ms": 138,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 138
+    },
+    {
+      "ip": "194.177.210.210",
+      "port": 53,
+      "latency_ms": 139,
+      "country": "GR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 139
+    },
+    {
+      "ip": "85.214.133.14",
+      "port": 53,
+      "latency_ms": 139,
+      "country": "DE",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 139
+    },
+    {
+      "ip": "82.223.43.222",
+      "port": 53,
+      "latency_ms": 140,
+      "country": "ES",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 140
+    },
+    {
+      "ip": "95.65.9.171",
+      "port": 53,
+      "latency_ms": 140,
+      "country": "MD",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 140
+    },
+    {
+      "ip": "178.216.163.13",
+      "port": 53,
+      "latency_ms": 141,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 141
+    },
+    {
+      "ip": "85.217.207.230",
+      "port": 53,
+      "latency_ms": 141,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 141
+    },
+    {
+      "ip": "5.100.249.231",
+      "port": 53,
+      "latency_ms": 142,
+      "country": "IL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 142
+    },
+    {
+      "ip": "80.252.140.198",
+      "port": 53,
+      "latency_ms": 143,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 143
+    },
+    {
+      "ip": "201.148.107.70",
+      "port": 53,
+      "latency_ms": 144,
+      "country": "CL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 144
+    },
+    {
+      "ip": "91.223.106.229",
+      "port": 53,
+      "latency_ms": 144,
+      "country": "IL",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 144
+    },
+    {
+      "ip": "45.159.74.1",
+      "port": 53,
+      "latency_ms": 145,
+      "country": "AM",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 145
+    },
+    {
+      "ip": "77.88.8.2",
+      "port": 53,
+      "latency_ms": 146,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 146
+    },
+    {
+      "ip": "212.73.140.66",
+      "port": 53,
+      "latency_ms": 147,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 147
+    },
+    {
+      "ip": "45.159.75.170",
+      "port": 53,
+      "latency_ms": 148,
+      "country": "AM",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 148
+    },
+    {
+      "ip": "77.106.201.102",
+      "port": 53,
+      "latency_ms": 148,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 148
+    },
+    {
+      "ip": "79.124.50.245",
+      "port": 53,
+      "latency_ms": 148,
+      "country": "BG",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 148
+    },
+    {
+      "ip": "177.105.208.17",
+      "port": 53,
+      "latency_ms": 149,
+      "country": "BR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 149
+    },
+    {
+      "ip": "77.88.8.1",
+      "port": 53,
+      "latency_ms": 149,
+      "country": "RU",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 149
+    },
+    {
+      "ip": "168.195.135.67",
+      "port": 53,
+      "latency_ms": 151,
+      "country": "BR",
+      "reliability": 1,
+      "sources": [
+        "public_dns"
+      ],
+      "score": 151
+    },
+    {
+      "ip": "194.225.152.10",
+      "port": 53,
+      "latency_ms": 161,
+      "country": "IR",
+      "reliability": 1,
+      "sources": [
+        "ir_throne",
+        "ir_dnstt"
+      ],
+      "score": 161
+    },
+    {
+      "ip": "194.225.152.12",
+      "port": 53,
+      "latency_ms": 162,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_throne"
+      ],
+      "score": 187
+    },
+    {
+      "ip": "194.225.62.80",
+      "port": 53,
+      "latency_ms": 167,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_dnstt"
+      ],
+      "score": 192
+    },
+    {
+      "ip": "185.105.121.10",
+      "port": 53,
+      "latency_ms": 173,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_dnstt"
+      ],
+      "score": 198
+    },
+    {
+      "ip": "2.188.21.240",
+      "port": 53,
+      "latency_ms": 187,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_throne"
+      ],
+      "score": 212
+    },
+    {
+      "ip": "78.39.80.9",
+      "port": 53,
+      "latency_ms": 188,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_throne"
+      ],
+      "score": 213
+    },
+    {
+      "ip": "2.188.21.100",
+      "port": 53,
+      "latency_ms": 219,
+      "country": "IR",
+      "reliability": 0.9,
+      "sources": [
+        "ir_throne"
+      ],
+      "score": 244
+    }
+  ]
+}
